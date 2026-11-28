@@ -8,7 +8,7 @@ import { buildDeliveryReport } from '../src/couriers/courier-report.service';
  * курьеры забирали и отвозили заказы, а плитки так и висели «Новыми».
  */
 
-function world(taskOver: Record<string, unknown> = {}) {
+function world(taskOver: Record<string, unknown> = {}, others: any[] = []) {
   const task: any = {
     id: 'k',
     tenantId: 't',
@@ -43,7 +43,14 @@ function world(taskOver: Record<string, unknown> = {}) {
     deliveryTask: {
       findFirst: async () => task,
       findUnique: async () => ({ ...task, order: null }),
+      findMany: async ({ where }: any) =>
+        others.filter((o) => o.courierId === where.courierId && where.status.in.includes(o.status)),
       updateMany: async ({ where, data }: any) => {
+        const other = others.find((o) => o.id === where.id);
+        if (other) {
+          Object.assign(other, data);
+          return { count: 1 };
+        }
         if (!match(task, where)) return { count: 0 };
         Object.assign(task, data);
         return { count: 1 };
@@ -154,4 +161,36 @@ test('отчёт: отметки раздачи считаются, но не п
   assert.equal(r.summary.total.median, 35);
   assert.equal(r.byCourier[0].dispatchMarked, 1);
   assert.equal(r.list.find((x) => x.id === 'b')!.dispatchMarked, true);
+});
+
+// ─── Не больше двух заказов у курьера (Дом, 28.11.2026) ───────────
+
+const carried = (id: string, label: string, over: Record<string, unknown> = {}) => ({
+  id, courierId: 'c1', status: 'PICKED_UP', batchId: null, batchSeq: null, order: null,
+  external: { label, items: [], refs: [] }, ...over,
+});
+
+test('«Забрал»: у курьера уже два заказа — третий не выдать', async () => {
+  const w = world({}, [carried('a', '100'), carried('b', '101', { status: 'ASSIGNED' })]);
+  await assert.rejects(w.service.markPickedUp(w.device, 'k', 's1'), /уже 2 заказа \(№100 и №101\).*Третий выдать нельзя/);
+  assert.equal(w.task.status, 'NEW');
+  assert.equal(w.sent.length, 0);
+});
+
+test('«Доставлен» из «Нового» тоже не обходит лимит', async () => {
+  const w = world({}, [carried('a', '100'), carried('b', '101')]);
+  await assert.rejects(w.service.markDelivered(w.device, 'k', 's1'), /Третий выдать нельзя/);
+  assert.equal(w.payouts.length, 0);
+});
+
+test('«Забрал» к одному заказу в пути — вторым в связке, адрес после первого', async () => {
+  const first = carried('a', '100');
+  const w = world({}, [first]);
+  await w.service.markPickedUp(w.device, 'k', 's1');
+  assert.equal(w.task.status, 'PICKED_UP');
+  assert.equal(first.batchId, 'a');
+  assert.equal(first.batchSeq, 1);
+  assert.equal(w.task.batchId, 'a');
+  assert.equal(w.task.batchSeq, 2);
+  assert.match(w.sent[0], /вторым\. Сначала доставьте №100/);
 });

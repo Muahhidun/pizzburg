@@ -42,6 +42,10 @@ const DONE: DeliveryTaskStatus[] = ['DELIVERED', 'HANDED_OVER', 'FAILED'];
 
 type Modifier = { name?: string };
 
+
+/** Сколько заказов одновременно может быть у курьера */
+const MAX_ORDERS_PER_COURIER = 2;
+
 @Injectable()
 export class DispatchBoardService {
   private readonly logger = new Logger(DispatchBoardService.name);
@@ -467,7 +471,9 @@ export class DispatchBoardService {
     const actor = `DEVICE:${device.id}`;
     const before = { courierId: task.courierId, shiftId: task.shiftId, status: task.status };
     const now = new Date();
+    let firstNumber: string | number | null = null;
     await this.prisma.$transaction(async (tx) => {
+      const others = await this.assertCourierHasRoom(tx, shift.courierId, taskId);
       const changed = await tx.deliveryTask.updateMany({
         where: { id: taskId, status: before.status, courierId: before.courierId },
         data: {
@@ -482,6 +488,20 @@ export class DispatchBoardService {
       });
       if (changed.count === 0) throw new BadRequestException('Заказ только что изменился, попробуйте ещё раз');
       await this.releaseBatch(tx, task, shift.courierId);
+      // Курьер уже везёт заказ — этот становится вторым в связке: адрес
+      // покажем после «Доставлен» по первому, тревога — от него же
+      const carrying = others.find((o) => o.status === 'PICKED_UP');
+      if (carrying) {
+        const batchId = carrying.batchId ?? carrying.id;
+        if (!carrying.batchId) {
+          await tx.deliveryTask.updateMany({ where: { id: carrying.id }, data: { batchId, batchSeq: 1 } });
+        }
+        await tx.deliveryTask.updateMany({
+          where: { id: taskId },
+          data: { batchId, batchSeq: (carrying.batchSeq ?? 1) + 1 },
+        });
+        firstNumber = orderOf(carrying).number;
+      }
       await this.freePrevious(tx, before, shift.id);
       await tx.courierShift.update({ where: { id: shift.id }, data: { state: 'ON_DELIVERY', pauseUntil: null } });
       await tx.deliveryTaskEvent.create({
@@ -501,7 +521,9 @@ export class DispatchBoardService {
     await this.assignment.sendToCourier(
       device.tenantId,
       shift.courier.telegramUserId,
-      `📦 Раздача отметила: вы везёте №${number}. Адрес и «Доставлен» — в приложении.`,
+      firstNumber
+        ? `📦 Раздача отметила: вы везёте №${number} вторым. Сначала доставьте №${firstNumber} — адрес №${number} появится после «Доставлен».`
+        : `📦 Раздача отметила: вы везёте №${number}. Адрес и «Доставлен» — в приложении.`,
     );
     // Освободился назначенный курьер — ему может достаться следующий заказ
     if (before.status === 'ASSIGNED') await this.assignment.assignVenue(device.venueId);
@@ -538,6 +560,7 @@ export class DispatchBoardService {
     const before = { courierId: task.courierId, shiftId: task.shiftId, status: task.status };
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
+      if (!carrying) await this.assertCourierHasRoom(tx, shift.courierId, taskId);
       const ok = await completeDelivery(tx, {
         tenantId: device.tenantId,
         task,
@@ -595,6 +618,28 @@ export class DispatchBoardService {
       await this.assignment.assignVenue(device.venueId);
     }
     return { status: 'DELIVERED' as const };
+  }
+
+  /**
+   * Больше двух заказов у курьера не бывает (Дом, 28.11.2026). Ручное
+   * «Забрал» оставлено на случай, когда курьер забыл отсканировать или сел
+   * телефон, — но не для того, чтобы раздача довыдавала третий и четвёртый:
+   * это дольше, чем вернуться за следующим, и прячет нехватку курьеров.
+   * Возвращает заказы, которые у курьера уже есть.
+   */
+  private async assertCourierHasRoom(tx: Prisma.TransactionClient, courierId: string, taskId: string) {
+    const others = await tx.deliveryTask.findMany({
+      where: { courierId, status: { in: ['ASSIGNED', 'PICKED_UP'] }, id: { not: taskId } },
+      include: { order: { select: { number: true, createdAt: true, scheduledAt: true } } },
+      orderBy: { assignedAt: 'asc' },
+    });
+    if (others.length >= MAX_ORDERS_PER_COURIER) {
+      const numbers = others.map((o) => `№${orderOf(o).number}`).join(' и ');
+      throw new BadRequestException(
+        `У курьера уже ${others.length} заказа (${numbers}). Третий выдать нельзя — пусть отвезёт и вернётся за следующим.`,
+      );
+    }
+    return others;
   }
 
   /** Связку, которую повезёт другой курьер, разбиваем: каждый везёт своё */

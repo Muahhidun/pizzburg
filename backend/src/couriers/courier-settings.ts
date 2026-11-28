@@ -29,7 +29,7 @@ export interface CourierSettings {
   alertNotReadyMin: number;
   /// Тревога «долго в пути»: от «Забрал» прошло столько минут
   alertOnWayMin: number;
-  /// Второй заказ связки: сверх `alertOnWayMin` — его везут после первого
+  /// Второй заказ связки: минут после «Доставлен» по первому
   alertOnWaySecondMin: number;
   /// Связка по 2 заказа: максимальный лишний путь, км по прямой (0 — связок нет совсем)
   batchMaxDetourKm: number;
@@ -64,9 +64,9 @@ export const COURIER_DEFAULTS: CourierSettings = {
   alertNoCourierAtMin: 40,
   alertNotReadyMin: 25,
   alertOnWayMin: 20,
-  // Дом, 26.11.2026: курьер забрал два заказа — тревога о втором позже,
-  // его везут после первого
-  alertOnWaySecondMin: 10,
+  // Дом, 28.11.2026: второй в связке — 15 минут с момента, как отдан
+  // первый (до этого его не везут: адрес курьеру ещё не показан)
+  alertOnWaySecondMin: 15,
   batchMaxDetourKm: 1.5,
   // Дом, 25.11.2026: за день ни одной связки — включили «в любую сторону».
   // 28.11.2026: связок не было из-за ошибки (точка раздачи не находилась,

@@ -25,6 +25,9 @@ export interface AlertTask {
   pickedUpAt: Date | null;
   /// Порядок в связке: 2 — везут после первого
   batchSeq?: number | null;
+  /// Второй в связке: когда закрыт предыдущий заказ связки. Пока он в
+  /// пути — null: второй ещё не везут, адрес курьеру не показан.
+  prevDoneAt?: Date | null;
   order: { createdAt: Date; scheduledAt: Date | null };
 }
 
@@ -52,8 +55,8 @@ export function taskAlert(
   if (start > now) return null;
 
   if (task.status === 'PICKED_UP') {
-    const limit = onWayLimit(task, cfg);
-    return task.pickedUpAt && min(task.pickedUpAt) >= limit ? 'ON_WAY' : null;
+    const since = onWaySince(task);
+    return since && min(since) >= onWayLimit(task, cfg) ? 'ON_WAY' : null;
   }
   if (task.status === 'NEW' && ctx.waitingCouriers > 0 && ctx.firstWaitingSince) {
     // От более позднего: появился заказ или пришёл курьер
@@ -66,12 +69,38 @@ export function taskAlert(
   return null;
 }
 
-/** Через сколько минут после «Забрал» заказ «долго в пути»: второй в связке — позже */
+/** Второй и дальше в связке: его везут после предыдущего */
+const isFollowing = (task: { batchSeq?: number | null }) => (task.batchSeq ?? 0) >= 2;
+
+/**
+ * С какого момента заказ «в пути». Первый в связке и одиночный — от
+ * «Забрал». Второй — от «Доставлен» по первому (Дом, 28.11.2026): до
+ * этого курьер везёт первый, а адреса второго ещё не видит, и тревога по
+ * второму на 21-й минуте срабатывала бы всегда.
+ */
+export function onWaySince(task: {
+  pickedUpAt: Date | null;
+  batchSeq?: number | null;
+  prevDoneAt?: Date | null;
+}): Date | null {
+  if (!isFollowing(task)) return task.pickedUpAt;
+  if (task.prevDoneAt === undefined) return task.pickedUpAt; // связка не загружена
+  return task.prevDoneAt;
+}
+
+/**
+ * Через сколько минут от `onWaySince` — «долго в пути»: одиночный и первый
+ * в связке — 20, второй — 15 после первого. Если связку не загрузили,
+ * второй считаем от «Забрал» с запасом на первый.
+ */
 export function onWayLimit(
-  task: { batchSeq?: number | null },
+  task: { batchSeq?: number | null; prevDoneAt?: Date | null },
   cfg: Pick<CourierSettings, 'alertOnWayMin' | 'alertOnWaySecondMin'>,
 ): number {
-  return cfg.alertOnWayMin + (task.batchSeq === 2 ? cfg.alertOnWaySecondMin : 0);
+  if (!isFollowing(task)) return cfg.alertOnWayMin;
+  return task.prevDoneAt === undefined
+    ? cfg.alertOnWayMin + cfg.alertOnWaySecondMin
+    : cfg.alertOnWaySecondMin;
 }
 
 @Injectable()
@@ -132,6 +161,7 @@ export class CourierAlertsService {
         const t = {
           ...raw,
           order: { number: view.number, createdAt: view.createdAt, scheduledAt: view.scheduledAt },
+          prevDoneAt: await this.prevDoneAt(raw),
         };
         const alert = taskAlert(t, ctx, cfg, now);
         if (!alert) continue;
@@ -163,6 +193,26 @@ export class CourierAlertsService {
       }
     }
     return sent;
+  }
+
+  /**
+   * Когда закрыт предыдущий заказ связки: null — он ещё в пути. Закрытым
+   * считаем и отменённый, и «не доставлен»: дальше курьер везёт этот.
+   */
+  private async prevDoneAt(task: {
+    status: string;
+    batchId?: string | null;
+    batchSeq?: number | null;
+  }): Promise<Date | null | undefined> {
+    if (task.status !== 'PICKED_UP' || !task.batchId || (task.batchSeq ?? 0) < 2) return undefined;
+    const before = await this.prisma.deliveryTask.findMany({
+      where: { batchId: task.batchId, batchSeq: { lt: task.batchSeq! } },
+      select: { status: true, deliveredAt: true, updatedAt: true },
+    });
+    if (before.length === 0) return undefined;
+    if (before.some((b) => ['NEW', 'READY', 'ASSIGNED', 'PICKED_UP'].includes(b.status))) return null;
+    const done = before.map((b) => (b.deliveredAt ?? b.updatedAt).getTime());
+    return new Date(Math.max(...done));
   }
 
   /**
@@ -354,11 +404,12 @@ export function alertText(
         'Кухня не успевает или раздача не нажала «Готов» на планшете.'
       );
     case 'ON_WAY': {
-      const on = t.pickedUpAt ? Math.floor((now.getTime() - t.pickedUpAt.getTime()) / 60_000) : 0;
+      const since = onWaySince(t);
+      const on = since ? Math.floor((now.getTime() - since.getTime()) / 60_000) : 0;
       const who = t.courier
         ? `${esc(shortName(t.courier.fullName))}${t.courier.phone ? `, ${t.courier.phone}` : ''}`
         : 'курьер';
-      const second = t.batchSeq === 2 ? ' (второй заказ в связке)' : '';
+      const second = isFollowing(t) ? ' после доставки первого в связке' : '';
       return `🐢 <b>№${n} в пути уже ${on} мин</b>${second}\n${who}`;
     }
   }

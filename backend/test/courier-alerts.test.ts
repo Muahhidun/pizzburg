@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { alertOutcome, CourierAlertsService, orderClockStart, taskAlert } from '../src/couriers/courier-alerts.service';
+import { alertOutcome, alertText, CourierAlertsService, orderClockStart, taskAlert } from '../src/couriers/courier-alerts.service';
 import { telNumber } from '../src/couriers/task-order';
 import { COURIER_DEFAULTS } from '../src/couriers/courier-settings';
 
@@ -143,7 +143,22 @@ test('связка: о втором заказе тревога позже — �
   const second = task({ status: 'PICKED_UP', pickedUpAt: ago(21), batchSeq: 2 });
   assert.equal(taskAlert(first, none, COURIER_DEFAULTS, NOW), 'ON_WAY');
   assert.equal(taskAlert(second, none, COURIER_DEFAULTS, NOW), null);
-  assert.equal(taskAlert({ ...second, pickedUpAt: ago(30) }, none, COURIER_DEFAULTS, NOW), 'ON_WAY');
+  // Связка не загружена — запас на первый: 20 + 15 от «Забрал»
+  assert.equal(taskAlert({ ...second, pickedUpAt: ago(34) }, none, COURIER_DEFAULTS, NOW), null);
+  assert.equal(taskAlert({ ...second, pickedUpAt: ago(35) }, none, COURIER_DEFAULTS, NOW), 'ON_WAY');
+});
+
+test('второй в связке: пока первый в пути — тревоги нет, после — 15 минут', () => {
+  const second = task({ status: 'PICKED_UP', pickedUpAt: ago(60), batchSeq: 2 });
+  // Первый ещё везут — по второму молчим, сколько бы ни прошло
+  assert.equal(taskAlert({ ...second, prevDoneAt: null }, none, COURIER_DEFAULTS, NOW), null);
+  // Первый отдан 14 минут назад — рано; 15 — тревога
+  assert.equal(taskAlert({ ...second, prevDoneAt: ago(14) }, none, COURIER_DEFAULTS, NOW), null);
+  assert.equal(taskAlert({ ...second, prevDoneAt: ago(15) }, none, COURIER_DEFAULTS, NOW), 'ON_WAY');
+  assert.match(
+    alertText('ON_WAY', { ...second, prevDoneAt: ago(16), order: { number: 308, createdAt: ago(70), scheduledAt: null } }, NOW),
+    /№308 в пути уже 16 мин<\/b> после доставки первого в связке/,
+  );
 });
 
 test('долго в пути: курьеру приходит напоминание протянуть «Доставлен»', async () => {
