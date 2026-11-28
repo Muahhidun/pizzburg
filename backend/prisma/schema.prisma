@@ -53,6 +53,8 @@ model Tenant {
   courierSettlements     CourierSettlement[]
   deliveryVolumes        DeliveryVolume[]
   cashiers               Cashier[]
+  courierScheduleEntries CourierScheduleEntry[]
+  courierCalls           CourierCall[]
 }
 
 /// Отдельный доступ каждого сотрудника в админку.
@@ -1323,6 +1325,8 @@ model Courier {
   updatedAt        DateTime      @updatedAt
 
   shifts      CourierShift[]
+  scheduleEntries CourierScheduleEntry[]
+  callResponses   CourierCallResponse[]
   tasks       DeliveryTask[]
   cashEntries CourierCashEntry[]
   payoutLines CourierPayoutLine[]
@@ -1696,4 +1700,72 @@ model Cashier {
   updatedAt        DateTime  @updatedAt
 
   @@unique([tenantId, telegramUserId])
+}
+
+/// Запись курьера в график (Дом, 28.11.2026): на какой день и с какого
+/// по какой час выйдет. Курьеры записываются вслепую — чужих записей не
+/// видят. Кассир переводит в график или в запас.
+model CourierScheduleEntry {
+  id        String   @id @default(cuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  courierId String
+  courier   Courier  @relation(fields: [courierId], references: [id], onDelete: Cascade)
+  /// Местная дата YYYY-MM-DD
+  date      String
+  /// Часы [startHour, endHour): 12 и 18 — с 12:00 до 18:00
+  startHour Int
+  endHour   Int
+  /// SIGNED — записался; CONFIRMED — в графике; RESERVE — в запасе;
+  /// CANCELLED — отменил курьер или убрал кассир
+  status    String   @default("SIGNED")
+  /// COURIER — записался сам; CALL — откликнулся на вызов; CASHIER — поставил кассир
+  source    String   @default("COURIER")
+  /// Кто из кассы последним менял статус
+  decidedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([courierId, date])
+  @@index([tenantId, date])
+}
+
+/// «Вызвать курьеров» (Дом, 28.11.2026): кассир видит, что в такие-то
+/// часы не хватает, и рассылает курьерам предложение выйти.
+model CourierCall {
+  id        String    @id @default(cuid())
+  tenantId  String
+  tenant    Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  date      String
+  startHour Int
+  endHour   Int
+  /// Сколько курьеров не хватает
+  needed    Int
+  createdBy String
+  createdAt DateTime  @default(now())
+  closedAt  DateTime?
+
+  responses CourierCallResponse[]
+
+  @@index([tenantId, date])
+}
+
+/// Ответ курьера на вызов: может / не может и на какие часы
+model CourierCallResponse {
+  id        String      @id @default(cuid())
+  callId    String
+  call      CourierCall @relation(fields: [callId], references: [id], onDelete: Cascade)
+  courierId String
+  courier   Courier     @relation(fields: [courierId], references: [id], onDelete: Cascade)
+  /// CAN | CANNOT
+  answer    String
+  startHour Int?
+  endHour   Int?
+  /// PENDING — ждёт кассира; ACCEPTED; REJECTED
+  status    String      @default("PENDING")
+  decidedBy String?
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@unique([callId, courierId])
 }

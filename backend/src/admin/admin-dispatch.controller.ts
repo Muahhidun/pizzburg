@@ -13,10 +13,11 @@ import {
   StreamableFile,
   UseGuards,
 } from '@nestjs/common';
-import { IsBoolean, IsInt, IsOptional, IsString, Length, Max, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Max, Min } from 'class-validator';
 import { CourierReportService } from '../couriers/courier-report.service';
 import { DeliveryForecastService } from '../couriers/delivery-forecast.service';
 import { CourierRosterService } from '../couriers/courier-roster.service';
+import { CourierScheduleService } from '../couriers/courier-schedule.service';
 import { DispatchBoardService } from '../couriers/dispatch-board.service';
 import { AdminActor, AdminActorValue, AdminRoles } from './admin-actor';
 import { AdminAuditService } from './admin-audit.service';
@@ -194,5 +195,66 @@ export class AdminCouriersController {
     const done = await this.roster.disputeSettlement(actor.tenantId, id, actor.displayName);
     if (!done) throw new BadRequestException('Расчёт уже закрыт');
     return { ok: true };
+  }
+}
+
+class ScheduleStatusDto {
+  @IsIn(['CONFIRMED', 'RESERVE', 'CANCELLED']) status: 'CONFIRMED' | 'RESERVE' | 'CANCELLED';
+}
+
+class CallDto {
+  @IsString() @Length(10, 10) date: string;
+  @IsInt() @Min(0) @Max(24) startHour: number;
+  @IsInt() @Min(0) @Max(24) endHour: number;
+  @IsInt() @Min(1) @Max(30) needed: number;
+}
+
+class AcceptDto {
+  @IsBoolean() accept: boolean;
+}
+
+/**
+ * «Касса» → «График» (Дом, 28.11.2026): нужно / записались по часам,
+ * в график / в запас, «Подтвердить день», «Вызвать курьеров» и ответы.
+ */
+@Controller('admin/schedule')
+@UseGuards(AdminGuard)
+@AdminRoles(StaffRole.OWNER, StaffRole.CASHIER)
+export class AdminScheduleController {
+  constructor(private readonly schedule: CourierScheduleService) {}
+
+  @Get('week')
+  week(@AdminActor() actor: AdminActorValue) {
+    return this.schedule.week(actor.tenantId);
+  }
+
+  @Post('entries/:id/status')
+  @HttpCode(200)
+  status(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: ScheduleStatusDto) {
+    return this.schedule.setStatus(actor.tenantId, id, dto.status, actor.displayName);
+  }
+
+  @Post('days/:date/confirm')
+  @HttpCode(200)
+  confirmDay(@AdminActor() actor: AdminActorValue, @Param('date') date: string) {
+    return this.schedule.confirmDay(actor.tenantId, date, actor.displayName);
+  }
+
+  @Post('calls')
+  @HttpCode(200)
+  call(@AdminActor() actor: AdminActorValue, @Body() dto: CallDto) {
+    return this.schedule.call(actor.tenantId, dto.date, dto.startHour, dto.endHour, dto.needed, actor.displayName);
+  }
+
+  @Post('calls/:id/close')
+  @HttpCode(200)
+  closeCall(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    return this.schedule.closeCall(actor.tenantId, id);
+  }
+
+  @Post('responses/:id/decision')
+  @HttpCode(200)
+  decide(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: AcceptDto) {
+    return this.schedule.decideResponse(actor.tenantId, id, dto.accept, actor.displayName);
   }
 }

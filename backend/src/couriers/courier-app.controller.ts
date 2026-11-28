@@ -12,16 +12,20 @@ import {
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
   Length,
+  Matches,
   Max,
   Min,
 } from 'class-validator';
 import { CourierActor, CourierActorValue, CourierAuthGuard } from './courier-auth.guard';
 import { CourierAppService } from './courier-app.service';
+import { CourierScheduleService } from './courier-schedule.service';
 
 class QrDto {
   @IsString() @Length(10, 200) qr: string;
@@ -30,6 +34,21 @@ class QrDto {
 class PickedUpDto extends QrDto {
   /** Позиции, которые курьер отметил галочками */
   @IsOptional() @IsArray() @ArrayMaxSize(200) @IsString({ each: true }) items?: string[];
+}
+
+class ScheduleDayDto {
+  @IsString() @Matches(/^\d{4}-\d{2}-\d{2}$/) date: string;
+}
+
+class ScheduleDto extends ScheduleDayDto {
+  @IsInt() @Min(0) @Max(24) startHour: number;
+  @IsInt() @Min(0) @Max(24) endHour: number;
+}
+
+class CallResponseDto {
+  @IsBoolean() can: boolean;
+  @IsOptional() @IsInt() @Min(0) @Max(24) startHour?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(24) endHour?: number;
 }
 
 class DeliveredDto {
@@ -49,7 +68,10 @@ class FailedDto {
 @UseGuards(CourierAuthGuard)
 @Controller('courier')
 export class CourierAppController {
-  constructor(private readonly app: CourierAppService) {}
+  constructor(
+    private readonly app: CourierAppService,
+    private readonly schedules: CourierScheduleService,
+  ) {}
 
   @Get('me')
   me(@CourierActor() actor: CourierActorValue) {
@@ -163,6 +185,34 @@ export class CourierAppController {
     @Body() dto: PaidOtherwiseDto,
   ) {
     return this.app.paidOtherwise(actor, id, dto.paidBy);
+  }
+
+  // ─── График (Дом, 28.11.2026) ─────────────────────────────────
+
+  /** Свои записи на неделю и открытые вызовы — чужих не видно */
+  @Get('schedule')
+  schedule(@CourierActor() actor: CourierActorValue) {
+    return this.schedules.myWeek(actor);
+  }
+
+  @Post('schedule')
+  @HttpCode(200)
+  setSchedule(@CourierActor() actor: CourierActorValue, @Body() dto: ScheduleDto) {
+    return this.schedules.setMine(actor, dto.date, dto.startHour, dto.endHour);
+  }
+
+  @Post('schedule/cancel')
+  @HttpCode(200)
+  cancelSchedule(@CourierActor() actor: CourierActorValue, @Body() dto: ScheduleDayDto) {
+    return this.schedules.cancelMine(actor, dto.date);
+  }
+
+  /** Ответ на «Нужен курьер» из приложения (часть часов) */
+  @Post('calls/:id/respond')
+  @HttpCode(200)
+  async respond(@CourierActor() actor: CourierActorValue, @Param('id') id: string, @Body() dto: CallResponseDto) {
+    await this.schedules.respond(actor.tenantId, actor.courier.id, id, dto.can, dto.startHour, dto.endHour);
+    return this.schedules.myWeek(actor);
   }
 
   @Post('shift/end')

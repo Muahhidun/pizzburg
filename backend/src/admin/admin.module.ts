@@ -18,6 +18,7 @@ import { CouriersModule } from '../couriers/couriers.module';
 import {
   AdminCouriersController,
   AdminDeliveryReportController,
+  AdminScheduleController,
   AdminDispatchController,
   AdminForecastController,
 } from './admin-dispatch.controller';
@@ -42,6 +43,7 @@ import {
     AdminDeliveryReportController,
     AdminForecastController,
     AdminCouriersController,
+    AdminScheduleController,
   ],
   providers: [AdminService, AdminGuard, AdminAuthService, AdminAuditService],
 })

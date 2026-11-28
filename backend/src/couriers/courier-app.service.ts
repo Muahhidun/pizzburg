@@ -13,6 +13,7 @@ import { CourierPhotoService } from './courier-photo.service';
 import { CourierRegistrationService } from './courier-registration.service';
 import { courierSettings } from './courier-settings';
 import { CustomerNoticesService } from './customer-notices.service';
+import { CourierScheduleService } from './courier-schedule.service';
 import { verifyQrToken } from './dispatch-qr';
 import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-completion';
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
@@ -55,6 +56,7 @@ export class CourierAppService implements OnModuleInit {
     private readonly updates?: TelegramUpdatesService,
     private readonly alerts?: CourierAlertsService,
     private readonly notices?: CustomerNoticesService,
+    private readonly schedule?: CourierScheduleService,
   ) {}
 
   private readonly logger = new Logger(CourierAppService.name);
@@ -424,6 +426,8 @@ export class CourierAppService implements OnModuleInit {
 
     if (!shift) {
       try {
+        // В графике на этот час — в очереди впереди пришедших без записи
+        const scheduled = (await this.schedule?.isScheduledNow(actor.tenantId, courier.id, now)) ?? false;
         shift = await this.prisma.courierShift.create({
           data: {
             tenantId: actor.tenantId,
@@ -431,6 +435,7 @@ export class CourierAppService implements OnModuleInit {
             courierId: courier.id,
             state: 'WAITING',
             queuedAt: now,
+            scheduled,
           },
         });
       } catch (e) {

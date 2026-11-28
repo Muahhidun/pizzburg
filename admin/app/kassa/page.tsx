@@ -1,9 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, getToken, setTelegramAuth } from '@/lib/api';
 import { CashierOrders, CashierTools } from '../cashier/console';
 import { CouriersTab } from './couriers-tab';
+import { ScheduleTab } from './schedule-tab';
 
 /**
  * «Касса» — рабочее место кассира (Дом, 28.11.2026).
@@ -144,94 +145,4 @@ function Frame({ children }: { children: React.ReactNode }) {
       <div className="mx-auto max-w-3xl">{children}</div>
     </div>
   );
-}
-
-// ─── График ──────────────────────────────────────────────────────
-
-type Hour = { hour: number; expected: number; couriers: number };
-type Day = { date: string; weekday: number; expectedTotal: number; hours: Hour[] };
-type Forecast = { today: string; history: { days: number }; days: Day[] };
-
-const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
-const WD_FULL = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'];
-
-function ScheduleTab() {
-  const [data, setData] = useState<Forecast | null>(null);
-  const [error, setError] = useState('');
-  const [open, setOpen] = useState<string | null>(null);
-  const loaded = useRef(false);
-
-  const load = useCallback(async () => {
-    try {
-      const f = await api.get<Forecast>('/admin/forecast?days=7');
-      setData(f);
-      if (!loaded.current) {
-        loaded.current = true;
-        setOpen(f.today);
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  if (error) return <p className="text-sm text-red-600">{error}</p>;
-  if (!data) return <p className="text-neutral-500">Загрузка…</p>;
-  if (data.history.days === 0) return <p className="text-neutral-500">Прогноз появится после загрузки истории.</p>;
-
-  return (
-    <div className="space-y-2">
-      <p className="text-sm text-neutral-500">
-        Сколько курьеров нужно в каждый час — прогноз по истории доставок. Скоро здесь же: кто записался,
-        где не хватает, «Вызвать курьеров».
-      </p>
-      {data.days.map((d) => {
-        const hours = d.hours.filter((h) => h.couriers > 0);
-        const max = Math.max(...hours.map((h) => h.couriers), 1);
-        const expanded = open === d.date;
-        return (
-          <section key={d.date} className="rounded-2xl bg-white p-3 dark:bg-neutral-900">
-            <button onClick={() => setOpen(expanded ? null : d.date)} className="flex w-full items-center gap-3 text-left">
-              <span className="w-28 shrink-0 font-semibold">
-                {d.date === data.today ? 'Сегодня' : `${WD[d.weekday]} ${d.date.slice(8, 10)}.${d.date.slice(5, 7)}`}
-              </span>
-              {/* Полоска часов: цвет — сколько курьеров нужно */}
-              <span className="flex flex-1 gap-0.5">
-                {hours.map((h) => (
-                  <span key={h.hour} className={`h-3 flex-1 rounded-sm ${tone(h.couriers, max)}`} />
-                ))}
-              </span>
-              <span className="w-14 shrink-0 text-right text-sm text-neutral-500">≈{d.expectedTotal}</span>
-            </button>
-            {expanded && (
-              <div className="mt-3">
-                <div className="mb-2 text-sm text-neutral-500">
-                  {WD_FULL[d.weekday]}, ждём ≈{d.expectedTotal} доставок. Цифра — сколько курьеров нужно в этот час.
-                </div>
-                <div className="grid grid-cols-6 gap-1.5 text-center sm:grid-cols-12">
-                  {hours.map((h) => (
-                    <div key={h.hour} className={`rounded-lg py-1.5 ${tone(h.couriers, max)}`}>
-                      <div className="text-[11px] opacity-70">{h.hour}:00</div>
-                      <div className="text-lg font-bold leading-5">{h.couriers}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
-        );
-      })}
-    </div>
-  );
-}
-
-function tone(couriers: number, max: number) {
-  const r = couriers / Math.max(1, max);
-  if (r > 0.75) return 'bg-rose-500 text-white';
-  if (r > 0.5) return 'bg-orange-400 text-neutral-900';
-  if (r > 0.3) return 'bg-amber-300 text-neutral-900';
-  return 'bg-emerald-200 text-neutral-900';
 }

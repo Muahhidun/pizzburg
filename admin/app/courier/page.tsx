@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
+import { MySchedule } from './schedule';
 
 /**
  * Mini App курьера (docs/COURIER_SYSTEM_SPEC.md §5–7). Открывается кнопкой
@@ -837,6 +838,8 @@ export default function CourierPage() {
           onHandIn={() => act('/cash/hand-in')}
         />
       )}
+
+      {me.courier.status === 'ACTIVE' && <MySchedule request={request} />}
 
       {me.shift && me.tasks.length === 0 && (
         <button
