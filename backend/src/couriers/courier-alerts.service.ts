@@ -288,13 +288,15 @@ export class CourierAlertsService {
             [{ text: '✅ Уже отдал клиенту', callback_data: `dv:d:${raw.id}` }],
           ],
         );
+        // Клиент долго не выходит — решают кассиры (Дом, 28.11.2026):
+        // им в группу, и админам — для сведения
         if (waited != null && waited >= 2 * cfg.askWaitingMin) {
-          const who = raw.courier.fullName ? esc(shortName(raw.courier.fullName)) : 'Курьер';
-          await this.telegram.notify(
-            raw.tenantId,
-            `⏳ <b>№${n}: курьер ждёт клиента уже ${waited} мин</b>\n${who} на месте с ${hm(arrived!)}. ` +
-              'Клиент не выходит — позвоните ему или решите, что делать с заказом.',
-          );
+          const who = raw.courier.fullName ? ` ${esc(shortName(raw.courier.fullName))}` : '';
+          const text =
+            `⏳ <b>№${n}: клиент не выходит уже ${waited} мин</b>\n` +
+            `Курьер${who} на месте с ${hm(arrived!)}. Свяжитесь с курьером и подскажите, что делать.`;
+          await this.telegram.notifyCashier(raw.tenantId, await this.telegram.linkOrders(raw.tenantId, text), undefined, { links: false });
+          await this.telegram.notify(raw.tenantId, text);
         }
       }
       sent++;
