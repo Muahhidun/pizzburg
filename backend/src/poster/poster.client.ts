@@ -155,6 +155,18 @@ export class PosterClient {
     );
   }
 
+  /**
+   * Чеки доставки за день (Ymd, включительно) — для прогноза курьеров.
+   * Удалённые чеки отфильтровывает вызывающий: status 3.
+   */
+  getDeliveryTransactions(token: string, ymd: string) {
+    return this.call<{ transaction_id: string; date_start: string; status: string }[]>(
+      token,
+      'dash.getTransactions',
+      { dateFrom: ymd, dateTo: ymd, service_mode: '3', status: '0' },
+    );
+  }
+
   /** Цена Poster (сотые) → целые ₸ */
   static toTenge(posterPrice: string | number | undefined): number {
     if (posterPrice === undefined) return 0;

@@ -1,0 +1,178 @@
+/**
+ * Прогноз курьеров по часам (Дом, 28.11.2026). Обычная статистика, без ИИ.
+ *
+ * 1. Объём дня — медиана последних 6 таких же дней недели (медиана, а не
+ *    среднее: один праздник не раздувает обычную пятницу).
+ * 2. Поправка на сезон — как менялся этот же период год назад: декабрь
+ *    тяжелее ноября, апрель легче марта.
+ * 3. Дни зарплаты (по умолчанию 10-е) — множитель из собственной истории,
+ *    особые дни (праздники, Рамадан) — множитель из настроек.
+ * 4. Деление по часам — доли часов за последние 6 недель, наполовину по
+ *    этому дню недели, наполовину по всем дням: шесть пятниц — мало, чтобы
+ *    верить каждой цифре.
+ * 5. Курьеры — на «нагруженный» час: ожидание плюс запас на разброс
+ *    (≈ 4 из 5 таких часов не тяжелее), делённое на доставки курьера в час.
+ */
+
+export type DayHours = number[]; // 24 значения, местные часы 0–23
+
+export interface ForecastConfig {
+  /** Доставок в час на курьера */
+  capacityPerHour: number;
+  /** Числа месяца с зарплатой */
+  paydays: number[];
+  /** Особые дни: { '2026-12-31': 1.4 } */
+  specialDays: Record<string, number>;
+}
+
+export const FORECAST_DEFAULTS: ForecastConfig = {
+  capacityPerHour: 2.2,
+  paydays: [10],
+  specialDays: {},
+};
+
+export function forecastConfig(settings: unknown): ForecastConfig {
+  const raw = ((settings as Record<string, any>) ?? {}).forecast ?? {};
+  const cap = Number(raw.capacityPerHour);
+  return {
+    capacityPerHour: Number.isFinite(cap) && cap > 0.5 && cap < 10 ? cap : FORECAST_DEFAULTS.capacityPerHour,
+    paydays: Array.isArray(raw.paydays)
+      ? raw.paydays.map(Number).filter((d: number) => d >= 1 && d <= 31)
+      : FORECAST_DEFAULTS.paydays,
+    specialDays:
+      raw.specialDays && typeof raw.specialDays === 'object' ? (raw.specialDays as Record<string, number>) : {},
+  };
+}
+
+export interface ForecastHour {
+  hour: number;
+  /** Ожидаемо доставок */
+  expected: number;
+  /** Нагруженный вариант */
+  busy: number;
+  couriers: number;
+}
+
+export interface ForecastDay {
+  date: string;
+  weekday: number; // 0 — вс
+  expectedTotal: number;
+  factors: { season: number; payday: number; special: number };
+  /** Сколько похожих дней легло в основу */
+  basedOn: number;
+  hours: ForecastHour[];
+}
+
+const DAY = 86_400_000;
+
+export const ymdOf = (d: Date) => d.toISOString().slice(0, 10);
+export const addDaysYmd = (ymd: string, n: number) => ymdOf(new Date(Date.parse(`${ymd}T00:00:00Z`) + n * DAY));
+const weekdayOf = (ymd: string) => new Date(`${ymd}T00:00:00Z`).getUTCDay();
+const total = (h: DayHours) => h.reduce((s, x) => s + x, 0);
+const mean = (a: number[]) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+const median = (a: number[]) => {
+  if (!a.length) return 0;
+  const v = [...a].sort((x, y) => x - y);
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+};
+const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+const round1 = (x: number) => Math.round(x * 10) / 10;
+
+/** Множитель зарплатного дня из истории: средний объём в это число к среднему дню */
+export function paydayFactor(history: Map<string, DayHours>, day: number): number {
+  const all: number[] = [];
+  const on: number[] = [];
+  for (const [ymd, h] of history) {
+    const t = total(h);
+    all.push(t);
+    if (Number(ymd.slice(8, 10)) === day) on.push(t);
+  }
+  if (on.length < 4 || !all.length) return 1;
+  return round1(clamp(mean(on) / mean(all), 1, 2) * 100) / 100 || 1;
+}
+
+/**
+ * Прогноз на `days` дней начиная с `from`. `history` — доставки по дням
+ * (местная дата → 24 часа), только до `from`.
+ */
+export function buildForecast(
+  history: Map<string, DayHours>,
+  from: string,
+  days: number,
+  cfg: ForecastConfig = FORECAST_DEFAULTS,
+): ForecastDay[] {
+  const out: ForecastDay[] = [];
+  const paydays = new Map(cfg.paydays.map((d) => [d, paydayFactor(history, d)]));
+
+  for (let i = 0; i < days; i++) {
+    const date = addDaysYmd(from, i);
+    const wd = weekdayOf(date);
+
+    // 1. Последние 6 таких же дней недели, у которых есть история
+    const same: string[] = [];
+    for (let k = 1; k <= 16 && same.length < 6; k++) {
+      const d = addDaysYmd(date, -7 * k);
+      if (d < from && history.has(d)) same.push(d);
+    }
+    // Зарплатные и особые дни в основу не берём — у них свои множители
+    const plain = same.filter(
+      (d) => !paydays.has(Number(d.slice(8, 10))) && !(d in cfg.specialDays),
+    );
+    const base = median((plain.length >= 3 ? plain : same).map((d) => total(history.get(d)!)));
+
+    // 2. Сезон: ±3 дня вокруг той же даты год назад против тех же «опорных» дней год назад
+    const around = (ymd: string) =>
+      [-3, -2, -1, 0, 1, 2, 3]
+        .map((n) => history.get(addDaysYmd(ymd, n - 364)))
+        .filter((h): h is DayHours => !!h)
+        .map(total);
+    const thenTarget = around(date);
+    const thenBase = same.flatMap((d) => around(d));
+    const season =
+      thenTarget.length >= 5 && thenBase.length >= 10 && mean(thenBase) > 0
+        ? round1(clamp(mean(thenTarget) / mean(thenBase), 0.7, 1.5) * 100) / 100
+        : 1;
+
+    const payday = paydays.get(Number(date.slice(8, 10))) ?? 1;
+    const special = Number(cfg.specialDays[date]) > 0 ? Number(cfg.specialDays[date]) : 1;
+    const expectedTotal = base * season * payday * special;
+
+    // 4. Доли часов: последние 6 недель, наполовину этот день недели
+    const recent: DayHours[] = [];
+    const recentSame: DayHours[] = [];
+    for (let k = 1; k <= 42; k++) {
+      const d = addDaysYmd(from, -k);
+      const h = history.get(d);
+      if (!h) continue;
+      recent.push(h);
+      if (weekdayOf(d) === wd) recentSame.push(h);
+    }
+    const shares = (list: DayHours[]) => {
+      const sum = list.reduce((acc, h) => acc.map((x, j) => x + h[j]), new Array(24).fill(0));
+      const t = total(sum);
+      return t > 0 ? sum.map((x) => x / t) : null;
+    };
+    const all = shares(recent);
+    const mine = shares(recentSame);
+    const shape = all && mine ? all.map((x, j) => (x + mine[j]) / 2) : (all ?? mine ?? new Array(24).fill(0));
+
+    const hours: ForecastHour[] = shape.map((share, hour) => {
+      const expected = expectedTotal * share;
+      // Запас на разброс: ≈ 4 из 5 таких часов не тяжелее (пуассоновский разброс)
+      const busy = expected + 0.84 * Math.sqrt(expected);
+      const couriers = expected < 0.3 ? 0 : Math.max(1, Math.ceil(busy / cfg.capacityPerHour));
+      return { hour, expected: round1(expected), busy: round1(busy), couriers };
+    });
+
+    out.push({
+      date,
+      weekday: wd,
+      expectedTotal: Math.round(expectedTotal),
+      factors: { season, payday, special },
+      basedOn: same.length,
+      hours,
+    });
+  }
+  return out;
+}

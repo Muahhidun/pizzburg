@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsOptional, IsString, Length } from 'class-validator';
 import { CourierReportService } from '../couriers/courier-report.service';
+import { DeliveryForecastService } from '../couriers/delivery-forecast.service';
 import { DispatchBoardService } from '../couriers/dispatch-board.service';
 import { AdminActor, AdminActorValue } from './admin-actor';
 import { AdminAuditService } from './admin-audit.service';
@@ -76,5 +77,27 @@ export class AdminDeliveryReportController {
   ) {
     const range = reportRange(from, to);
     return this.reports.report(actor.tenantId, range.from, range.to);
+  }
+}
+
+/**
+ * Прогноз курьеров по часам на неделю (Дом, 28.11.2026) и загрузка
+ * истории доставок из Poster, на которой он строится.
+ */
+@Controller('admin/forecast')
+@UseGuards(AdminGuard)
+export class AdminForecastController {
+  constructor(private readonly forecast: DeliveryForecastService) {}
+
+  @Get()
+  get(@AdminActor() actor: AdminActorValue, @Query('days') days?: string) {
+    const n = Math.min(14, Math.max(1, Number(days) || 7));
+    return this.forecast.forecast(actor.tenantId, n);
+  }
+
+  /** История за год из Poster — в фоне, прогресс приходит в GET */
+  @Post('backfill')
+  backfill(@AdminActor() actor: AdminActorValue) {
+    return this.forecast.startBackfill(actor.tenantId);
   }
 }

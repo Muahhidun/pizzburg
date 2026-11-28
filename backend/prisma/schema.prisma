@@ -51,6 +51,7 @@ model Tenant {
   courierPayoutLines     CourierPayoutLine[]
   dispatchDevices        DispatchDevice[]
   courierSettlements     CourierSettlement[]
+  deliveryVolumes        DeliveryVolume[]
 }
 
 /// Отдельный доступ каждого сотрудника в админку.
@@ -1649,4 +1650,23 @@ model DispatchDevice {
   createdAt  DateTime  @default(now())
 
   @@index([venueId, isActive])
+}
+
+/// Доставки по часам — история для прогноза курьеров (Дом, 28.11.2026).
+/// Источник — чеки Poster с типом «Доставка»: туда попадают все заказы на
+/// доставку (наше приложение, сайт, старое приложение, телефон). По строке
+/// на каждый час суток, нули тоже: «нет данных» и «не было доставок» —
+/// разные вещи.
+model DeliveryVolume {
+  id        String   @id @default(cuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// Начало часа (UTC)
+  hourStart DateTime
+  count     Int
+  source    String   @default("POSTER")
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, source, hourStart])
+  @@index([tenantId, hourStart])
 }
