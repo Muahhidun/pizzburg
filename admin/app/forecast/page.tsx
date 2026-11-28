@@ -46,6 +46,15 @@ export default function ForecastPage() {
   const [data, setData] = useState<Forecast | null>(null);
   const [error, setError] = useState('');
 
+  // Кассир с логином видит прогноз, но историю обновляет только владелец
+  const [owner, setOwner] = useState(false);
+  useEffect(() => {
+    api
+      .get<{ role: string }>('/admin/auth/me')
+      .then((me) => setOwner(me.role === 'OWNER'))
+      .catch(() => undefined);
+  }, []);
+
   const load = useCallback(async () => {
     try {
       setData(await api.get<Forecast>('/admin/forecast?days=7'));
@@ -104,7 +113,7 @@ export default function ForecastPage() {
               Загружаем из Poster: {b.done} из {b.total} дней…
             </span>
           ) : (
-            data.hasPoster && (
+            data.hasPoster && owner && (
               <button onClick={startBackfill} className="rounded-lg bg-black/5 px-3 py-1.5 dark:bg-white/10">
                 Обновить историю из Poster
               </button>

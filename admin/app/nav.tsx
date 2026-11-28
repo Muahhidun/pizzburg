@@ -118,7 +118,16 @@ export function Nav() {
   const visibleGroups = !me
     ? []
     : me.role === 'CASHIER'
-      ? [{ title: 'Смена', tint: 'text-emerald-600 dark:text-emerald-400', links: [{ href: '/cashier', label: 'Касса' }] }]
+      ? [
+          {
+            title: 'Смена',
+            tint: 'text-emerald-600 dark:text-emerald-400',
+            links: [
+              { href: '/cashier', label: 'Касса' },
+              { href: '/forecast', label: 'Прогноз курьеров' },
+            ],
+          },
+        ]
       : groups;
 
   return (

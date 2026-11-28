@@ -110,3 +110,16 @@ test('страница кассира — /kassa', () => {
   assert.equal(cashierAppUrl('pizzburg'), 'https://admin.example/kassa?t=pizzburg');
   delete process.env.ADMIN_PUBLIC_URL;
 });
+
+test('ссылка кассира работает и для того, кто уже курьер', async () => {
+  const prisma: any = {
+    courier: { findUnique: async () => ({ id: 'c1', status: 'ACTIVE', telegramUserId: String(TG) }) },
+    cashier: { findUnique: async () => null },
+  };
+  const courierReg = new CourierRegistrationService(prisma, { call: async () => ({}) } as any, { register: () => undefined } as any);
+  const handled = await courierReg.handle('t', {
+    update_id: 1,
+    message: { message_id: 1, from: { id: TG }, chat: { id: TG, type: 'private' }, text: '/start cashier' },
+  } as any);
+  assert.equal(handled, false);
+});

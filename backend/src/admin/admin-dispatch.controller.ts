@@ -1,9 +1,10 @@
+import { StaffRole } from '@prisma/client';
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { IsBoolean, IsOptional, IsString, Length } from 'class-validator';
 import { CourierReportService } from '../couriers/courier-report.service';
 import { DeliveryForecastService } from '../couriers/delivery-forecast.service';
 import { DispatchBoardService } from '../couriers/dispatch-board.service';
-import { AdminActor, AdminActorValue } from './admin-actor';
+import { AdminActor, AdminActorValue, AdminRoles } from './admin-actor';
 import { AdminAuditService } from './admin-audit.service';
 import { AdminGuard } from './admin.guard';
 import { reportRange } from './admin.service';
@@ -89,7 +90,9 @@ export class AdminDeliveryReportController {
 export class AdminForecastController {
   constructor(private readonly forecast: DeliveryForecastService) {}
 
+  /// Прогноз видят и кассиры с логином в админке: им по нему звать курьеров
   @Get()
+  @AdminRoles(StaffRole.OWNER, StaffRole.CASHIER)
   get(@AdminActor() actor: AdminActorValue, @Query('days') days?: string) {
     const n = Math.min(14, Math.max(1, Number(days) || 7));
     return this.forecast.forecast(actor.tenantId, n);

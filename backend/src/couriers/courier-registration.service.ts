@@ -102,11 +102,10 @@ export class CourierRegistrationService implements OnModuleInit {
       const payload = text.split(/\s+/)[1] ?? '';
       // Ссылка кассира и уже зарегистрированные кассиры — не наши: их
       // обрабатывает регистрация кассиров (cashiers/)
-      if (
-        !courier &&
-        (payload === 'cashier' ||
-          (payload !== COURIER_START_PAYLOAD && (await this.isCashier(tenantId, tgId))))
-      ) {
+      // Мадина — и курьер, и администратор (Дом, 28.11.2026): ссылка
+      // кассира ведёт в регистрацию кассира, даже если человек уже курьер
+      if (payload === 'cashier') return false;
+      if (!courier && payload !== COURIER_START_PAYLOAD && (await this.isCashier(tenantId, tgId))) {
         return false;
       }
       if (courier) {
