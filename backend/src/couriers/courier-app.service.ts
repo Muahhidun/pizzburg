@@ -769,6 +769,16 @@ export class CourierAppService implements OnModuleInit {
     if (active) {
       throw new BadRequestException(`Сначала завершите №${orderOf(active).number}`);
     }
+    // Сначала кассир принимает наличные, потом смена закрывается (Дом,
+    // 29.11.2026): иначе курьер уходит домой с деньгами, а утром долг
+    const onHand = await this.cash.onHand(actor.courier.id);
+    if (onHand > 0) {
+      await this.cash.requestHandover(actor.tenantId, actor.courier, 'SHIFT_END');
+      throw new BadRequestException(
+        `Сначала сдайте кассиру наличные ${onHand.toLocaleString('ru-RU')} ₸. ` +
+          'Кассир подтвердит приём — после этого закройте смену.',
+      );
+    }
     await this.closeShift(actor, shift.id, 'COURIER');
     // Взаимозачёт: кто кому сколько отдаёт — карточкой в чат кассы
     await this.cash.createSettlement(actor.tenantId, actor.courier, shift.id);

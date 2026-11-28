@@ -124,6 +124,10 @@ class HandoverDto {
   @IsOptional() @IsInt() @Min(0) @Max(10_000_000) received?: number | null;
 }
 
+class AcceptCashDto {
+  @IsInt() @Min(1) @Max(10_000_000) amount: number;
+}
+
 class DecisionDto {
   @IsBoolean() approve: boolean;
 }
@@ -156,6 +160,15 @@ export class AdminCouriersController {
   async decision(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: DecisionDto) {
     const done = await this.roster.decide(actor.tenantId, id, dto.approve, actor.displayName);
     if (!done) throw new BadRequestException('Заявку уже обработали');
+    return { ok: true };
+  }
+
+  /** Кассир сам отмечает «принял наличные» — без карточки «сдаёт» */
+  @Post(':id/cash/accept')
+  @HttpCode(200)
+  async acceptCash(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: AcceptCashDto) {
+    const done = await this.roster.acceptCash(actor.tenantId, id, dto.amount, actor.displayName);
+    if (!done) throw new BadRequestException('Курьер не найден');
     return { ok: true };
   }
 

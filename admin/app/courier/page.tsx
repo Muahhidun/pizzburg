@@ -842,7 +842,7 @@ export default function CourierPage() {
         <button
           disabled={busy}
           onClick={() => {
-            if (confirm('Закончить смену? Кассиру уйдёт расчёт за смену.')) act('/shift/end');
+            if (confirm('Закончить смену? Если на руках наличные — сначала их примет кассир, потом смена закроется.')) act('/shift/end');
           }}
           className="btn-link mt-6"
         >

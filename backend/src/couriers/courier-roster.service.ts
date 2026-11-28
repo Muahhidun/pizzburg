@@ -144,15 +144,19 @@ export class CourierRosterService {
 
     // Работал сегодня — есть смена, начатая или закончившаяся сегодня, или открытая
     const own = (c: RosterCourier) => shifts.some((s) => s.courierId === c.id);
+    const owes = (c: RosterCourier) => c.cashOnHand > 0 || !!c.handover || !!c.settlement;
     const onShift = list.filter((c) => c.onShift).sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''));
     const finished = list.filter((c) => !c.onShift && own(c));
+    // С прошлых смен ещё с наличными или без расчёта — наверх (Дом, 29.11.2026)
+    const debts = list.filter((c) => !own(c) && owes(c));
     // Не работали сегодня — но долг по наличным или расчёт всё равно видно
     const others = list
-      .filter((c) => !own(c))
+      .filter((c) => !own(c) && !owes(c))
       .sort((a, b) => (b.lastShiftAt ?? '').localeCompare(a.lastShiftAt ?? ''));
 
     const today = [...onShift, ...finished];
     return {
+      debts,
       onShift,
       finished,
       others,
@@ -169,8 +173,8 @@ export class CourierRosterService {
         worked: today.length,
         deliveries: today.reduce((s, c) => s + c.deliveriesToday, 0),
         cashOnHand: today.reduce((s, c) => s + Math.max(0, c.cashOnHand), 0),
-        open: today
-          .filter((c) => c.cashOnHand > 0 || c.handover || c.settlement)
+        open: [...debts, ...today]
+          .filter(owes)
           .map((c) => ({ id: c.id, name: c.name, cashOnHand: c.cashOnHand, waiting: !!(c.handover || c.settlement) })),
       },
     };
@@ -190,6 +194,10 @@ export class CourierRosterService {
 
   decide(tenantId: string, courierId: string, approve: boolean, who: string) {
     return this.registration.decide(tenantId, courierId, approve ? 'ACTIVE' : 'REJECTED', who);
+  }
+
+  acceptCash(tenantId: string, courierId: string, received: number, who: string) {
+    return this.cash.acceptCash(tenantId, courierId, received, who);
   }
 
   acceptHandover(tenantId: string, entryId: string, who: string, received: number | null) {

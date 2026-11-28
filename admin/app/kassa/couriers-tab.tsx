@@ -35,6 +35,7 @@ type Courier = {
 };
 
 type Roster = {
+  debts: Courier[];
   onShift: Courier[];
   finished: Courier[];
   others: Courier[];
@@ -169,6 +170,14 @@ export function CouriersTab() {
         )}
       </section>
 
+      {data.debts.length > 0 && (
+        <Group title={`⚠️ Не рассчитаны с прошлых смен · ${data.debts.length}`}>
+          {data.debts.map((c) => (
+            <CourierCard key={c.id} c={c} busy={busy} act={act} />
+          ))}
+        </Group>
+      )}
+
       <Group title={`На смене · ${data.onShift.length}`} empty="Сейчас никого на смене">
         {data.onShift.map((c) => (
           <CourierCard key={c.id} c={c} busy={busy} act={act} />
@@ -298,6 +307,39 @@ function CourierCard({
             >
               Не получил
             </button>
+          </div>
+        </div>
+      )}
+
+      {!h && c.cashOnHand > 0 && (
+        <div className="mt-3 rounded-xl bg-amber-50 p-3 text-sm dark:bg-amber-950/40">
+          <div>
+            На руках: <b>{formatTenge(c.cashOnHand)}</b> — заберите и отметьте
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              disabled={!!busy}
+              onClick={() => act(`c${c.id}`, `/admin/couriers/${c.id}/cash/accept`, { amount: c.cashOnHand })}
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white"
+            >
+              Принял {formatTenge(c.cashOnHand)}
+            </button>
+            <input
+              value={other}
+              onChange={(e) => setOther(e.target.value.replace(/\D/g, ''))}
+              inputMode="numeric"
+              placeholder="другая сумма"
+              className="w-28 rounded-lg border border-black/10 bg-transparent px-2 py-1.5 dark:border-white/15"
+            />
+            {other && Number(other) > 0 && (
+              <button
+                disabled={!!busy}
+                onClick={() => act(`c${c.id}`, `/admin/couriers/${c.id}/cash/accept`, { amount: Number(other) })}
+                className="rounded-lg border border-black/10 px-3 py-1.5 dark:border-white/15"
+              >
+                Принял {formatTenge(Number(other))}
+              </button>
+            )}
           </div>
         </div>
       )}

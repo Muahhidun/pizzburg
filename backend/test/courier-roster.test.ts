@@ -57,6 +57,7 @@ test('на смене, отработали, остальные и заявки'
   assert.deepEqual(r.finished.map((c) => c.name), ['Даурен К.']);
   assert.equal(r.finished[0].settlement?.courierPays, 2400);
   assert.deepEqual(r.others.map((c) => c.name), ['Ислам О.']);
+  assert.deepEqual(r.debts, []);
   assert.deepEqual(r.applications.map((a) => a.name), ['Новый Курьер']);
   assert.equal(r.applications[0].hasPhoto, true);
 });
@@ -74,4 +75,13 @@ test('итог для конца смены: кто не рассчитан и �
       ['Даурен К.', 8000, true],
     ],
   );
+});
+
+test('долги прошлых смен — наверх и в итог «не рассчитаны»', async () => {
+  const svc: any = service();
+  svc.cash = { onHand: async (id: string) => ({ a: 0, b: 0, c: 8520 } as any)[id] };
+  const r = await svc.today('t', NOW);
+  assert.deepEqual(r.debts.map((c: any) => [c.name, c.cashOnHand]), [['Ислам О.', 8520]]);
+  assert.deepEqual(r.others, []);
+  assert.ok(r.summary.open.some((o: any) => o.name === 'Ислам О.' && o.cashOnHand === 8520));
 });

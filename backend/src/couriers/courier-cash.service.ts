@@ -775,6 +775,86 @@ export class CourierCashService implements OnModuleInit {
     return true;
   }
 
+  /**
+   * Кассир сам отмечает «принял наличные» в «Кассе» (Дом, 29.11.2026):
+   * кассир не нажала «Принял» в Telegram, и у курьеров с прошлой смены
+   * повисли 8 520 и 5 150 ₸. Ждёт карточка «сдаёт» — закрываем её; нет —
+   * записываем сдачу сразу подтверждённой.
+   */
+  async acceptCash(tenantId: string, courierId: string, received: number, who: string) {
+    if (!Number.isInteger(received) || received <= 0) throw new BadRequestException('Укажите сумму');
+    const pending = await this.prisma.courierCashEntry.findFirst({
+      where: { tenantId, courierId, type: 'HANDED_IN', status: 'PENDING' },
+    });
+    if (pending) return this.resolveHandover(tenantId, pending.id, who, received);
+    const courier = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId } });
+    if (!courier) return false;
+    const onHand = await this.balance(courierId);
+    await this.prisma.courierCashEntry.create({
+      data: {
+        tenantId,
+        courierId,
+        type: 'HANDED_IN',
+        status: 'CONFIRMED',
+        amount: -received,
+        claimedAmount: onHand,
+        resolvedBy: who,
+        resolvedAt: new Date(),
+        note: 'Принято в «Кассе»',
+      },
+    });
+    await this.assignment.sendToCourier(
+      tenantId,
+      courier.telegramUserId,
+      `Кассир принял ${tenge(received)}. На руках: ${tenge(Math.max(0, onHand - received))}.`,
+    );
+    return true;
+  }
+
+  /**
+   * Утром долгов быть не должно (Дом, 29.11.2026): кто с прошлых смен ещё
+   * с наличными или ждёт расчёт — список кассирам и админам.
+   */
+  async debts(tenantId: string) {
+    const couriers = await this.prisma.courier.findMany({
+      where: { tenantId, status: { in: ['ACTIVE', 'DISABLED'] } },
+      select: { id: true, fullName: true },
+    });
+    const out: { name: string; cash: number; settlement: boolean }[] = [];
+    for (const c of couriers) {
+      const [cash, settlement] = await Promise.all([
+        this.onHand(c.id),
+        this.prisma.courierSettlement.count({ where: { courierId: c.id, status: 'PENDING' } }),
+      ]);
+      if (cash > 0 || settlement > 0) out.push({ name: shortName(c.fullName), cash, settlement: settlement > 0 });
+    }
+    return out;
+  }
+
+  @Cron('0 30 4 * * *', { timeZone: 'UTC' }) // 09:30 по Экибастузу — до открытия
+  async morningDebts() {
+    try {
+      const tenants = await this.prisma.tenant.findMany({
+        where: { dispatchDevices: { some: { isActive: true } } },
+        select: { id: true },
+      });
+      for (const t of tenants) {
+        const list = await this.debts(t.id);
+        if (!list.length) continue;
+        const text =
+          '⚠️ <b>Не рассчитаны с прошлых смен</b>\n' +
+          list
+            .map((d) => `${esc(d.name)}${d.cash > 0 ? ` — наличные ${tenge(d.cash)}` : ''}${d.settlement ? ', ждёт оплату за доставки' : ''}`)
+            .join('\n') +
+          '\n\nПримите наличные и рассчитайтесь: «Касса» → «Курьеры».';
+        await this.telegram.notifyCashier(t.id, text, undefined, { links: false });
+        await this.telegram.notify(t.id, text);
+      }
+    } catch (e) {
+      this.logger.error(`Утренняя проверка долгов: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   /** У курьера этого расчёта ещё ждёт карточка «сдаёт» */
   private async handoverPendingFor(tenantId: string, settlementId: string): Promise<boolean> {
     const s = await this.prisma.courierSettlement.findFirst({
