@@ -42,6 +42,15 @@ type Report = {
     trips?: { single: Stat; pairFirst: Stat; pairSecond: Stat; pairTrip: Stat };
     /** «Я на месте»: езда до дома и ожидание клиента */
     arrival?: { marked: number; of: number; rejected: number; drive: Stat; wait: Stat };
+    /** Где курьер жал «Доставлен» относительно точки адреса */
+    gps?: {
+      delivered: number;
+      withCoords: number;
+      withGps: number;
+      distanceM: Stat;
+      within150: number | null;
+      within300: number | null;
+    };
   };
   byDay: {
     day: string;
@@ -223,6 +232,23 @@ export default function DeliveriesReportPage() {
               <Stage label="В пути" sub="от «Поехали» до «Доставлен»" stat={s.onWay} />
             </div>
           </section>
+
+          {s.gps && s.gps.delivered > 0 && (
+            <section className="mt-5 rounded-xl border border-black/10 p-4 dark:border-white/10">
+              <h2 className="font-semibold">Геолокация «Доставлен»</h2>
+              <p className="text-sm text-neutral-500">
+                Насколько точка адреса совпадает с телефоном курьера — по ней проверяется «Я на месте» (радиус 150 м)
+              </p>
+              <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 text-sm md:grid-cols-3">
+                <Row k="Доставок" v={s.gps.delivered} />
+                <Row k="У адреса есть координаты" v={s.gps.withCoords} />
+                <Row k="Курьер отдал геолокацию" v={s.gps.withGps} />
+                <Row k="Расстояние, медиана, м" v={Math.round(s.gps.distanceM.median ?? 0)} />
+                <Row k="Ближе 150 м, %" v={s.gps.within150 ?? 0} />
+                <Row k="Ближе 300 м, %" v={s.gps.within300 ?? 0} />
+              </dl>
+            </section>
+          )}
 
           {s.arrival && s.arrival.marked > 0 && (
             <section className="mt-5 rounded-xl border border-black/10 p-4 dark:border-white/10">

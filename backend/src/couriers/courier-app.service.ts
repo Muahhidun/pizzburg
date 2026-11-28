@@ -67,13 +67,13 @@ export class CourierAppService implements OnModuleInit {
 
   async onTelegram(tenantId: string, update: TgUpdate): Promise<boolean> {
     const cb = update.callback_query;
-    const m = cb?.data?.match(/^dv:(w|d):(.+)$/);
+    const m = cb?.data?.match(/^dv:(w|d|x):(.+)$/);
     if (!cb || !m) return false;
-    await this.onReminderButton(tenantId, cb, m[1] as 'w' | 'd', m[2]);
+    await this.onReminderButton(tenantId, cb, m[1] as 'w' | 'd' | 'x', m[2]);
     return true;
   }
 
-  private async onReminderButton(tenantId: string, cb: TgCallbackQuery, kind: 'w' | 'd', taskId: string) {
+  private async onReminderButton(tenantId: string, cb: TgCallbackQuery, kind: 'w' | 'd' | 'x', taskId: string) {
     const answer = (text: string, alert = false) =>
       this.telegram.call(tenantId, 'answerCallbackQuery', {
         callback_query_id: cb.id,
@@ -115,6 +115,11 @@ export class CourierAppService implements OnModuleInit {
       await this.stillOnWay(actor, task.id, now);
       await close(`🚗 Вы ответили: ещё везу (${hm(now)})`);
       return answer('Хорошо. Когда отдадите, нажмите «Уже отдал» или протяните «Заказ доставлен»');
+    }
+    if (kind === 'x') {
+      await this.stillWaiting(actor, task.id);
+      await close(`⏳ Вы ответили: ещё жду клиента (${hm(now)})`);
+      return answer('Хорошо. Когда отдадите, протяните «Заказ доставлен»');
     }
     try {
       await this.delivered(actor, task.id);
@@ -173,25 +178,34 @@ export class CourierAppService implements OnModuleInit {
       },
     });
 
-    // «Вы уже долго в пути»: была тревога, а курьер ещё не ответил
+    // Вопросы в чате без ответа — те же кнопки на карточке заказа:
+    // «где вы?» (перед тревогой или после неё) и «ещё ждёте клиента?»
     const pickedIds = tasks.filter((t) => t.status === 'PICKED_UP').map((t) => t.id);
     const prompts = pickedIds.length
       ? await this.prisma.deliveryTaskEvent.findMany({
-          where: { taskId: { in: pickedIds }, type: { in: ['ALERT_ON_WAY', 'STILL_ON_WAY'] } },
-          select: { taskId: true, type: true },
+          where: {
+            taskId: { in: pickedIds },
+            type: { in: ['ALERT_ON_WAY', 'ASK_WHERE', 'STILL_ON_WAY', 'ARRIVED', 'ASK_WAITING', 'STILL_WAITING'] },
+          },
+          select: { taskId: true, type: true, at: true },
         })
       : [];
-    const answered = new Set(prompts.filter((p) => p.type === 'STILL_ON_WAY').map((p) => p.taskId));
-    const arrivals = pickedIds.length
-      ? await this.prisma.deliveryTaskEvent.findMany({
-          where: { taskId: { in: pickedIds }, type: 'ARRIVED' },
-          select: { taskId: true, at: true },
-        })
-      : [];
-    const arrivedAt = new Map(arrivals.map((a) => [a.taskId, a.at.toISOString()]));
-    const askOnWay = new Set(
-      prompts.filter((p) => p.type === 'ALERT_ON_WAY' && !answered.has(p.taskId)).map((p) => p.taskId),
+    const lastOf = (taskId: string, types: string[]) =>
+      prompts
+        .filter((p) => p.taskId === taskId && types.includes(p.type))
+        .reduce<Date | null>((acc, p) => (!acc || p.at > acc ? p.at : acc), null);
+    const open = (taskId: string, asked: string[], answers: string[]) => {
+      const q = lastOf(taskId, asked);
+      const a = lastOf(taskId, answers);
+      return !!q && (!a || a < q);
+    };
+    const arrivedAt = new Map(
+      prompts.filter((p) => p.type === 'ARRIVED').map((p) => [p.taskId, p.at.toISOString()]),
     );
+    const askOnWay = new Set(
+      pickedIds.filter((id) => !arrivedAt.has(id) && open(id, ['ALERT_ON_WAY', 'ASK_WHERE'], ['STILL_ON_WAY', 'ARRIVED'])),
+    );
+    const askWaiting = new Set(pickedIds.filter((id) => open(id, ['ASK_WAITING'], ['STILL_WAITING'])));
 
     // Очередь у раздачи целиком: кто ждёт, кто в пути, кто на паузе.
     // Видно, что очередь честная, — главный вопрос курьеров к раздаче
@@ -253,6 +267,8 @@ export class CourierAppService implements OnModuleInit {
           number: o.number,
           /// Спросить «Ещё везу / Уже отдал»: тревога «долго в пути» без ответа
           askOnWay: askOnWay.has(t.id),
+          /// Спросить «Ещё жду / Уже отдал»: на месте давно, а «Доставлен» нет
+          askWaiting: askWaiting.has(t.id),
           /// Заказ старого приложения или сайта, подтянутый из Poster
           external: o.external,
           items:
@@ -672,6 +688,14 @@ export class CourierAppService implements OnModuleInit {
     if (task.status !== 'PICKED_UP') throw new BadRequestException(`№${orderOf(task).number} уже не в пути`);
     await this.event(actor, taskId, 'STILL_ON_WAY');
     await this.alerts?.noteCourierReply(taskId, `🚗 Курьер ответил: ещё везу (${hm(now)})`);
+    return this.me(actor);
+  }
+
+  /** «Ещё жду» в ответ на «вы всё ещё ждёте клиента?» */
+  async stillWaiting(actor: CourierActorValue, taskId: string) {
+    const task = await this.ownTask(actor, taskId);
+    if (task.status !== 'PICKED_UP') throw new BadRequestException(`№${orderOf(task).number} уже не в пути`);
+    await this.event(actor, taskId, 'STILL_WAITING');
     return this.me(actor);
   }
 

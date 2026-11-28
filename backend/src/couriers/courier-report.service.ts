@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { GeoService } from '../geo/geo.service';
+import { distanceKm } from './batching';
 import { PrismaService } from '../prisma/prisma.service';
 import { shortName } from './names';
 import { orderOf } from './task-order';
@@ -292,7 +294,10 @@ export function buildDeliveryReport(input: {
 
 @Injectable()
 export class CourierReportService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly geo?: GeoService,
+  ) {}
 
   async report(tenantId: string, from: Date, to: Date) {
     const [tasks, shifts, events, payouts] = await Promise.all([
@@ -305,7 +310,7 @@ export class CourierReportService {
         },
         include: {
           courier: { select: { fullName: true } },
-          order: { select: { number: true, createdAt: true, scheduledAt: true } },
+          order: { select: { number: true, createdAt: true, scheduledAt: true, address: true } },
         },
       }),
       this.prisma.courierShift.findMany({
@@ -326,7 +331,8 @@ export class CourierReportService {
       }),
     ]);
 
-    return buildDeliveryReport({
+    const gps = await this.gpsCheck(tenantId, tasks);
+    const built = buildDeliveryReport({
       from,
       to,
       tasks: tasks.map((t) => ({
@@ -357,5 +363,50 @@ export class CourierReportService {
       events,
       payouts,
     });
+    return { ...built, summary: { ...built.summary, gps } };
+  }
+
+  /**
+   * Проверка «Я на месте» на живых данных (Дом, 28.11.2026): у скольких
+   * адресов есть координаты и далеко ли от них курьер жмёт «Доставлен».
+   * Если почти все «Доставлен» ближе 150 м — радиус выбран верно.
+   */
+  private async gpsCheck(
+    tenantId: string,
+    tasks: {
+      kind: string;
+      status: string;
+      handoffMethod?: string | null;
+      handoffLat?: number | null;
+      handoffLng?: number | null;
+      order?: { address?: unknown } | null;
+      external?: unknown;
+    }[],
+  ) {
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true } });
+    const done = tasks.filter((t) => t.kind === 'DELIVERY' && t.status === 'DELIVERED');
+    let withCoords = 0;
+    const distances: number[] = [];
+    for (const t of done) {
+      const addr = (orderOf(t as any).address ?? null) as { street?: string; house?: string; lat?: number; lng?: number } | null;
+      let point = addr && typeof addr.lat === 'number' && typeof addr.lng === 'number' ? { lat: addr.lat, lng: addr.lng } : null;
+      if (!point && addr && tenant && this.geo) {
+        point = await this.geo.coordsOf(tenant.slug, addr.street ?? '', addr.house ?? '').catch(() => null);
+      }
+      if (!point) continue;
+      withCoords++;
+      if (t.handoffMethod === 'DISPATCH' || typeof t.handoffLat !== 'number' || typeof t.handoffLng !== 'number') continue;
+      distances.push(Math.round(distanceKm(point, { lat: t.handoffLat, lng: t.handoffLng }) * 1000));
+    }
+    const share = (m: number) =>
+      distances.length ? Math.round((distances.filter((d) => d <= m).length / distances.length) * 100) : null;
+    return {
+      delivered: done.length,
+      withCoords,
+      withGps: distances.length,
+      distanceM: stats(distances),
+      within150: share(150),
+      within300: share(300),
+    };
   }
 }

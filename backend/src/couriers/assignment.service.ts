@@ -628,8 +628,8 @@ export class AssignmentService {
     chatId: string,
     text: string,
     tenantSlug?: string,
-    /** Кнопки над «Открыть» (ответ курьера прямо из чата) */
-    rows: { text: string; callback_data: string }[][] = [],
+    /** Кнопки над «Открыть» (ответ курьера прямо из чата или экран приложения) */
+    rows: ({ text: string; callback_data: string } | { text: string; web_app: { url: string } })[][] = [],
   ) {
     const slug =
       tenantSlug ??

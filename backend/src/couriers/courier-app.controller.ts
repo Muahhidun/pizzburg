@@ -121,6 +121,13 @@ export class CourierAppController {
     return this.app.stillOnWay(actor, id);
   }
 
+  /** «Ещё жду» в ответ на «вы всё ещё ждёте клиента?» */
+  @Post('tasks/:id/still-waiting')
+  @HttpCode(200)
+  stillWaiting(@CourierActor() actor: CourierActorValue, @Param('id') id: string) {
+    return this.app.stillWaiting(actor, id);
+  }
+
   /** Номер клиента — сообщением от бота: там он нажимается всегда */
   @Post('tasks/:id/phone')
   @HttpCode(200)

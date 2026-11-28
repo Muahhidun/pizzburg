@@ -47,6 +47,8 @@ interface Task {
   comment?: string | null;
   /** Была тревога «долго в пути», курьер ещё не ответил */
   askOnWay?: boolean;
+  /** Бот спросил «ещё ждёте клиента?», курьер не ответил */
+  askWaiting?: boolean;
 }
 
 interface QueuePerson {
@@ -248,6 +250,19 @@ export default function CourierPage() {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  // Кнопка «📍 Я на месте» в чате открывает приложение с ?arrive=<заказ>:
+  // отмечаем сразу, курьеру не нужно искать кнопку
+  const arriveTried = useRef(false);
+  useEffect(() => {
+    if (!me || arriveTried.current) return;
+    const id = new URLSearchParams(window.location.search).get('arrive');
+    if (!id) return;
+    arriveTried.current = true;
+    const task = me.tasks.find((x) => x.id === id && x.status === 'PICKED_UP');
+    if (task && !task.arrivedAt) arrived(task);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me]);
 
   useEffect(() => {
     const q = me?.queue;
@@ -453,7 +468,10 @@ export default function CourierPage() {
           )}
           {t.askOnWay && (
             <div className="mt-3 rounded-xl bg-amber-100 p-3 text-amber-900">
-              <div className="font-semibold">Вы уже долго в пути. Заказ ещё у вас?</div>
+              <div className="font-semibold">Вы уже у клиента?</div>
+              <button disabled={busy} className="btn-secondary mt-2 w-full" onClick={() => arrived(t)}>
+                📍 Я на месте, жду клиента
+              </button>
               <div className="mt-2 grid grid-cols-2 gap-2">
                 <button disabled={busy} className="btn-secondary" onClick={() => act(`/tasks/${t.id}/still-on-way`)}>
                   🚗 Ещё везу
@@ -470,18 +488,38 @@ export default function CourierPage() {
               </div>
             </div>
           )}
-          {t.arrivedAt ? (
+          {t.askWaiting && (
+            <div className="mt-3 rounded-xl bg-amber-100 p-3 text-amber-900">
+              <div className="font-semibold">Вы всё ещё ждёте клиента?</div>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button disabled={busy} className="btn-secondary" onClick={() => act(`/tasks/${t.id}/still-waiting`)}>
+                  ⏳ Ещё жду
+                </button>
+                <button
+                  disabled={busy}
+                  className="btn-secondary"
+                  onClick={() => {
+                    if (confirm(`№${t.number} уже у клиента? Отметим доставленным.`)) delivered(t);
+                  }}
+                >
+                  ✅ Уже отдал
+                </button>
+              </div>
+            </div>
+          )}
+          {t.arrivedAt && !t.askWaiting && (
             <div className="mt-3 rounded-xl bg-emerald-100 p-2 text-center text-sm font-semibold text-emerald-900">
               ✓ Вы на месте — ждём клиента
             </div>
-          ) : (
-            <button disabled={busy} onClick={() => arrived(t)} className="btn-secondary mt-3 w-full">
-              📍 Я на месте
-            </button>
           )}
           <div className="mt-3">
             <SlideButton label="Заказ доставлен" disabled={busy} onComplete={() => delivered(t)} />
           </div>
+          {!t.arrivedAt && !t.askOnWay && (
+            <button disabled={busy} onClick={() => arrived(t)} className="btn-link mt-2 block">
+              📍 Приехал, а клиент не выходит — «Я на месте»
+            </button>
+          )}
           <button disabled={busy} onClick={() => setFailFor(t)} className="btn-link mt-2">
             Не удалось доставить
           </button>

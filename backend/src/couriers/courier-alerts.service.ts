@@ -3,7 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { DeliveryTaskKind, DeliveryTaskStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { esc, TelegramService } from '../telegram/telegram.service';
-import { AssignmentService } from './assignment.service';
+import { AssignmentService, courierAppUrl } from './assignment.service';
 import { CourierSettings, courierSettings } from './courier-settings';
 import { shortName } from './names';
 import { orderOf } from './task-order';
@@ -130,6 +130,7 @@ export class CourierAlertsService {
   async tick() {
     try {
       await this.check();
+      await this.askCouriers();
       await this.resolve();
     } catch (e) {
       this.logger.error(`Тревоги курьеров: ${e instanceof Error ? e.message : String(e)}`);
@@ -200,9 +201,103 @@ export class CourierAlertsService {
           const meta: AlertMeta = { text, messages };
           await this.prisma.deliveryTaskEvent.update({ where: { id: event.id }, data: { meta } });
         }
-        if (alert === 'ON_WAY') await this.remindCourier(v.tenantId, t.id, t);
+        // Курьера спрашиваем раньше тревоги (askCouriers); старое
+        // напоминание — только если вопроса почему-то не было
+        if (alert === 'ON_WAY') {
+          const asked = await this.prisma.deliveryTaskEvent.findFirst({
+            where: { taskId: t.id, type: 'ASK_WHERE' },
+            select: { id: true },
+          });
+          if (!asked) await this.remindCourier(v.tenantId, t.id, t);
+        }
         sent++;
       }
+    }
+    return sent;
+  }
+
+  /**
+   * Вопросы курьеру в чат (`courierAsk`): «где вы?» перед тревогой и
+   * «ещё ждёте клиента?» после «Я на месте». Ждёт клиента вдвое дольше
+   * порога — сообщение админам: кассирам это засоряет группу.
+   */
+  async askCouriers(now = new Date()) {
+    if (!this.assignment) return 0;
+    const tasks = await this.prisma.deliveryTask.findMany({
+      where: {
+        status: 'PICKED_UP',
+        kind: { in: ['DELIVERY', 'EXTRA_TRIP'] },
+        pickedUpAt: { gt: new Date(now.getTime() - 6 * 60 * 60_000) },
+      },
+      include: {
+        order: { select: { number: true, createdAt: true, scheduledAt: true } },
+        courier: { select: { fullName: true, telegramUserId: true } },
+        tenant: { select: { slug: true, settings: true } },
+      },
+    });
+    let sent = 0;
+    for (const raw of tasks) {
+      if (!raw.courier?.telegramUserId) continue;
+      const cfg = courierSettings(raw.tenant.settings);
+      const events = await this.prisma.deliveryTaskEvent.findMany({
+        where: {
+          taskId: raw.id,
+          type: { in: ['ASK_WHERE', 'STILL_ON_WAY', 'ARRIVED', 'ASK_WAITING', 'STILL_WAITING'] },
+        },
+        select: { type: true, at: true },
+      });
+      const view = orderOf(raw);
+      const t = {
+        ...raw,
+        order: { number: view.number, createdAt: view.createdAt, scheduledAt: view.scheduledAt },
+        prevDoneAt: await this.prevDoneAt(raw),
+      };
+      const ask = courierAsk(t, events, cfg, now);
+      if (!ask) continue;
+      await this.prisma.deliveryTaskEvent.create({
+        data: { tenantId: raw.tenantId, taskId: raw.id, type: `ASK_${ask}`, actor: 'SYSTEM' },
+      });
+      const n = view.number;
+      const url = courierAppUrl(raw.tenant.slug);
+      if (ask === 'WHERE') {
+        await this.assignment.sendToCourier(
+          raw.tenantId,
+          raw.courier.telegramUserId,
+          `⏰ <b>№${n}: вы уже у клиента?</b>\n` +
+            'Ещё едете — «Ещё везу». Приехали, а клиент не выходит или не открывают — ' +
+            '«Я на месте»: клиенту придёт уведомление, опоздание вам не засчитаем.',
+          raw.tenant.slug,
+          [
+            [{ text: '🚗 Ещё везу', callback_data: `dv:w:${raw.id}` }],
+            ...(url ? [[{ text: '📍 Я на месте, жду клиента', web_app: { url: `${url}&arrive=${raw.id}` } }]] : []),
+            [{ text: '✅ Уже отдал клиенту', callback_data: `dv:d:${raw.id}` }],
+          ],
+        );
+      } else {
+        const arrived = events.filter((e) => e.type === 'ARRIVED').map((e) => e.at)[0];
+        const waited = arrived ? minutes(arrived, now) : null;
+        await this.assignment.sendToCourier(
+          raw.tenantId,
+          raw.courier.telegramUserId,
+          `⏳ <b>№${n}: вы всё ещё ждёте клиента?</b>\n` +
+            (waited != null ? `Вы на месте ${waited} мин. ` : '') +
+            'Если заказ уже отдан — нажмите «Уже отдал».',
+          raw.tenant.slug,
+          [
+            [{ text: '⏳ Ещё жду', callback_data: `dv:x:${raw.id}` }],
+            [{ text: '✅ Уже отдал клиенту', callback_data: `dv:d:${raw.id}` }],
+          ],
+        );
+        if (waited != null && waited >= 2 * cfg.askWaitingMin) {
+          const who = raw.courier.fullName ? esc(shortName(raw.courier.fullName)) : 'Курьер';
+          await this.telegram.notify(
+            raw.tenantId,
+            `⏳ <b>№${n}: курьер ждёт клиента уже ${waited} мин</b>\n${who} на месте с ${hm(arrived!)}. ` +
+              'Клиент не выходит — позвоните ему или решите, что делать с заказом.',
+          );
+        }
+      }
+      sent++;
     }
     return sent;
   }
@@ -527,4 +622,51 @@ export function batchReportText(legs: BatchLeg[], courierName: string | null): s
     lines.join('\n') +
     (picked && lastDone ? `\n<b>Вся поездка: ${minutes(picked, lastDone)} мин</b>` : '')
   );
+}
+
+/** О чём спросить курьера в чате: «где вы?» в дороге или «ещё ждёте?» у клиента */
+export type CourierAsk = 'WHERE' | 'WAITING';
+
+/** События задачи, по которым видно, что спрашивали и что ответил курьер */
+export type AskEvent = { type: string; at: Date };
+
+/**
+ * Вопрос курьеру (Дом, 28.11.2026). Идеальный путь — без лишних кнопок:
+ * забрал, отдал, «Доставлен». Если к 18-й минуте заказ не отдан, бот
+ * спрашивает: ещё везёте, на месте (ждёте клиента) или уже отдали.
+ * «Ещё везу» — спросим снова через `askAgainOnWayMin`. «На месте» —
+ * через `askWaitingMin` спросим, ждёт ли ещё (вдруг забыл «Доставлен»).
+ * Один вопрос на каждый ответ: молчание не превращаем в спам.
+ */
+export function courierAsk(
+  task: AlertTask & { status: DeliveryTaskStatus },
+  events: AskEvent[],
+  cfg: Pick<CourierSettings, 'alertOnWayMin' | 'alertOnWaySecondMin' | 'askBeforeAlertMin' | 'askAgainOnWayMin' | 'askWaitingMin'>,
+  now = new Date(),
+): CourierAsk | null {
+  if (task.kind === 'PICKUP' || task.status !== 'PICKED_UP') return null;
+  const last = (type: string) =>
+    events
+      .filter((e) => e.type === type)
+      .reduce<Date | null>((acc, e) => (!acc || e.at > acc ? e.at : acc), null);
+  const mins = (from: Date) => (now.getTime() - from.getTime()) / 60_000;
+  const askedSince = (type: string, from: Date) =>
+    events.some((e) => e.type === type && e.at >= from);
+
+  const arrived = last('ARRIVED');
+  if (arrived) {
+    const from = [arrived, last('STILL_WAITING')].filter((d): d is Date => !!d).sort((a, b) => b.getTime() - a.getTime())[0];
+    if (mins(from) < cfg.askWaitingMin || askedSince('ASK_WAITING', from)) return null;
+    return 'WAITING';
+  }
+  const since = onWaySince(task);
+  if (!since) return null; // второй в связке, первый ещё везут
+  const still = last('STILL_ON_WAY');
+  if (still && still >= since) {
+    if (mins(still) < cfg.askAgainOnWayMin || askedSince('ASK_WHERE', still)) return null;
+    return 'WHERE';
+  }
+  const at = Math.max(0, onWayLimit(task, cfg) - cfg.askBeforeAlertMin);
+  if (mins(since) < at || askedSince('ASK_WHERE', since)) return null;
+  return 'WHERE';
 }
