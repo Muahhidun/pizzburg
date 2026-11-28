@@ -16,6 +16,7 @@ import { shortName } from './names';
 import { externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt, startOfDay } from './task-order';
 import { formatAddress } from './courier-app.service';
 import { completeDelivery } from './delivery-completion';
+import { CourierAlertsService } from './courier-alerts.service';
 import { paymentLine } from './assignment.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -57,6 +58,7 @@ export class DispatchBoardService {
     private readonly cash?: CourierCashService,
     private readonly photos?: CourierPhotoService,
     private readonly notifications?: NotificationsService,
+    private readonly alerts?: CourierAlertsService,
   ) {}
 
   // ─── Задачи из заказов ─────────────────────────────────────────
@@ -617,6 +619,7 @@ export class DispatchBoardService {
     if (before.status === 'ASSIGNED' && before.courierId !== shift.courierId) {
       await this.assignment.assignVenue(device.venueId);
     }
+    if (carrying) await this.alerts?.batchDone(task.batchId);
     return { status: 'DELIVERED' as const };
   }
 

@@ -604,6 +604,7 @@ export class CourierAppService implements OnModuleInit {
     if (!done) return this.me(actor);
     await this.afterTrip(actor, task.shiftId, now);
     await this.event(actor, taskId, 'DELIVERED', lat != null ? { lat, lng } : undefined);
+    await this.alerts?.batchDone(task.batchId);
     return this.me(actor);
   }
 
@@ -627,6 +628,7 @@ export class CourierAppService implements OnModuleInit {
     if (changed.count === 0) return this.me(actor);
     await this.afterTrip(actor, task.shiftId, now);
     await this.event(actor, taskId, 'FAILED', { reason });
+    await this.alerts?.batchDone(task.batchId);
 
     const chat = await this.telegram.cashierTargetChat(actor.tenantId);
     if (chat) {

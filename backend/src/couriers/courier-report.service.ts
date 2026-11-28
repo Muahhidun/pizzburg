@@ -75,6 +75,39 @@ function shiftHours(s: ReportShift, from: Date, to: Date, now: Date) {
   return end > start ? (end - start) / 3_600_000 : 0;
 }
 
+/**
+ * Выгодно ли возить по два (Дом, 28.11.2026). Одиночный — «Забрал» →
+ * «Доставлен». Связка — от «Забрал» до первого «Доставлен», от первого до
+ * второго и вся поездка. Две одиночные поездки = 2 × одиночная + дорога
+ * назад, поэтому сравниваем поездку связкой с удвоенной одиночной.
+ * Отметки раздачи задним числом не берём: там время нажатия.
+ */
+export function tripStats(delivered: ReportTask[], marked: (t: ReportTask) => boolean) {
+  const clean = delivered.filter((t) => !marked(t) && t.pickedUpAt && t.deliveredAt);
+  const single = clean.filter((t) => !t.batchId);
+  const groups = new Map<string, ReportTask[]>();
+  for (const t of clean.filter((t) => t.batchId)) {
+    groups.set(t.batchId!, [...(groups.get(t.batchId!) ?? []), t]);
+  }
+  const first: (number | null)[] = [];
+  const second: (number | null)[] = [];
+  const trip: (number | null)[] = [];
+  for (const legs of groups.values()) {
+    if (legs.length < 2) continue;
+    legs.sort((a, b) => a.deliveredAt!.getTime() - b.deliveredAt!.getTime());
+    const start = new Date(Math.min(...legs.map((l) => l.pickedUpAt!.getTime())));
+    first.push(min(start, legs[0].deliveredAt));
+    second.push(min(legs[0].deliveredAt, legs[legs.length - 1].deliveredAt));
+    trip.push(min(start, legs[legs.length - 1].deliveredAt));
+  }
+  return {
+    single: stats(single.map((t) => min(t.pickedUpAt, t.deliveredAt))),
+    pairFirst: stats(first),
+    pairSecond: stats(second),
+    pairTrip: stats(trip),
+  };
+}
+
 export function buildDeliveryReport(input: {
   from: Date;
   to: Date;
@@ -132,6 +165,7 @@ export function buildDeliveryReport(input: {
     wait: stats(delivered.map((t) => stage(t).wait)),
     onWay: stats(delivered.map((t) => stage(t).onWay)),
     total: stats(delivered.map((t) => stage(t).total)),
+    trips: tripStats(delivered, marked),
   };
 
   // По дням периода

@@ -196,6 +196,51 @@ export class CourierAlertsService {
   }
 
   /**
+   * Связка закрыта целиком — один отчёт в группу админов. Кассирам не
+   * шлём: им это засоряет группу. Повтор безопасен — событие на первом
+   * заказе связки.
+   */
+  async batchDone(batchId: string | null | undefined) {
+    if (!batchId) return;
+    try {
+      const tasks = await this.prisma.deliveryTask.findMany({
+        where: { batchId },
+        include: {
+          order: { select: { number: true, createdAt: true, scheduledAt: true } },
+          courier: { select: { fullName: true } },
+        },
+      });
+      const legs: BatchLeg[] = tasks.map((t) => {
+        const o = orderOf(t);
+        return {
+          number: o.number,
+          status: t.status,
+          batchSeq: t.batchSeq,
+          orderAt: o.createdAt,
+          scheduledAt: o.scheduledAt,
+          pickedUpAt: t.pickedUpAt,
+          deliveredAt: t.deliveredAt,
+          failedReason: t.failedReason,
+        };
+      });
+      const text = batchReportText(legs, tasks.find((t) => t.courier)?.courier?.fullName ?? null);
+      if (!text) return;
+      const first = [...tasks].sort((a, b) => (a.batchSeq ?? 0) - (b.batchSeq ?? 0))[0];
+      const already = await this.prisma.deliveryTaskEvent.findFirst({
+        where: { taskId: first.id, type: 'BATCH_REPORT' },
+        select: { id: true },
+      });
+      if (already) return;
+      await this.prisma.deliveryTaskEvent.create({
+        data: { tenantId: first.tenantId, taskId: first.id, type: 'BATCH_REPORT', actor: 'SYSTEM' },
+      });
+      await this.telegram.notify(first.tenantId, text);
+    } catch (e) {
+      this.logger.warn(`Отчёт о связке не ушёл: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /**
    * Когда закрыт предыдущий заказ связки: null — он ещё в пути. Закрытым
    * считаем и отменённый, и «не доставлен»: дальше курьер везёт этот.
    */
@@ -413,4 +458,61 @@ export function alertText(
       return `🐢 <b>№${n} в пути уже ${on} мин</b>${second}\n${who}`;
     }
   }
+}
+
+/** Заказ связки для отчёта о поездке */
+export type BatchLeg = {
+  number: number | string;
+  status: DeliveryTaskStatus;
+  batchSeq: number | null;
+  orderAt: Date;
+  scheduledAt: Date | null;
+  pickedUpAt: Date | null;
+  deliveredAt: Date | null;
+  failedReason?: string | null;
+};
+
+/**
+ * Одно сообщение на связку, когда она закрыта целиком (Дом, 28.11.2026):
+ * по каждому заказу — когда отдан, сколько ехал и сколько прошло с
+ * оформления; второй — от «Доставлен» по первому; и вся поездка. По нему
+ * видно, выгодно ли возить по два. null — связка ещё в пути.
+ */
+export function batchReportText(legs: BatchLeg[], courierName: string | null): string | null {
+  if (legs.length < 2) return null;
+  if (legs.some((l) => ['NEW', 'READY', 'ASSIGNED', 'PICKED_UP'].includes(l.status))) return null;
+  const sorted = [...legs].sort(
+    (a, b) => (a.batchSeq ?? 0) - (b.batchSeq ?? 0) || (a.deliveredAt?.getTime() ?? 0) - (b.deliveredAt?.getTime() ?? 0),
+  );
+  const picked = sorted
+    .map((l) => l.pickedUpAt)
+    .filter((d): d is Date => !!d)
+    .sort((a, b) => a.getTime() - b.getTime())[0];
+  const lines: string[] = [];
+  let prev: Date | null = picked ?? null;
+  sorted.forEach((l, i) => {
+    if (l.status !== 'DELIVERED' || !l.deliveredAt) {
+      lines.push(
+        `№${l.number} — ${l.status === 'CANCELLED' ? 'отменён' : `не доставлен${l.failedReason ? `: ${esc(l.failedReason)}` : ''}`}`,
+      );
+      return;
+    }
+    const leg = prev ? `${minutes(prev, l.deliveredAt)} мин ${i === 0 ? 'в пути' : 'после первого'}` : null;
+    const since = l.scheduledAt
+      ? `предзаказ к ${hm(l.scheduledAt)}`
+      : `с оформления ${minutes(l.orderAt, l.deliveredAt)} мин`;
+    lines.push(`№${l.number} — отдан в ${hm(l.deliveredAt)}: ${[leg, since].filter(Boolean).join(', ')}`);
+    prev = l.deliveredAt;
+  });
+  const lastDone = sorted
+    .map((l) => l.deliveredAt)
+    .filter((d): d is Date => !!d)
+    .sort((a, b) => b.getTime() - a.getTime())[0];
+  const who = courierName ? ` · ${esc(shortName(courierName))}` : '';
+  return (
+    `🚗 <b>Связка ${sorted.map((l) => `№${l.number}`).join(' + ')}</b>${who}\n` +
+    (picked ? `Забрал в ${hm(picked)}\n` : '') +
+    lines.join('\n') +
+    (picked && lastDone ? `\n<b>Вся поездка: ${minutes(picked, lastDone)} мин</b>` : '')
+  );
 }

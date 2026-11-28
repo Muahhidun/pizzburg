@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { batchReportText, BatchLeg } from '../src/couriers/courier-alerts.service';
+import { tripStats, ReportTask } from '../src/couriers/courier-report.service';
+
+const T = (hhmm: string) => new Date(`2026-11-28T${hhmm}:00+05:00`);
+
+const leg = (over: Partial<BatchLeg>): BatchLeg => ({
+  number: 305,
+  status: 'DELIVERED',
+  batchSeq: 1,
+  orderAt: T('17:40'),
+  scheduledAt: null,
+  pickedUpAt: T('18:02'),
+  deliveredAt: T('18:14'),
+  ...over,
+});
+
+test('связка: одно сообщение — по каждому заказу и вся поездка', () => {
+  const text = batchReportText(
+    [
+      leg({}),
+      leg({ number: 308, batchSeq: 2, orderAt: T('17:45'), deliveredAt: T('18:25') }),
+    ],
+    'Әбенов Марлен',
+  )!;
+  assert.match(text, /Связка №305 \+ №308/);
+  assert.match(text, /Забрал в 18:02/);
+  assert.match(text, /№305 — отдан в 18:14: 12 мин в пути, с оформления 34 мин/);
+  assert.match(text, /№308 — отдан в 18:25: 11 мин после первого, с оформления 40 мин/);
+  assert.match(text, /Вся поездка: 23 мин/);
+});
+
+test('связка ещё в пути — сообщения нет', () => {
+  assert.equal(
+    batchReportText([leg({}), leg({ number: 308, batchSeq: 2, status: 'PICKED_UP', deliveredAt: null })], null),
+    null,
+  );
+});
+
+test('второй не доставлен — так и пишем', () => {
+  const text = batchReportText(
+    [leg({}), leg({ number: 308, batchSeq: 2, status: 'FAILED', deliveredAt: null, failedReason: 'не открыли' })],
+    null,
+  )!;
+  assert.match(text, /№308 — не доставлен: не открыли/);
+});
+
+const task = (over: Partial<ReportTask>): ReportTask => ({
+  id: 'x', kind: 'DELIVERY', status: 'DELIVERED', courierId: 'c', courierName: null, batchId: null,
+  pickupMethod: 'SCAN', number: '1', orderAt: T('17:40'), scheduled: false,
+  readyAt: T('17:55'), pickedUpAt: T('18:00'), deliveredAt: T('18:13'), ...over,
+});
+
+test('отчёт: одиночные против связок', () => {
+  const s = tripStats(
+    [
+      task({}),
+      task({ id: 'a', batchId: 'b', pickedUpAt: T('18:00'), deliveredAt: T('18:12') }),
+      task({ id: 'b', batchId: 'b', pickedUpAt: T('18:00'), deliveredAt: T('18:21') }),
+      // Раздача отметила задним числом — во времени не участвует
+      task({ id: 'm', pickupMethod: 'DISPATCH', pickedUpAt: T('18:00'), deliveredAt: T('19:00') }),
+    ],
+    (t) => t.pickupMethod === 'DISPATCH',
+  );
+  assert.equal(s.single.median, 13);
+  assert.equal(s.single.count, 1);
+  assert.equal(s.pairFirst.median, 12);
+  assert.equal(s.pairSecond.median, 9);
+  assert.equal(s.pairTrip.median, 21);
+});

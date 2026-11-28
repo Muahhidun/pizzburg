@@ -38,6 +38,8 @@ type Report = {
     wait: Stat;
     onWay: Stat;
     total: Stat;
+    /** Одиночная поездка против связки из двух */
+    trips?: { single: Stat; pairFirst: Stat; pairSecond: Stat; pairTrip: Stat };
   };
   byDay: {
     day: string;
@@ -219,6 +221,22 @@ export default function DeliveriesReportPage() {
               <Stage label="В пути" sub="от «Поехали» до «Доставлен»" stat={s.onWay} />
             </div>
           </section>
+
+          {s.trips && (
+            <section className="mt-5 rounded-xl border border-black/10 p-4 dark:border-white/10">
+              <h2 className="font-semibold">Одиночные и связки</h2>
+              <p className="text-sm text-neutral-500">
+                Медиана. Связка выгодна, если вся поездка заметно короче двух одиночных
+                {s.trips.single.median != null && ` (2 × ${mins(s.trips.single.median)} плюс дорога назад)`}
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <Stage label="Одиночный" sub="«Забрал» → «Доставлен»" stat={s.trips.single} />
+                <Stage label="Связка: первый" sub="«Забрал» → первый отдан" stat={s.trips.pairFirst} />
+                <Stage label="Связка: второй" sub="после первого → второй отдан" stat={s.trips.pairSecond} />
+                <Stage label="Связка целиком" sub="«Забрал» → второй отдан" stat={s.trips.pairTrip} />
+              </div>
+            </section>
+          )}
 
           <section className="mt-5 rounded-xl border border-black/10 p-4 dark:border-white/10">
             <h2 className="font-semibold">Порядок у раздачи</h2>
