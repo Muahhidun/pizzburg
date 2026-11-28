@@ -252,6 +252,13 @@ export class AdminScheduleController {
     return this.schedule.call(actor.tenantId, dto.date, dto.startHour, dto.endHour, dto.needed, actor.displayName);
   }
 
+  /** Всем курьерам — «запишитесь в график» с кнопкой «Мой график» */
+  @Post('invite')
+  @HttpCode(200)
+  invite(@AdminActor() actor: AdminActorValue) {
+    return this.schedule.inviteSignup(actor.tenantId);
+  }
+
   @Post('calls/:id/close')
   @HttpCode(200)
   closeCall(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {

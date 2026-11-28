@@ -103,6 +103,7 @@ export function ScheduleTab() {
         <b className="text-orange-500">оранжевый</b> — одного, <b className="text-emerald-600">зелёный</b> — хватает,{' '}
         <b className="text-sky-600">синий</b> — есть запас.
       </p>
+      <InviteButton />
       {week.days.map((d) => (
         <DayRow key={d.date} day={d} today={week.today} open={open === d.date} toggle={() => setOpen(open === d.date ? null : d.date)} busy={busy} act={act} />
       ))}
@@ -401,5 +402,33 @@ function Small({
     >
       {children}
     </button>
+  );
+}
+
+/** Всем курьерам — «запишитесь в график» с кнопкой «Мой график» */
+function InviteButton() {
+  const [state, setState] = useState<'idle' | 'busy' | string>('idle');
+  return (
+    <div className="flex items-center gap-3 rounded-2xl bg-white p-3 dark:bg-neutral-900">
+      <button
+        disabled={state === 'busy'}
+        onClick={async () => {
+          if (!confirm('Отправить всем курьерам «Запишитесь в график на неделю»? Кто уже записан на всю неделю, не получит.')) return;
+          setState('busy');
+          try {
+            const r = await api.post<{ sent: number }>('/admin/schedule/invite');
+            setState(`Отправлено: ${r.sent}`);
+          } catch (e) {
+            setState(e instanceof Error ? e.message : String(e));
+          }
+        }}
+        className="rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white"
+      >
+        📅 Позвать курьеров записаться
+      </button>
+      <span className="text-sm text-neutral-500">
+        {state === 'idle' ? 'Курьеры отмечают дни и часы в своём приложении — вслепую' : state === 'busy' ? 'Отправляем…' : state}
+      </span>
+    </div>
   );
 }

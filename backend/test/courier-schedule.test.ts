@@ -157,3 +157,19 @@ test('в графике на этот час — в очереди вперед�
   w.entries[0].status = 'SIGNED';
   assert.equal(await w.svc.isScheduledNow('t', 'c1', now), false, 'не подтверждён кассиром — без приоритета');
 });
+
+test('«Позвать записаться»: всем активным с кнопкой «Мой график», записанных на всю неделю не тревожим', async () => {
+  process.env.ADMIN_PUBLIC_URL = 'https://admin.example';
+  const sent: any[] = [];
+  const prisma: any = {
+    tenant: { findUnique: async () => ({ settings: {}, slug: 'pizzburg' }) },
+    courier: { findMany: async () => [{ id: 'a', telegramUserId: '1' }, { id: 'b', telegramUserId: '2' }] },
+    courierScheduleEntry: { groupBy: async () => [{ courierId: 'b', _count: { _all: 7 } }] },
+  };
+  const telegram: any = { call: async (_t: string, _m: string, p: any) => { sent.push(p); return { error: null }; } };
+  const svc = new CourierScheduleService(prisma, telegram, { register: () => undefined } as any, {} as any, {} as any, {} as any);
+  assert.deepEqual(await svc.inviteSignup('t'), { sent: 1 });
+  assert.equal(sent[0].chat_id, '1');
+  assert.equal(sent[0].reply_markup.inline_keyboard[0][0].web_app.url, 'https://admin.example/courier?t=pizzburg&schedule=1');
+  delete process.env.ADMIN_PUBLIC_URL;
+});

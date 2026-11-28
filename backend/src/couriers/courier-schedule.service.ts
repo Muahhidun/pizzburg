@@ -360,6 +360,44 @@ export class CourierScheduleService implements OnModuleInit {
     return { ok: true, call };
   }
 
+  /**
+   * «Позвать курьеров записаться» (Дом, 30.11.2026): всем активным курьерам
+   * сообщение с кнопкой, которая открывает «Мой график». Кто уже записан
+   * на все 7 дней, не тревожим.
+   */
+  async inviteSignup(tenantId: string) {
+    const { slug, timezone } = await this.tz(tenantId);
+    const url = courierAppUrl(slug);
+    if (!url) throw new BadRequestException('Не задан адрес приложения курьера');
+    const today = localYmd(new Date(), timezone);
+    const dates = Array.from({ length: HORIZON_DAYS }, (_, i) => addDaysYmd(today, i));
+    const couriers = await this.prisma.courier.findMany({
+      where: { tenantId, status: 'ACTIVE' },
+      select: { id: true, telegramUserId: true },
+    });
+    const filled = await this.prisma.courierScheduleEntry.groupBy({
+      by: ['courierId'],
+      where: { tenantId, date: { in: dates } },
+      _count: { _all: true },
+    });
+    const full = new Set(filled.filter((f) => f._count._all >= HORIZON_DAYS).map((f) => f.courierId));
+    let sent = 0;
+    for (const c of couriers) {
+      if (full.has(c.id)) continue;
+      const { error } = await this.telegram.call(tenantId, 'sendMessage', {
+        chat_id: c.telegramUserId,
+        parse_mode: 'HTML',
+        text:
+          '📅 <b>Запишитесь в график на неделю</b>\n' +
+          'Отметьте, в какие дни и с какого по какой час выйдете. Кассир подтвердит — придёт «Вы в графике», ' +
+          'а курьеры из графика стоят в очереди впереди.',
+        reply_markup: { inline_keyboard: [[{ text: '📅 Мой график', web_app: { url: `${url}&schedule=1` } }]] },
+      });
+      if (!error) sent++;
+    }
+    return { sent };
+  }
+
   /** Кассир: принять отклик — запись в график; отклонить — «спасибо, не нужно» */
   async decideResponse(tenantId: string, responseId: string, accept: boolean, who: string) {
     const r = await this.prisma.courierCallResponse.findFirst({

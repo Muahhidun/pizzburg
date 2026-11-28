@@ -42,7 +42,10 @@ export function MySchedule({ request }: { request: Request }) {
   const [to, setTo] = useState(22);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const callParam = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('call') : null;
+  const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+  const callParam = params?.get('call') ?? null;
+  // Кнопка «📅 Мой график» из сообщения «запишитесь в график» — сразу открыт
+  const scheduleParam = params?.get('schedule') === '1';
 
   const load = useCallback(async () => {
     try {
@@ -54,8 +57,8 @@ export function MySchedule({ request }: { request: Request }) {
 
   useEffect(() => {
     load();
-    if (callParam) setOpen(true);
-  }, [load, callParam]);
+    if (callParam || scheduleParam) setOpen(true);
+  }, [load, callParam, scheduleParam]);
 
   const run = async (path: string, body: unknown) => {
     setBusy(true);
