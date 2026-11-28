@@ -48,6 +48,14 @@ export function setTelegramAuth(auth: { tenant: string; initData: string } | nul
   telegramAuth = auth;
 }
 
+/** Заголовки входа — для запросов мимо `api` (фото курьера и т. п.) */
+export function authHeaders(): Record<string, string> {
+  const token = getToken();
+  return !token && telegramAuth
+    ? { 'X-Tenant': telegramAuth.tenant, 'X-Telegram-Init-Data': telegramAuth.initData }
+    : { 'X-Admin-Token': token ?? '' };
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const token = getToken();

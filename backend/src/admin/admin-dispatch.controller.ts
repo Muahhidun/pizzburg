@@ -1,8 +1,22 @@
 import { StaffRole } from '@prisma/client';
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { IsBoolean, IsOptional, IsString, Length } from 'class-validator';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Param,
+  Patch,
+  Post,
+  Query,
+  StreamableFile,
+  UseGuards,
+} from '@nestjs/common';
+import { IsBoolean, IsInt, IsOptional, IsString, Length, Max, Min } from 'class-validator';
 import { CourierReportService } from '../couriers/courier-report.service';
 import { DeliveryForecastService } from '../couriers/delivery-forecast.service';
+import { CourierRosterService } from '../couriers/courier-roster.service';
 import { DispatchBoardService } from '../couriers/dispatch-board.service';
 import { AdminActor, AdminActorValue, AdminRoles } from './admin-actor';
 import { AdminAuditService } from './admin-audit.service';
@@ -102,5 +116,70 @@ export class AdminForecastController {
   @Post('backfill')
   backfill(@AdminActor() actor: AdminActorValue) {
     return this.forecast.startBackfill(actor.tenantId);
+  }
+}
+
+class HandoverDto {
+  /** Сколько принято, ₸; null — «Не получил» */
+  @IsOptional() @IsInt() @Min(0) @Max(10_000_000) received?: number | null;
+}
+
+class DecisionDto {
+  @IsBoolean() approve: boolean;
+}
+
+/**
+ * «Касса» → «Курьеры» (Дом, 28.11.2026): кто на смене и отработал,
+ * наличные и расчёт, новые заявки. Кнопки — те же действия, что в
+ * карточках Telegram; кто нажал — имя кассира.
+ */
+@Controller('admin/couriers')
+@UseGuards(AdminGuard)
+@AdminRoles(StaffRole.OWNER, StaffRole.CASHIER)
+export class AdminCouriersController {
+  constructor(private readonly roster: CourierRosterService) {}
+
+  @Get('today')
+  today(@AdminActor() actor: AdminActorValue) {
+    return this.roster.today(actor.tenantId);
+  }
+
+  @Get(':id/photo')
+  @Header('Cache-Control', 'private, max-age=3600')
+  async photo(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    const file = await this.roster.photo(actor.tenantId, id);
+    return new StreamableFile(file.data, { type: file.type });
+  }
+
+  @Post(':id/decision')
+  @HttpCode(200)
+  async decision(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: DecisionDto) {
+    const done = await this.roster.decide(actor.tenantId, id, dto.approve, actor.displayName);
+    if (!done) throw new BadRequestException('Заявку уже обработали');
+    return { ok: true };
+  }
+
+  @Post('cash/:entryId/handover')
+  @HttpCode(200)
+  async handover(@AdminActor() actor: AdminActorValue, @Param('entryId') entryId: string, @Body() dto: HandoverDto) {
+    const done = await this.roster.acceptHandover(actor.tenantId, entryId, actor.displayName, dto.received ?? null);
+    if (!done) throw new BadRequestException('Сдачу уже обработали');
+    return { ok: true };
+  }
+
+  @Post('settlements/:id/confirm')
+  @HttpCode(200)
+  async confirm(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    const done = await this.roster.confirmSettlement(actor.tenantId, id, actor.displayName);
+    if (!done) throw new BadRequestException('Расчёт уже закрыт');
+    return { ok: true };
+  }
+
+  @Post('settlements/:id/dispute')
+  @HttpCode(200)
+  async dispute(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    const done = await this.roster.disputeSettlement(actor.tenantId, id, actor.displayName);
+    if (!done) throw new BadRequestException('Расчёт уже закрыт');
+    return { ok: true };
   }
 }

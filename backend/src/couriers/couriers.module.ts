@@ -18,6 +18,7 @@ import { DispatchController } from './dispatch.controller';
 import { OrdersModule } from '../orders/orders.module';
 import { CustomerNoticesService } from './customer-notices.service';
 import { DeliveryForecastService } from './delivery-forecast.service';
+import { CourierRosterService } from './courier-roster.service';
 /**
  * Курьерский модуль (docs/COURIER_SYSTEM_SPEC.md, DECISIONS §14).
  * Telegram и Prisma глобальные, поэтому импортов не нужно.
@@ -35,11 +36,18 @@ import { DeliveryForecastService } from './delivery-forecast.service';
     CourierReportService,
     CustomerNoticesService,
     DeliveryForecastService,
+    CourierRosterService,
     PosterImportService,
     CourierRegistrationService,
     DispatchBoardService,
     DispatchDeviceGuard,
   ],
-  exports: [CourierRegistrationService, DispatchBoardService, CourierReportService, DeliveryForecastService],
+  exports: [
+    CourierRegistrationService,
+    DispatchBoardService,
+    CourierReportService,
+    DeliveryForecastService,
+    CourierRosterService,
+  ],
 })
 export class CouriersModule {}

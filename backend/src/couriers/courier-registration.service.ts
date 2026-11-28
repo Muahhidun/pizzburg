@@ -347,33 +347,12 @@ export class CourierRegistrationService implements OnModuleInit {
     }
 
     const actor = tgUserLabel(cb.from);
-    const now = new Date();
-    // Атомарно: из двух одновременных нажатий сработает одно
-    const changed = await this.prisma.courier.updateMany({
-      where: { id: courierId, tenantId, status: 'PENDING' },
-      data:
-        next === 'ACTIVE'
-          ? { status: 'ACTIVE', approvedBy: actor, approvedAt: now }
-          : { status: 'REJECTED', approvedBy: actor, approvedAt: now },
-    });
-    if (changed.count === 0) {
+    const courier = await this.decide(tenantId, courierId, next, actor);
+    if (!courier) {
       await this.answer(tenantId, cb.id, 'Уже обработано');
       return;
     }
-
-    const courier = await this.prisma.courier.findUniqueOrThrow({ where: { id: courierId } });
-    await this.prisma.adminAuditLog.create({
-      data: {
-        tenantId,
-        actorName: actor,
-        actorRole: 'CASHIER',
-        action: next === 'ACTIVE' ? 'COURIER_APPROVED' : 'COURIER_REJECTED',
-        entityType: 'Courier',
-        entityId: courierId,
-        summary: `${next === 'ACTIVE' ? 'Подтверждён' : 'Отклонён'} курьер ${courier.fullName}`,
-      },
-    });
-
+    const now = courier.approvedAt ?? new Date();
     await this.answer(tenantId, cb.id, next === 'ACTIVE' ? 'Подтверждено' : 'Отклонено');
     if (cb.message) {
       const verdict =
@@ -405,6 +384,36 @@ export class CourierRegistrationService implements OnModuleInit {
       );
       if (error) this.logger.warn(`Карточку не обновили: ${error}`);
     }
+  }
+
+  /**
+   * Решение по заявке курьера — из Telegram или из «Кассы» на сайте
+   * (Дом, 28.11.2026). Атомарно: из двух одновременных нажатий сработает
+   * одно. null — заявку уже обработали.
+   */
+  async decide(tenantId: string, courierId: string, next: 'ACTIVE' | 'REJECTED', actor: string) {
+    const now = new Date();
+    const changed = await this.prisma.courier.updateMany({
+      where: { id: courierId, tenantId, status: 'PENDING' },
+      data:
+        next === 'ACTIVE'
+          ? { status: 'ACTIVE', approvedBy: actor, approvedAt: now }
+          : { status: 'REJECTED', approvedBy: actor, approvedAt: now },
+    });
+    if (changed.count === 0) return null;
+
+    const courier = await this.prisma.courier.findUniqueOrThrow({ where: { id: courierId } });
+    await this.prisma.adminAuditLog.create({
+      data: {
+        tenantId,
+        actorName: actor,
+        actorRole: 'CASHIER',
+        action: next === 'ACTIVE' ? 'COURIER_APPROVED' : 'COURIER_REJECTED',
+        entityType: 'Courier',
+        entityId: courierId,
+        summary: `${next === 'ACTIVE' ? 'Подтверждён' : 'Отклонён'} курьер ${courier.fullName}`,
+      },
+    });
 
     if (next === 'ACTIVE') {
       await this.send(
@@ -417,6 +426,7 @@ export class CourierRegistrationService implements OnModuleInit {
     } else {
       await this.send(tenantId, courier.telegramUserId, TEXT.rejected);
     }
+    return courier;
   }
 
   // ─── Вспомогательное ───────────────────────────────────────────

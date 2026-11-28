@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, getToken, setTelegramAuth } from '@/lib/api';
 import { CashierOrders, CashierTools } from '../cashier/console';
+import { CouriersTab } from './couriers-tab';
 
 /**
  * «Касса» — рабочее место кассира (Дом, 28.11.2026).
@@ -129,11 +130,7 @@ export default function KassaPage() {
       {tab === 'orders' && <CashierOrders withTools={false} title={false} />}
       {tab === 'control' && <CashierTools />}
       {tab === 'schedule' && <ScheduleTab />}
-      {tab === 'couriers' && (
-        <p className="rounded-2xl bg-white p-6 text-center text-neutral-500 dark:bg-neutral-900">
-          Скоро: курьеры на смене, доставки, наличные и расчёт, заявки новых курьеров.
-        </p>
-      )}
+      {tab === 'couriers' && <CouriersTab />}
     </Frame>
   );
 }

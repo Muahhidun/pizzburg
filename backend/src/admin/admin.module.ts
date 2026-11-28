@@ -15,7 +15,12 @@ import { AdminAuthService } from './admin-auth.service';
 import { AdminAuditService } from './admin-audit.service';
 import { WoltDriveModule } from '../wolt-drive/wolt-drive.module';
 import { CouriersModule } from '../couriers/couriers.module';
-import { AdminDeliveryReportController, AdminDispatchController, AdminForecastController } from './admin-dispatch.controller';
+import {
+  AdminCouriersController,
+  AdminDeliveryReportController,
+  AdminDispatchController,
+  AdminForecastController,
+} from './admin-dispatch.controller';
 
 @Module({
   imports: [
@@ -36,6 +41,7 @@ import { AdminDeliveryReportController, AdminDispatchController, AdminForecastCo
     AdminDispatchController,
     AdminDeliveryReportController,
     AdminForecastController,
+    AdminCouriersController,
   ],
   providers: [AdminService, AdminGuard, AdminAuthService, AdminAuditService],
 })
