@@ -17,6 +17,7 @@ import { externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt, 
 import { formatAddress } from './courier-app.service';
 import { completeDelivery } from './delivery-completion';
 import { CourierAlertsService } from './courier-alerts.service';
+import { CustomerNoticesService } from './customer-notices.service';
 import { paymentLine } from './assignment.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -59,6 +60,7 @@ export class DispatchBoardService {
     private readonly photos?: CourierPhotoService,
     private readonly notifications?: NotificationsService,
     private readonly alerts?: CourierAlertsService,
+    private readonly notices?: CustomerNoticesService,
   ) {}
 
   // ─── Задачи из заказов ─────────────────────────────────────────
@@ -527,6 +529,7 @@ export class DispatchBoardService {
         ? `📦 Раздача отметила: вы везёте №${number} вторым. Сначала доставьте №${firstNumber} — адрес №${number} появится после «Доставлен».`
         : `📦 Раздача отметила: вы везёте №${number}. Адрес и «Доставлен» — в приложении.`,
     );
+    await this.notices?.pickedUp([taskId]);
     // Освободился назначенный курьер — ему может достаться следующий заказ
     if (before.status === 'ASSIGNED') await this.assignment.assignVenue(device.venueId);
     return { status: 'PICKED_UP' as const };
@@ -619,6 +622,7 @@ export class DispatchBoardService {
     if (before.status === 'ASSIGNED' && before.courierId !== shift.courierId) {
       await this.assignment.assignVenue(device.venueId);
     }
+    await this.notices?.closed(taskId);
     if (carrying) await this.alerts?.batchDone(task.batchId);
     return { status: 'DELIVERED' as const };
   }

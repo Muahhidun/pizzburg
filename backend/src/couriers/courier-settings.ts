@@ -49,6 +49,10 @@ export interface CourierSettings {
   shiftAutoCloseHour: number;
   /// Заказы старого приложения из Poster: берём принятые не раньше стольких минут назад (0 — не брать)
   posterImportWindowMin: number;
+  /// «Я на месте»: на каком расстоянии от адреса засчитываем, м
+  arrivedRadiusM: number;
+  /// Ждал клиента дольше стольких минут — сообщение админам (0 — не слать)
+  arrivedWaitNotifyMin: number;
 }
 
 export const COURIER_DEFAULTS: CourierSettings = {
@@ -84,6 +88,10 @@ export const COURIER_DEFAULTS: CourierSettings = {
   shiftAutoCloseHour: 0,
   // Старше полутора часов заказ уже точно увезли по-старому
   posterImportWindowMin: 90,
+  // Дом, 28.11.2026: телефон у многоэтажек ошибается на десятки метров, а
+  // точка адреса — середина дома, не подъезд
+  arrivedRadiusM: 150,
+  arrivedWaitNotifyMin: 5,
 };
 
 export function courierSettings(tenantSettings: unknown): CourierSettings {
@@ -117,5 +125,7 @@ export function courierSettings(tenantSettings: unknown): CourierSettings {
         ? -1
         : num(raw.shiftAutoCloseHour, COURIER_DEFAULTS.shiftAutoCloseHour),
     posterImportWindowMin: num(raw.posterImportWindowMin, COURIER_DEFAULTS.posterImportWindowMin),
+    arrivedRadiusM: num(raw.arrivedRadiusM, COURIER_DEFAULTS.arrivedRadiusM),
+    arrivedWaitNotifyMin: num(raw.arrivedWaitNotifyMin, COURIER_DEFAULTS.arrivedWaitNotifyMin),
   };
 }

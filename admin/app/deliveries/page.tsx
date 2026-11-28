@@ -40,6 +40,8 @@ type Report = {
     total: Stat;
     /** Одиночная поездка против связки из двух */
     trips?: { single: Stat; pairFirst: Stat; pairSecond: Stat; pairTrip: Stat };
+    /** «Я на месте»: езда до дома и ожидание клиента */
+    arrival?: { marked: number; of: number; rejected: number; drive: Stat; wait: Stat };
   };
   byDay: {
     day: string;
@@ -221,6 +223,20 @@ export default function DeliveriesReportPage() {
               <Stage label="В пути" sub="от «Поехали» до «Доставлен»" stat={s.onWay} />
             </div>
           </section>
+
+          {s.arrival && s.arrival.marked > 0 && (
+            <section className="mt-5 rounded-xl border border-black/10 p-4 dark:border-white/10">
+              <h2 className="font-semibold">Езда и ожидание клиента</h2>
+              <p className="text-sm text-neutral-500">
+                По «Я на месте»: отметились в {s.arrival.marked} из {s.arrival.of} доставок
+                {s.arrival.rejected > 0 && ` · нажали далеко от адреса: ${s.arrival.rejected}`}
+              </p>
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Stage label="Доехал" sub="«Забрал» → «Я на месте»" stat={s.arrival.drive} />
+                <Stage label="Ждал клиента" sub="«Я на месте» → «Доставлен»" stat={s.arrival.wait} />
+              </div>
+            </section>
+          )}
 
           {s.trips && (
             <section className="mt-5 rounded-xl border border-black/10 p-4 dark:border-white/10">

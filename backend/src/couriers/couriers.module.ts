@@ -15,12 +15,14 @@ import { DispatchBoardService } from './dispatch-board.service';
 import { DispatchDeviceGuard } from './dispatch-device.guard';
 import { DispatchController } from './dispatch.controller';
 
+import { OrdersModule } from '../orders/orders.module';
+import { CustomerNoticesService } from './customer-notices.service';
 /**
  * Курьерский модуль (docs/COURIER_SYSTEM_SPEC.md, DECISIONS §14).
  * Telegram и Prisma глобальные, поэтому импортов не нужно.
  */
 @Module({
-  imports: [PosterModule, NotificationsModule],
+  imports: [PosterModule, NotificationsModule, OrdersModule],
   controllers: [DispatchController, CourierAppController],
   providers: [
     AssignmentService,
@@ -30,6 +32,7 @@ import { DispatchController } from './dispatch.controller';
     CourierCashService,
     CourierPhotoService,
     CourierReportService,
+    CustomerNoticesService,
     PosterImportService,
     CourierRegistrationService,
     DispatchBoardService,

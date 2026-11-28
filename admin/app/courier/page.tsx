@@ -17,6 +17,8 @@ import { api } from '@/lib/api';
  */
 
 interface Task {
+  /** «Я на месте»: когда курьер отметился у дома клиента */
+  arrivedAt?: string | null;
   id: string;
   kind: 'DELIVERY' | 'PICKUP' | 'EXTRA_TRIP';
   status: 'ASSIGNED' | 'PICKED_UP';
@@ -322,6 +324,26 @@ export default function CourierPage() {
     });
   }
 
+  function arrived(task: Task) {
+    // Без геолокации сервер не засчитает: место сверяем с адресом
+    if (!navigator.geolocation) {
+      setError('Телефон не даёт геолокацию — «Я на месте» не отметить');
+      return;
+    }
+    setBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        setBusy(false);
+        act(`/tasks/${task.id}/arrived`, { lat: p.coords.latitude, lng: p.coords.longitude });
+      },
+      () => {
+        setBusy(false);
+        setError('Не видим, где вы. Разрешите Telegram доступ к геолокации и нажмите ещё раз.');
+      },
+      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 15_000 },
+    );
+  }
+
   function delivered(task: Task) {
     // Геолокация — дополнительная проверка, без неё «Доставлен» тоже проходит
     const send = (lat?: number, lng?: number) =>
@@ -395,10 +417,16 @@ export default function CourierPage() {
         <Card key={t.id}>
           <div className="mb-1 flex items-baseline justify-between">
             <span className="text-3xl font-black">№{t.number}</span>
-            {t.pickedUpAt && (
+            {t.arrivedAt ? (
               <span className="text-sm opacity-60">
-                в пути {Math.floor((nowMs - new Date(t.pickedUpAt).getTime()) / 60_000)} мин
+                на месте {Math.floor((nowMs - new Date(t.arrivedAt).getTime()) / 60_000)} мин
               </span>
+            ) : (
+              t.pickedUpAt && (
+                <span className="text-sm opacity-60">
+                  в пути {Math.floor((nowMs - new Date(t.pickedUpAt).getTime()) / 60_000)} мин
+                </span>
+              )
             )}
           </div>
           <div className="text-lg font-semibold">{t.address ?? 'адрес не указан'}</div>
@@ -441,6 +469,15 @@ export default function CourierPage() {
                 </button>
               </div>
             </div>
+          )}
+          {t.arrivedAt ? (
+            <div className="mt-3 rounded-xl bg-emerald-100 p-2 text-center text-sm font-semibold text-emerald-900">
+              ✓ Вы на месте — ждём клиента
+            </div>
+          ) : (
+            <button disabled={busy} onClick={() => arrived(t)} className="btn-secondary mt-3 w-full">
+              📍 Я на месте
+            </button>
           )}
           <div className="mt-3">
             <SlideButton label="Заказ доставлен" disabled={busy} onComplete={() => delivered(t)} />

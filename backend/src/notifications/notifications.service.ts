@@ -34,7 +34,7 @@ export function orderStatusNotification(
     ACCEPTED: 'Принят рестораном',
     COOKING: 'Уже готовится',
     READY: type === 'PICKUP' ? 'Готов к выдаче' : 'Готов и скоро отправится к вам',
-    ON_WAY: 'Курьер уже в пути',
+    ON_WAY: 'Курьер забрал заказ и едет к вам',
     DELIVERED: type === 'PICKUP' ? 'Выдан. Спасибо за заказ!' : 'Доставлен. Приятного аппетита!',
     CANCELLED: 'Отменён',
   };
@@ -43,7 +43,7 @@ export function orderStatusNotification(
     ACCEPTED: 'Мейрамхана қабылдады',
     COOKING: 'Дайындалып жатыр',
     READY: type === 'PICKUP' ? 'Беруге дайын' : 'Дайын, жақында жолға шығады',
-    ON_WAY: 'Курьер жолда',
+    ON_WAY: 'Курьер тапсырысты алып, сізге келе жатыр',
     DELIVERED:
       type === 'PICKUP' ? 'Берілді. Тапсырысыңызға рақмет!' : 'Жеткізілді. Ас болсын!',
     CANCELLED: 'Тоқтатылды',

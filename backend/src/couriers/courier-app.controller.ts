@@ -97,6 +97,17 @@ export class CourierAppController {
     return this.app.delivered(actor, id, dto.lat, dto.lng);
   }
 
+  /** «Я на месте»: геолокация сверяется с адресом клиента */
+  @Post('tasks/:id/arrived')
+  @HttpCode(200)
+  arrived(
+    @CourierActor() actor: CourierActorValue,
+    @Param('id') id: string,
+    @Body() dto: DeliveredDto,
+  ) {
+    return this.app.arrived(actor, id, dto.lat, dto.lng);
+  }
+
   @Post('tasks/:id/failed')
   @HttpCode(200)
   failed(@CourierActor() actor: CourierActorValue, @Param('id') id: string, @Body() dto: FailedDto) {

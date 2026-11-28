@@ -28,6 +28,8 @@ export interface AlertTask {
   /// Второй в связке: когда закрыт предыдущий заказ связки. Пока он в
   /// пути — null: второй ещё не везут, адрес курьеру не показан.
   prevDoneAt?: Date | null;
+  /// «Я на месте»: курьер у дома и ждёт клиента — «долго в пути» не про него
+  arrivedAt?: Date | null;
   order: { createdAt: Date; scheduledAt: Date | null };
 }
 
@@ -55,6 +57,7 @@ export function taskAlert(
   if (start > now) return null;
 
   if (task.status === 'PICKED_UP') {
+    if (task.arrivedAt) return null;
     const since = onWaySince(task);
     return since && min(since) >= onWayLimit(task, cfg) ? 'ON_WAY' : null;
   }
@@ -162,6 +165,15 @@ export class CourierAlertsService {
           ...raw,
           order: { number: view.number, createdAt: view.createdAt, scheduledAt: view.scheduledAt },
           prevDoneAt: await this.prevDoneAt(raw),
+          arrivedAt:
+            raw.status === 'PICKED_UP'
+              ? (
+                  await this.prisma.deliveryTaskEvent.findFirst({
+                    where: { taskId: raw.id, type: 'ARRIVED' },
+                    select: { at: true },
+                  })
+                )?.at ?? null
+              : null,
         };
         const alert = taskAlert(t, ctx, cfg, now);
         if (!alert) continue;

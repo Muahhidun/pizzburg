@@ -47,7 +47,7 @@ export type ReportShift = {
   endedBy: string | null;
 };
 
-export type ReportEvent = { type: string; courierId: string | null };
+export type ReportEvent = { type: string; courierId: string | null; taskId?: string | null; at?: Date };
 
 export type ReportPayout = { courierId: string; amount: number };
 
@@ -105,6 +105,25 @@ export function tripStats(delivered: ReportTask[], marked: (t: ReportTask) => bo
     pairFirst: stats(first),
     pairSecond: stats(second),
     pairTrip: stats(trip),
+  };
+}
+
+/**
+ * «Я на месте» (Дом, 28.11.2026): до отметки — езда курьера, после —
+ * ожидание клиента. Отказы — сколько раз нажимали далеко от адреса.
+ */
+export function arrivalStats(delivered: ReportTask[], events: ReportEvent[]) {
+  const arrivedAt = new Map<string, Date>();
+  for (const e of events) {
+    if (e.type === 'ARRIVED' && e.taskId && e.at) arrivedAt.set(e.taskId, e.at);
+  }
+  const marked = delivered.filter((t) => arrivedAt.has(t.id));
+  return {
+    marked: marked.length,
+    of: delivered.filter((t) => t.kind !== 'PICKUP').length,
+    rejected: events.filter((e) => e.type === 'ARRIVE_REJECTED').length,
+    drive: stats(marked.map((t) => (t.pickupMethod === 'DISPATCH' ? null : min(t.pickedUpAt, arrivedAt.get(t.id)!)))),
+    wait: stats(marked.map((t) => (t.handoffMethod === 'DISPATCH' ? null : min(arrivedAt.get(t.id)!, t.deliveredAt)))),
   };
 }
 
@@ -166,6 +185,7 @@ export function buildDeliveryReport(input: {
     onWay: stats(delivered.map((t) => stage(t).onWay)),
     total: stats(delivered.map((t) => stage(t).total)),
     trips: tripStats(delivered, marked),
+    arrival: arrivalStats(delivered, events),
   };
 
   // По дням периода
@@ -296,9 +316,9 @@ export class CourierReportService {
         where: {
           tenantId,
           at: { gte: from, lt: to },
-          type: { in: ['PICKUP_TIMEOUT', 'COURIER_LEFT', 'READY_UNDONE'] },
+          type: { in: ['PICKUP_TIMEOUT', 'COURIER_LEFT', 'READY_UNDONE', 'ARRIVED', 'ARRIVE_REJECTED'] },
         },
-        select: { type: true, courierId: true },
+        select: { type: true, courierId: true, taskId: true, at: true },
       }),
       this.prisma.courierPayoutLine.findMany({
         where: { tenantId, createdAt: { gte: from, lt: to } },

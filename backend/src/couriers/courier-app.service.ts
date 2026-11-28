@@ -12,10 +12,12 @@ import { CourierCashService, PaidBy } from './courier-cash.service';
 import { CourierPhotoService } from './courier-photo.service';
 import { CourierRegistrationService } from './courier-registration.service';
 import { courierSettings } from './courier-settings';
+import { CustomerNoticesService } from './customer-notices.service';
 import { verifyQrToken } from './dispatch-qr';
 import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-completion';
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
 import { shortName } from './names';
+import { distanceKm } from './batching';
 import { externalOf, externalPaymentLine, orderOf, telNumber } from './task-order';
 
 /**
@@ -52,6 +54,7 @@ export class CourierAppService implements OnModuleInit {
     private readonly photos: CourierPhotoService,
     private readonly updates?: TelegramUpdatesService,
     private readonly alerts?: CourierAlertsService,
+    private readonly notices?: CustomerNoticesService,
   ) {}
 
   private readonly logger = new Logger(CourierAppService.name);
@@ -179,6 +182,13 @@ export class CourierAppService implements OnModuleInit {
         })
       : [];
     const answered = new Set(prompts.filter((p) => p.type === 'STILL_ON_WAY').map((p) => p.taskId));
+    const arrivals = pickedIds.length
+      ? await this.prisma.deliveryTaskEvent.findMany({
+          where: { taskId: { in: pickedIds }, type: 'ARRIVED' },
+          select: { taskId: true, at: true },
+        })
+      : [];
+    const arrivedAt = new Map(arrivals.map((a) => [a.taskId, a.at.toISOString()]));
     const askOnWay = new Set(
       prompts.filter((p) => p.type === 'ALERT_ON_WAY' && !answered.has(p.taskId)).map((p) => p.taskId),
     );
@@ -261,6 +271,8 @@ export class CourierAppService implements OnModuleInit {
           needsTerminal: t.needsTerminal,
           assignedAt: t.assignedAt?.toISOString() ?? null,
           pickedUpAt: t.pickedUpAt?.toISOString() ?? null,
+          /// «Я на месте»: когда курьер отметился у дома клиента
+          arrivedAt: arrivedAt.get(t.id) ?? null,
           extraReason: t.extraReason,
           batchId: t.batchId,
           batchSeq: t.batchSeq,
@@ -574,6 +586,7 @@ export class CourierAppService implements OnModuleInit {
         ...(t.batchId ? { batchSeq: t.batchSeq } : {}),
       });
     }
+    await this.notices?.pickedUp(group.map((t) => t.id));
     return this.me(actor);
   }
 
@@ -604,7 +617,52 @@ export class CourierAppService implements OnModuleInit {
     if (!done) return this.me(actor);
     await this.afterTrip(actor, task.shiftId, now);
     await this.event(actor, taskId, 'DELIVERED', lat != null ? { lat, lng } : undefined);
+    await this.reportWait(actor, task, now, cfg.arrivedWaitNotifyMin);
+    await this.notices?.closed(taskId);
     await this.alerts?.batchDone(task.batchId);
+    return this.me(actor);
+  }
+
+  /**
+   * «Я на месте» (Дом, 28.11.2026): курьер у дома клиента. Дальше время —
+   * ожидание клиента, за него с курьера не спрашиваем. Геолокация должна
+   * быть в пределах `arrivedRadiusM` от адреса; у адреса без координат
+   * засчитываем без проверки и помечаем.
+   */
+  async arrived(actor: CourierActorValue, taskId: string, lat?: number, lng?: number) {
+    const task = await this.ownTask(actor, taskId);
+    if (task.status !== 'PICKED_UP') throw new BadRequestException('Сначала отметьте «Забрал»');
+    await this.assertBatchOrder(actor, task);
+    const already = await this.prisma.deliveryTaskEvent.findFirst({
+      where: { taskId, type: 'ARRIVED' },
+      select: { id: true },
+    });
+    if (already) return this.me(actor);
+    if (lat == null || lng == null) {
+      throw new BadRequestException(
+        'Не видим, где вы. Разрешите Telegram доступ к геолокации и нажмите ещё раз.',
+      );
+    }
+    const cfg = courierSettings(actor.tenantSettings);
+    const full = await this.prisma.deliveryTask.findUnique({
+      where: { id: taskId },
+      include: { order: { select: { number: true, address: true } } },
+    });
+    const addr = await this.withCoords(actor.tenantSlug, orderOf(full ?? task).address);
+    const check = arrivalCheck({ lat, lng }, addr, cfg.arrivedRadiusM);
+    if (!check.ok) {
+      await this.event(actor, taskId, 'ARRIVE_REJECTED', { lat, lng, distanceM: check.distanceM });
+      throw new BadRequestException(
+        `Вы в ${check.distanceM} м от адреса. Нажмите «Я на месте», когда будете у дома.`,
+      );
+    }
+    await this.event(actor, taskId, 'ARRIVED', {
+      lat,
+      lng,
+      distanceM: check.distanceM,
+      verified: check.verified,
+    });
+    await this.notices?.arrived(taskId);
     return this.me(actor);
   }
 
@@ -628,6 +686,7 @@ export class CourierAppService implements OnModuleInit {
     if (changed.count === 0) return this.me(actor);
     await this.afterTrip(actor, task.shiftId, now);
     await this.event(actor, taskId, 'FAILED', { reason });
+    await this.notices?.closed(taskId);
     await this.alerts?.batchDone(task.batchId);
 
     const chat = await this.telegram.cashierTargetChat(actor.tenantId);
@@ -767,6 +826,39 @@ export class CourierAppService implements OnModuleInit {
       .coordsOf(tenantSlug, addr.street ?? '', addr.house ?? '')
       .catch(() => null);
     return point ? { ...addr, ...point } : addr;
+  }
+
+  /**
+   * Клиент долго не выходил — сообщение только админам (Дом, 28.11.2026):
+   * кассирам это засоряет группу. Время до «Я на месте» — езда курьера,
+   * после — ожидание клиента.
+   */
+  private async reportWait(
+    actor: CourierActorValue,
+    task: { id: string; pickedUpAt: Date | null; order?: { number: number } | null; external?: unknown },
+    deliveredAt: Date,
+    thresholdMin: number,
+  ) {
+    if (thresholdMin <= 0) return;
+    const arrived = await this.prisma.deliveryTaskEvent.findFirst({
+      where: { taskId: task.id, type: 'ARRIVED' },
+      select: { at: true, meta: true },
+    });
+    if (!arrived) return;
+    const waited = Math.round((deliveredAt.getTime() - arrived.at.getTime()) / 60_000);
+    if (waited < thresholdMin) return;
+    const drove = task.pickedUpAt
+      ? Math.round((arrived.at.getTime() - task.pickedUpAt.getTime()) / 60_000)
+      : null;
+    const verified = (arrived.meta as any)?.verified !== false;
+    await this.telegram.notify(
+      actor.tenantId,
+      `⏳ <b>№${orderOf(task).number}: курьер ждал клиента ${waited} мин</b>\n` +
+        `${esc(shortName(actor.courier.fullName))} на месте с ${hm(arrived.at)}` +
+        (drove != null ? `, доехал за ${drove} мин` : '') +
+        `, отдал в ${hm(deliveredAt)}` +
+        (verified ? '' : '\nАдрес без координат — место не проверено'),
+    );
   }
 
   /** Второй заказ связки закрывается только после первого */
@@ -971,4 +1063,20 @@ export function buildQueue(shifts: QueueShift[], meId: string, now = new Date())
         : null,
     }));
   return { waiting, onWay, pause };
+}
+
+/**
+ * Курьер у адреса? `verified: false` — у адреса нет координат, проверить
+ * нечем: засчитываем, но помечаем (заказы старого приложения без точки).
+ */
+export function arrivalCheck(
+  at: { lat: number; lng: number },
+  addr: { lat?: number; lng?: number } | null,
+  radiusM: number,
+): { ok: boolean; verified: boolean; distanceM: number | null } {
+  if (!addr || typeof addr.lat !== 'number' || typeof addr.lng !== 'number') {
+    return { ok: true, verified: false, distanceM: null };
+  }
+  const distanceM = Math.round(distanceKm(at, { lat: addr.lat, lng: addr.lng }) * 1000);
+  return { ok: distanceM <= radiusM, verified: true, distanceM };
 }
