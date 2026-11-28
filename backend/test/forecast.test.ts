@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addDaysYmd, buildForecast, DayHours, forecastConfig, paydayFactor } from '../src/couriers/forecast';
+import { addDaysYmd, buildForecast, courierHours, DayHours, forecastConfig, paydayFactor } from '../src/couriers/forecast';
 import { bucketByHour, localDayStartUtc } from '../src/couriers/delivery-forecast.service';
 
 /** День: N доставок, половина в 18:00, остальное ровно 10–21 */
@@ -89,4 +89,27 @@ test('чеки Poster → часы местного дня; удалённые �
   assert.equal(hours[18], 2);
   assert.equal(hours[19], 1);
   assert.equal(hours[12], 0);
+});
+
+test('часы курьеров: 10:00–21:20 плюс 40 минут хвоста → 10–21, без 9:00 и 22:00', () => {
+  const open = courierHours([['10:00', '21:20']])!;
+  assert.deepEqual(open.map((x, h) => (x ? h : -1)).filter((h) => h >= 0), [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+  assert.equal(courierHours([]), null);
+});
+
+test('доставки в 9:00 из истории не дают курьеров в 9:00, объём дня сохраняется', () => {
+  const h = new Map<string, DayHours>();
+  for (let i = 1; i <= 42; i++) {
+    const d = new Array(24).fill(0);
+    d[9] = 2;
+    d[18] = 10;
+    d[12] = 8;
+    h.set(addDaysYmd('2026-11-30', -i), d);
+  }
+  const open = courierHours([['10:00', '21:20']]);
+  const f = buildForecast(h, '2026-11-30', 1, undefined, () => open)[0];
+  assert.equal(f.hours[9].couriers, 0);
+  assert.equal(f.hours[9].expected, 0);
+  const sum = f.hours.reduce((s, x) => s + x.expected, 0);
+  assert.ok(Math.abs(sum - 20) < 0.5, `сумма ${sum}`);
 });

@@ -102,6 +102,8 @@ export function buildForecast(
   from: string,
   days: number,
   cfg: ForecastConfig = FORECAST_DEFAULTS,
+  /** Часы, когда курьеры нужны (по расписанию заведения); null — все */
+  openHours: (ymd: string) => boolean[] | null = () => null,
 ): ForecastDay[] {
   const out: ForecastDay[] = [];
   const paydays = new Map(cfg.paydays.map((d) => [d, paydayFactor(history, d)]));
@@ -156,7 +158,14 @@ export function buildForecast(
     };
     const all = shares(recent);
     const mine = shares(recentSame);
-    const shape = all && mine ? all.map((x, j) => (x + mine[j]) / 2) : (all ?? mine ?? new Array(24).fill(0));
+    let shape = all && mine ? all.map((x, j) => (x + mine[j]) / 2) : (all ?? mine ?? new Array(24).fill(0));
+    // Вне часов работы курьеры не нужны (Дом: в 9:00 заведение закрыто).
+    // Доли закрытых часов раздаём открытым, чтобы объём дня не потерялся
+    const open = openHours(date);
+    if (open) {
+      const kept = shape.reduce((sum, x, j) => sum + (open[j] ? x : 0), 0);
+      shape = shape.map((x, j) => (open[j] && kept > 0 ? x / kept : 0));
+    }
 
     const hours: ForecastHour[] = shape.map((share, hour) => {
       const expected = expectedTotal * share;
@@ -174,6 +183,26 @@ export function buildForecast(
       basedOn: same.length,
       hours,
     });
+  }
+  return out;
+}
+
+/**
+ * Часы, в которые нужны курьеры: от открытия до закрытия плюс хвост на
+ * последние доставки (Дом: работаем 10:00–21:20, последний заказ везут до
+ * ~22:00). Час `h` нужен, если [h, h+1) пересекается с этим окном.
+ */
+export function courierHours(intervals: [string, string][], tailMin = 40): boolean[] | null {
+  if (!intervals.length) return null;
+  const toMin = (t: string) => {
+    const [h, m] = t.split(':').map(Number);
+    return h * 60 + (m || 0);
+  };
+  const out = new Array(24).fill(false);
+  for (const [from, to] of intervals) {
+    const start = toMin(from);
+    const end = Math.min(24 * 60, toMin(to) + tailMin);
+    for (let h = 0; h < 24; h++) if (h * 60 < end && (h + 1) * 60 > start) out[h] = true;
   }
   return out;
 }

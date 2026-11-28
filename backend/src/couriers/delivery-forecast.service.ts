@@ -2,7 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { PosterClient } from '../poster/poster.client';
 import { PrismaService } from '../prisma/prisma.service';
-import { addDaysYmd, buildForecast, DayHours, forecastConfig } from './forecast';
+import { AvailabilityService } from '../availability/availability.service';
+import { addDaysYmd, buildForecast, courierHours, DayHours, forecastConfig } from './forecast';
 
 const DEFAULT_TIMEZONE = 'Asia/Almaty';
 const HOUR = 3_600_000;
@@ -52,6 +53,7 @@ export class DeliveryForecastService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly poster: PosterClient,
+    private readonly availability: AvailabilityService,
   ) {}
 
   private async context(tenantId: string) {
@@ -181,7 +183,12 @@ export class DeliveryForecastService {
       history: { days: loaded.length, from: loaded[0] ?? null, to: loaded[loaded.length - 1] ?? null },
       backfill: this.backfillState(tenantId),
       hasPoster: !!ctx.token,
-      days: buildForecast(history, today, days, cfg),
+      days: buildForecast(history, today, days, cfg, (ymd) =>
+        // Полдень этой даты по местному времени — день недели и профиль расписания
+        courierHours(
+          this.availability.hoursOn(ctx.settings, new Date(localDayStartUtc(ymd, ctx.timezone).getTime() + 12 * HOUR)),
+        ),
+      ),
     };
   }
 }

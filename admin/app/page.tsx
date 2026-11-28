@@ -14,7 +14,7 @@ export default function LoginPage() {
   useEffect(() => {
     if (!getToken()) return;
     api.get<AdminProfile>('/admin/auth/me')
-      .then((me) => router.replace(me.role === 'CASHIER' ? '/cashier' : '/dashboard'))
+      .then((me) => router.replace(me.role === 'CASHIER' ? '/kassa' : '/dashboard'))
       .catch(() => undefined);
   }, [router]);
 
@@ -25,7 +25,7 @@ export default function LoginPage() {
     try {
       const result = await loginAdmin(username.trim(), password);
       setToken(result.token);
-      router.replace(result.user.role === 'CASHIER' ? '/cashier' : '/dashboard');
+      router.replace(result.user.role === 'CASHIER' ? '/kassa' : '/dashboard');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не удалось войти');
     } finally {

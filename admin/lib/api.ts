@@ -39,17 +39,33 @@ export async function loginAdmin(username: string, password: string) {
   return body as { token: string; user: AdminProfile };
 }
 
+/**
+ * Вход кассира из Telegram (кнопка «Касса» в боте): вместо логина —
+ * подписанные Telegram данные запуска. Ставит страница /kassa.
+ */
+let telegramAuth: { tenant: string; initData: string } | null = null;
+export function setTelegramAuth(auth: { tenant: string; initData: string } | null) {
+  telegramAuth = auth;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
+  const token = getToken();
+  const viaTelegram = !token && telegramAuth;
   const res = await fetch(`${BASE}${path}`, {
     ...init,
     headers: {
       ...(!isFormData ? { 'Content-Type': 'application/json' } : {}),
-      'X-Admin-Token': getToken() ?? '',
+      ...(viaTelegram
+        ? { 'X-Tenant': telegramAuth!.tenant, 'X-Telegram-Init-Data': telegramAuth!.initData }
+        : { 'X-Admin-Token': token ?? '' }),
       ...(init?.headers ?? {}),
     },
   });
   if (res.status === 401) {
+    const body = await res.json().catch(() => ({}));
+    // В Telegram на страницу входа не уводим: там её нет
+    if (viaTelegram) throw new Error(body.message ?? 'Нет доступа');
     clearToken();
     if (typeof window !== 'undefined') window.location.href = '/';
     throw new Error('Не авторизован');

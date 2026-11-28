@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
+import { verifyInitData } from '../couriers/telegram-init-data';
 import { StaffRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ADMIN_ROLES_KEY, AdminActorValue } from './admin-actor';
@@ -26,12 +27,15 @@ export class AdminGuard implements CanActivate {
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest();
     const raw = String(req.headers['x-admin-token'] ?? '');
-    if (!raw) throw new UnauthorizedException('Требуется вход');
+    const initData = String(req.headers['x-telegram-init-data'] ?? '');
+    if (!raw && !initData) throw new UnauthorizedException('Требуется вход');
 
     const expected = process.env.ADMIN_TOKEN;
-    const actor = expected && raw === expected
-      ? await this.legacyActor()
-      : await this.jwtActor(raw);
+    const actor = !raw
+      ? await this.telegramCashier(String(req.headers['x-tenant'] ?? ''), initData)
+      : expected && raw === expected
+        ? await this.legacyActor()
+        : await this.jwtActor(raw);
     req.adminActor = actor;
 
     const allowed =
@@ -63,6 +67,37 @@ export class AdminGuard implements CanActivate {
       displayName: 'Владелец',
       role: StaffRole.OWNER,
       legacy: true,
+    };
+  }
+
+  /**
+   * Кассир из Telegram (кнопка «Касса» в боте) — та же роль «Кассир», что
+   * и вход по логину (Дом, 28.11.2026): одна «Касса» для обоих входов.
+   * Личность — подписанный Telegram id, кассир принят админами.
+   */
+  private async telegramCashier(slug: string, initData: string): Promise<AdminActorValue> {
+    const tenant = slug
+      ? await this.prisma.tenant.findUnique({ where: { slug }, select: { id: true, settings: true } })
+      : null;
+    if (!tenant) throw new UnauthorizedException('Откройте «Кассу» кнопкой в боте');
+    const botToken = String(((tenant.settings as any) ?? {}).telegram?.botToken ?? '');
+    const user = verifyInitData(initData, botToken);
+    if (!user) throw new UnauthorizedException('Откройте «Кассу» из бота заново');
+    const cashier = await this.prisma.cashier.findUnique({
+      where: { tenantId_telegramUserId: { tenantId: tenant.id, telegramUserId: String(user.id) } },
+    });
+    if (!cashier || cashier.status !== 'ACTIVE') {
+      throw new UnauthorizedException(
+        cashier?.status === 'PENDING' ? 'Заявка ещё у админов' : 'Нет доступа кассира',
+      );
+    }
+    return {
+      id: null,
+      tenantId: tenant.id,
+      username: `tg:${cashier.telegramUserId}`,
+      displayName: cashier.fullName || 'Кассир',
+      role: StaffRole.CASHIER,
+      legacy: false,
     };
   }
 

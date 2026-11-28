@@ -1,29 +1,9 @@
 import { Controller, Get, HttpCode, NotFoundException, Param, Post, UseGuards } from '@nestjs/common';
 import { AdminActor, AdminActorValue } from '../admin/admin-actor';
 import { AdminGuard } from '../admin/admin.guard';
-import { DeliveryForecastService } from '../couriers/delivery-forecast.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TelegramService } from '../telegram/telegram.service';
-import { CashierActor, CashierActorValue, CashierAuthGuard } from './cashier-auth.guard';
 import { CashierRegistrationService } from './cashier-registration.service';
-
-/** Mini App кассира (Дом, 28.11.2026): пока — прогноз курьеров на сегодня и завтра */
-@Controller('cashier')
-@UseGuards(CashierAuthGuard)
-export class CashierAppController {
-  constructor(private readonly forecast: DeliveryForecastService) {}
-
-  @Get('me')
-  me(@CashierActor() actor: CashierActorValue) {
-    return { name: actor.cashier.fullName };
-  }
-
-  @Get('forecast')
-  async getForecast(@CashierActor() actor: CashierActorValue) {
-    const f = await this.forecast.forecast(actor.tenantId, 2);
-    return { today: f.today, history: f.history, days: f.days };
-  }
-}
 
 /** Кассиры в админке: список, ссылка регистрации, отключение */
 @Controller('admin/cashiers')

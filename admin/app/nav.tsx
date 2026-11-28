@@ -122,10 +122,7 @@ export function Nav() {
           {
             title: 'Смена',
             tint: 'text-emerald-600 dark:text-emerald-400',
-            links: [
-              { href: '/cashier', label: 'Касса' },
-              { href: '/forecast', label: 'Прогноз курьеров' },
-            ],
+            links: [{ href: '/kassa', label: 'Касса' }],
           },
         ]
       : groups;
