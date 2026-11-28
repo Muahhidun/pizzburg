@@ -51,7 +51,17 @@ class CheckoutScreen extends StatefulWidget {
 class _CheckoutScreenState extends State<CheckoutScreen> {
   final _formKey = GlobalKey<FormState>();
   String _type = 'DELIVERY';
-  String _payment = 'CASH';
+  String _chosenPayment = 'CASH';
+
+  /// Крупный заказ — только предоплата Kaspi: наличные и карту курьеру
+  /// прячем, а выбор клиента запоминаем — уберёт позиции, и он вернётся.
+  bool get _prepayOnly =>
+      _availability.kaspiOnlineEnabled &&
+      kKaspiBrandAssetsReady &&
+      _availability.prepayFrom > 0 &&
+      _total >= _availability.prepayFrom;
+
+  String get _payment => _prepayOnly ? 'KASPI_ONLINE' : _chosenPayment;
 
   final _name = TextEditingController();
   final _phone = TextEditingController(text: '+7 ');
@@ -100,7 +110,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     _type = widget.preview.deliveryAvailable ? widget.initialType : 'PICKUP';
     // Сейчас закрыто — «как можно скорее» нет, остаётся только предзаказ
     if (!_availability.asapAvailable) _preorder = true;
-    _payment = _firstEnabledPayment();
+    _chosenPayment = _firstEnabledPayment();
     _points = widget.initialPoints;
     _loadSlots();
     WidgetsBinding.instance.addPostFrameCallback((_) => _prefillProfile());
@@ -797,27 +807,27 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 spacing: 7,
                 runSpacing: 7,
                 children: [
-                  if (_availability.cashEnabled)
+                  if (_availability.cashEnabled && !_prepayOnly)
                     _Chip(
                       label: S.cash,
                       selected: _payment == 'CASH',
-                      onTap: () => setState(() => _payment = 'CASH'),
+                      onTap: () => setState(() => _chosenPayment = 'CASH'),
                     ),
-                  if (_availability.cardOnDeliveryEnabled)
+                  if (_availability.cardOnDeliveryEnabled && !_prepayOnly)
                     _Chip(
                       // Курьера при самовывозе нет: карту там подают
                       // кассиру. Способ оплаты тот же, меняется подпись.
                       label: delivery ? S.cardToCourier : S.cardOnSite,
                       selected: _payment == 'CARD_ON_DELIVERY',
                       onTap: () =>
-                          setState(() => _payment = 'CARD_ON_DELIVERY'),
+                          setState(() => _chosenPayment = 'CARD_ON_DELIVERY'),
                     ),
                   if (_availability.kaspiOnlineEnabled &&
                       kKaspiBrandAssetsReady)
                     _Chip(
                       label: S.kaspiOnline,
                       selected: _payment == 'KASPI_ONLINE',
-                      onTap: () => setState(() => _payment = 'KASPI_ONLINE'),
+                      onTap: () => setState(() => _chosenPayment = 'KASPI_ONLINE'),
                       // Гайд Kaspi: если название написано текстом —
                       // сокращённый логотип, рядом Gold и Red. Только
                       // официальные SVG, размеры не меньше макета.
@@ -842,6 +852,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     ),
                 ],
               ),
+
+              if (_prepayOnly) ...[
+                const SizedBox(height: Gap.sm),
+                Text(
+                  S.prepayOnly(
+                    AnimatedMoney.format(_availability.prepayFrom),
+                  ),
+                  style: TextStyle(fontSize: 13, color: c.muted),
+                ),
+              ],
 
               if (_payment == 'CASH' && _availability.askChangeFrom) ...[
                 const SizedBox(height: Gap.md),

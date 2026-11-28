@@ -514,6 +514,8 @@ export interface PaymentSettings {
   cardOnDelivery: boolean;
   kaspiOnline: boolean;
   askChangeFrom: boolean;
+  /** С какой суммы только предоплата Kaspi, ₸; 0 — без ограничения */
+  prepayFrom: number;
 }
 
 /** Что клиент видит прямо сейчас — считает сервер */

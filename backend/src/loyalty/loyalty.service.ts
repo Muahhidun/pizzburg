@@ -125,7 +125,16 @@ export class LoyaltyService {
         where: { id: order.customerId },
         select: { loyaltyLevel: true, lifetimeSpent: true },
       });
-      const level = customer?.loyaltyLevel ?? 1;
+      // Сохранённый номер ступени может отставать от оборота: импорт
+      // истории покупок из старой системы заполнил `lifetimeSpent`, но не
+      // `loyaltyLevel`. Профиль показывает процент по обороту — начисляем
+      // так же, иначе клиент видит 4%, а получает 3%. Уровень не
+      // понижается, поэтому берём больший из двух.
+      const level = Math.max(
+        customer?.loyaltyLevel ?? 1,
+        this.levelFor(order.tenant.settings, customer?.lifetimeSpent ?? 0)
+          .current.level,
+      );
 
       const policy = this.policy(order.tenant.settings, level);
       const amount = this.cashbackAmount(order.tenant.settings, {
@@ -156,10 +165,10 @@ export class LoyaltyService {
       // деньги получены, и это единственный момент, когда уровень может
       // измениться.
       const nextSpent = (customer?.lifetimeSpent ?? 0) + order.total;
-      const nextLevel = this.levelFor(
-        order.tenant.settings,
-        nextSpent,
-      ).current.level;
+      const nextLevel = Math.max(
+        level,
+        this.levelFor(order.tenant.settings, nextSpent).current.level,
+      );
 
       await Promise.all([
         tx.customer.update({

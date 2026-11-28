@@ -417,6 +417,15 @@ export class OrdersService {
     );
     const total = payableBeforePoints - pointsSpent;
 
+    // Крупный заказ — только с предоплатой. Считаем по итоговой сумме к
+    // оплате: именно её мы теряем, если клиент не возьмёт заказ.
+    const prepayRefusal = AvailabilityService.prepaymentRefusal(
+      availability.payments,
+      total,
+      dto.paymentMethod,
+    );
+    if (prepayRefusal) throw new BadRequestException(prepayRefusal);
+
     // Заказ + позиции + отправки в транзакции
     const order = await this.prisma.$transaction(async (tx) => {
       const last = await tx.order.aggregate({

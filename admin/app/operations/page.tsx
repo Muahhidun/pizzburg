@@ -559,6 +559,31 @@ function PaymentsCard({ settings, onSave }: { settings: Settings; onSave: SaveFn
           </label>
         ))}
       </div>
+      <label className="mt-3 block">
+        <span className="text-sm">Только предоплата Kaspi от суммы, ₸</span>
+        <input
+          type="number"
+          min={0}
+          step={500}
+          inputMode="numeric"
+          className="mt-1 w-full rounded-xl bg-black/[.03] px-3 py-2 dark:bg-white/5"
+          value={form.prepayFrom ?? 0}
+          onChange={(e) =>
+            setForm({ ...form, prepayFrom: Math.max(0, Math.round(Number(e.target.value) || 0)) })
+          }
+        />
+        <span className="mt-1 block text-xs text-neutral-400">
+          Заказ на эту сумму и выше — без наличных и карты курьеру. 0 — без
+          ограничения. Работает, только пока включён Kaspi онлайн. Версия 1.0.0
+          Kaspi не показывает — такой клиент увидит просьбу обновить приложение
+          или заказать на сайте.
+        </span>
+        {(form.prepayFrom ?? 0) > 0 && !form.kaspiOnline && (
+          <span className="mt-1 block text-xs text-red-500">
+            Kaspi онлайн выключен — порог сейчас не действует.
+          </span>
+        )}
+      </label>
       <SaveButton onClick={() => onSave('/admin/settings/payments', form)} />
     </Card>
   );

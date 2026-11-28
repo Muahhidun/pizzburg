@@ -61,6 +61,12 @@ export interface PaymentSettings {
   kaspiOnline: boolean;
   /** Спрашивать, с какой суммы готовить сдачу */
   askChangeFrom: boolean;
+  /**
+   * С какой суммы заказ принимается только с предоплатой Kaspi онлайн
+   * (₸, включительно). 0 — без ограничения. Крупный заказ за наличные —
+   * это риск: приготовили, привезли, клиент не берёт трубку.
+   */
+  prepayFrom: number;
 }
 
 export interface MessageSettings {
@@ -172,6 +178,7 @@ const DEFAULT_PAYMENTS: PaymentSettings = {
   cardOnDelivery: true,
   kaspiOnline: false,
   askChangeFrom: true,
+  prepayFrom: 0,
 };
 
 const DEFAULT_CANCELLATION: CancellationSettings = {
@@ -180,6 +187,35 @@ const DEFAULT_CANCELLATION: CancellationSettings = {
 
 @Injectable()
 export class AvailabilityService {
+  /**
+   * Нужна ли предоплата для заказа на эту сумму. Порог действует, только
+   * пока включён Kaspi онлайн: без него крупный заказ стал бы невозможен
+   * вовсе, а это хуже риска.
+   */
+  static prepaymentRequired(payments: PaymentSettings, total: number): boolean {
+    const from = Number(payments.prepayFrom);
+    return (
+      payments.kaspiOnline &&
+      Number.isFinite(from) &&
+      from > 0 &&
+      total >= from
+    );
+  }
+
+  /** Текст отказа, если наличными или картой курьеру нельзя */
+  static prepaymentRefusal(
+    payments: PaymentSettings,
+    total: number,
+    paymentMethod: string,
+  ): string | null {
+    if (paymentMethod === 'KASPI_ONLINE') return null;
+    if (!AvailabilityService.prepaymentRequired(payments, total)) return null;
+    const sum = Math.round(Number(payments.prepayFrom))
+      .toString()
+      .replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+    return `Заказ от ${sum} ₸ оплачивается заранее — выберите Kaspi онлайн. Если его нет в приложении, обновите PizzBurg или закажите на сайте.`;
+  }
+
   /** Локальные части времени арендатора без внешних зависимостей */
   private localParts(
     at: Date,

@@ -449,6 +449,10 @@ class S {
   static String get cardOnSite => t('Картой на месте', 'Орнында картамен');
   static String get online => t('Онлайн', 'Онлайн');
   static String get kaspiOnline => t('Kaspi.kz онлайн', 'Kaspi.kz онлайн');
+  static String prepayOnly(String sum) => t(
+    'Заказ от $sum оплачивается заранее через Kaspi.kz',
+    '$sum бастап тапсырыс Kaspi.kz арқылы алдын ала төленеді',
+  );
   static String get orderUnpaid => t('Не оплачен', 'Төленбеді');
   static String get orderUnpaidHint => t(
     'Заказ не отправлен на кухню, пока нет оплаты. Оплатите в Kaspi.kz или отмените — списанные баллы вернутся.',

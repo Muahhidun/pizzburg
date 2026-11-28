@@ -326,6 +326,9 @@ class Availability {
   final bool cardOnDeliveryEnabled;
   final bool kaspiOnlineEnabled;
   final bool askChangeFrom;
+
+  /// С какой суммы заказ только с предоплатой Kaspi, ₸; 0 — без порога
+  final int prepayFrom;
   final int cancelWindowMinutes;
 
   /// Что сказать про наплыв: сервер отдаёт готовую фразу, а не число.
@@ -351,6 +354,7 @@ class Availability {
     required this.cardOnDeliveryEnabled,
     required this.kaspiOnlineEnabled,
     required this.askChangeFrom,
+    this.prepayFrom = 0,
     required this.cancelWindowMinutes,
     this.rushNoticeRu,
     this.rushNoticeKk,
@@ -378,6 +382,7 @@ class Availability {
       cardOnDeliveryEnabled: payments['cardOnDelivery'] ?? true,
       kaspiOnlineEnabled: payments['kaspiOnline'] ?? false,
       askChangeFrom: payments['askChangeFrom'] ?? true,
+      prepayFrom: (payments['prepayFrom'] as num?)?.round() ?? 0,
       // Окно приходит в двух формах: /menu/:slug/availability отдаёт
       // состояние целиком, вложенным блоком `cancellation`, а корзина —
       // уже разложенным полем. Модель одна на оба ответа, поэтому читаем

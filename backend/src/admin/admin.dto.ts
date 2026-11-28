@@ -185,6 +185,8 @@ export class UpdatePaymentsDto {
   @IsOptional() @IsBoolean() cardOnDelivery?: boolean;
   @IsOptional() @IsBoolean() kaspiOnline?: boolean;
   @IsOptional() @IsBoolean() askChangeFrom?: boolean;
+  /// С какой суммы только предоплата Kaspi, ₸; 0 — без ограничения
+  @IsOptional() @IsInt() @Min(0) @Max(10_000_000) prepayFrom?: number;
 }
 
 /**
