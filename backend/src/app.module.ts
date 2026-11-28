@@ -24,6 +24,7 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { TelegramModule } from './telegram/telegram.module';
 import { PaymentsModule } from './payments/payments.module';
 import { CouriersModule } from './couriers/couriers.module';
+import { CashiersModule } from './cashiers/cashiers.module';
 import { CashierPanelModule } from './cashier-panel/cashier-panel.module';
 
 @Controller()
@@ -84,6 +85,7 @@ class RootController {
     LoyaltyModule,
     AdminModule,
     CouriersModule,
+    CashiersModule,
     CashierPanelModule,
   ],
   controllers: [RootController],

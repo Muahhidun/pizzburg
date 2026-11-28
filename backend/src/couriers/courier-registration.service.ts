@@ -100,6 +100,15 @@ export class CourierRegistrationService implements OnModuleInit {
 
     if (text.startsWith('/start')) {
       const payload = text.split(/\s+/)[1] ?? '';
+      // Ссылка кассира и уже зарегистрированные кассиры — не наши: их
+      // обрабатывает регистрация кассиров (cashiers/)
+      if (
+        !courier &&
+        (payload === 'cashier' ||
+          (payload !== COURIER_START_PAYLOAD && (await this.isCashier(tenantId, tgId))))
+      ) {
+        return false;
+      }
       if (courier) {
         await this.resumeOrShowStatus(tenantId, courier);
       } else if (payload === COURIER_START_PAYLOAD) {
@@ -435,6 +444,14 @@ export class CourierRegistrationService implements OnModuleInit {
       select: { slug: true },
     });
     return tenant ? courierAppUrl(tenant.slug) : null;
+  }
+
+  private async isCashier(tenantId: string, telegramUserId: string) {
+    const c = await this.prisma.cashier.findUnique({
+      where: { tenantId_telegramUserId: { tenantId, telegramUserId } },
+      select: { id: true },
+    });
+    return !!c;
   }
 
   private findByTelegram(tenantId: string, telegramUserId: string) {

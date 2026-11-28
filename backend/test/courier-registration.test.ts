@@ -24,6 +24,7 @@ function fixture() {
   const prisma: any = {
     tenant: { findUnique: async () => ({ name: 'PizzBurg' }) },
     adminAuditLog: { create: async ({ data }: any) => audit.push(data) },
+    cashier: { findUnique: async () => null },
     courier: {
       create: async ({ data }: any) => {
         if (couriers.some((c) => c.tenantId === data.tenantId && c.telegramUserId === data.telegramUserId)) {

@@ -78,6 +78,7 @@ const median = (a: number[]) => {
 };
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const round1 = (x: number) => Math.round(x * 10) / 10;
+const round2 = (x: number) => Math.round(x * 100) / 100;
 
 /** Множитель зарплатного дня из истории: средний объём в это число к среднему дню */
 export function paydayFactor(history: Map<string, DayHours>, day: number): number {
@@ -89,7 +90,7 @@ export function paydayFactor(history: Map<string, DayHours>, day: number): numbe
     if (Number(ymd.slice(8, 10)) === day) on.push(t);
   }
   if (on.length < 4 || !all.length) return 1;
-  return round1(clamp(mean(on) / mean(all), 1, 2) * 100) / 100 || 1;
+  return round2(clamp(mean(on) / mean(all), 1, 2)) || 1;
 }
 
 /**
@@ -131,7 +132,7 @@ export function buildForecast(
     const thenBase = same.flatMap((d) => around(d));
     const season =
       thenTarget.length >= 5 && thenBase.length >= 10 && mean(thenBase) > 0
-        ? round1(clamp(mean(thenTarget) / mean(thenBase), 0.7, 1.5) * 100) / 100
+        ? round2(clamp(mean(thenTarget) / mean(thenBase), 0.7, 1.5))
         : 1;
 
     const payday = paydays.get(Number(date.slice(8, 10))) ?? 1;

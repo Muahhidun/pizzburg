@@ -52,6 +52,7 @@ model Tenant {
   dispatchDevices        DispatchDevice[]
   courierSettlements     CourierSettlement[]
   deliveryVolumes        DeliveryVolume[]
+  cashiers               Cashier[]
 }
 
 /// Отдельный доступ каждого сотрудника в админку.
@@ -1669,4 +1670,30 @@ model DeliveryVolume {
 
   @@unique([tenantId, source, hourStart])
   @@index([tenantId, hourStart])
+}
+
+/// Кассир в Telegram-боте (Дом, 28.11.2026): вход в Mini App кассира без
+/// логина и пароля — по подписанному Telegram id, как у курьеров. Заявку
+/// одобряют только в группе админов: в группе кассиров кассир подтвердил
+/// бы сам себя.
+model Cashier {
+  id               String    @id @default(cuid())
+  tenantId         String
+  tenant           Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// Telegram user id строкой
+  telegramUserId   String
+  fullName         String    @default("")
+  /// Кнопкой «Поделиться номером» — номер приходит проверенным Telegram
+  phone            String?
+  /// DRAFT → PENDING (ждёт админов) → ACTIVE; REJECTED, DISABLED
+  status           String    @default("DRAFT")
+  /// Шаг регистрации: NAME → PHONE; пусто после неё
+  registrationStep String?
+  /// Кто решил: имя из Telegram админа, нажавшего кнопку
+  decidedBy        String?
+  decidedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([tenantId, telegramUserId])
 }

@@ -269,6 +269,17 @@ export class TelegramService {
 
   private readonly botUsernames = new Map<string, string>();
 
+  /** Чат руководства (админов): заявки кассиров одобряют только здесь */
+  async adminChatId(tenantId: string): Promise<string | null> {
+    const s = await this.settings(tenantId);
+    return s.chatId || null;
+  }
+
+  /** Ссылка регистрации кассира: t.me/<бот>?start=cashier */
+  async cashierLink(tenantId: string): Promise<string> {
+    return (await this.courierLink(tenantId)).replace(/\?start=courier$/, '?start=cashier');
+  }
+
   /** Ссылка регистрации курьера: t.me/<бот>?start=courier */
   async courierLink(tenantId: string): Promise<string> {
     const { botToken } = await this.settings(tenantId);

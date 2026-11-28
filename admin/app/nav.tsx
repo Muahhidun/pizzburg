@@ -84,6 +84,7 @@ const groups: {
     links: [
       { href: '/operations', label: 'Режим работы' },
       { href: '/staff', label: 'Сотрудники' },
+      { href: '/cashiers', label: 'Кассиры в Telegram' },
       { href: '/audit', label: 'Журнал действий' },
       { href: '/legal', label: 'Документы' },
       { href: '/settings', label: 'Настройки' },
@@ -100,9 +101,12 @@ export function Nav() {
   // поверх страницы, ради которой его и открывали.
   useEffect(() => setOpen(false), [pathname]);
 
-  // Планшет раздачи и Mini App курьера живут без админского входа
+  // Планшет раздачи, Mini App курьера и кассира живут без админского входа
   const bare =
-    pathname === '/' || pathname.startsWith('/dispatch') || pathname.startsWith('/courier');
+    pathname === '/' ||
+    pathname.startsWith('/dispatch') ||
+    pathname.startsWith('/courier') ||
+    pathname.startsWith('/kassa');
 
   useEffect(() => {
     if (bare) return;
