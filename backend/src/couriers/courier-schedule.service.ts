@@ -1,13 +1,16 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { Prisma } from '@prisma/client';
 import { AvailabilityService } from '../availability/availability.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { TelegramService } from '../telegram/telegram.service';
+import { esc, TelegramService } from '../telegram/telegram.service';
 import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
 import { TgCallbackQuery, TgUpdate } from '../telegram/telegram.types';
 import { AssignmentService, courierAppUrl } from './assignment.service';
 import { CourierActorValue } from './courier-auth.guard';
 import { DeliveryForecastService, localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { addDaysYmd, courierHours } from './forecast';
+import { shortName } from './names';
 
 /**
  * График курьеров (Дом, 28.11.2026).
@@ -28,6 +31,26 @@ const HORIZON_DAYS = 7;
 const ACTIVE = ['SIGNED', 'CONFIRMED'];
 const CB_YES = 'sc:y:';
 const CB_NO = 'sc:n:';
+const CB_DAY_YES = 'sd:y:';
+const CB_DAY_NO = 'sd:n:';
+const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
+export type WeekTemplate = Partial<Record<(typeof WEEKDAY_KEYS)[number], [number, number]>>;
+
+/** Обычная неделя из настроек: только корректные дни, от двух часов */
+export function parseTemplate(raw: unknown): WeekTemplate {
+  const out: WeekTemplate = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const k of WEEKDAY_KEYS) {
+    const v = (raw as any)[k];
+    if (Array.isArray(v) && v.length === 2) {
+      const [a, b] = v.map(Number);
+      if (Number.isInteger(a) && Number.isInteger(b) && a >= 0 && b <= 24 && b - a >= 2) out[k] = [a, b];
+    }
+  }
+  return out;
+}
+
+export const weekdayKey = (ymd: string) => WEEKDAY_KEYS[new Date(`${ymd}T00:00:00Z`).getUTCDay()];
 const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
 
 export const dayLabel = (ymd: string) =>
@@ -180,7 +203,7 @@ export class CourierScheduleService implements OnModuleInit {
     const [entries, calls] = await Promise.all([
       this.prisma.courierScheduleEntry.findMany({
         where: { tenantId, date: { in: dates } },
-        include: { courier: { select: { id: true, fullName: true, phone: true } } },
+        include: { courier: { select: { id: true, fullName: true, phone: true, isCore: true } } },
         orderBy: [{ startHour: 'asc' }, { createdAt: 'asc' }],
       }),
       this.prisma.courierCall.findMany({
@@ -222,6 +245,10 @@ export class CourierScheduleService implements OnModuleInit {
             endHour: e.endHour,
             status: e.status,
             source: e.source,
+            isCore: e.courier.isCore,
+            /// Накануне: YES — выйдет, NO — отказался, null — не спрашивали или молчит
+            dayAnswer: e.dayAnswer,
+            asked: !!e.askedAt,
           })),
           calls: calls
             .filter((c) => c.date === d.date)
@@ -394,12 +421,207 @@ export class CourierScheduleService implements OnModuleInit {
     }));
   }
 
+  // ─── Основные курьеры: обычная неделя ────────────────────────────
+
+  /**
+   * «Основной» и его обычная неделя (Дом, 29.11.2026). Неделя сама
+   * ставится в график — сразу и потом каждую ночь на неделю вперёд.
+   */
+  async setCore(tenantId: string, courierId: string, isCore: boolean, template: unknown) {
+    const courier = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId } });
+    if (!courier) throw new NotFoundException('Курьер не найден');
+    const week = parseTemplate(template);
+    await this.prisma.courier.update({
+      where: { id: courierId },
+      data: { isCore, weeklyTemplate: isCore ? (week as Prisma.InputJsonValue) : Prisma.DbNull },
+    });
+    const added = isCore ? await this.applyTemplates(tenantId, courierId) : 0;
+    return { ok: true, added };
+  }
+
+  /**
+   * Обычная неделя → записи «в графике» на 7 дней вперёд. Записи, которые
+   * уже есть (сам записался, кассир поменял, отказался накануне), не трогаем.
+   */
+  async applyTemplates(tenantId: string, courierId?: string) {
+    const { settings, timezone } = await this.tz(tenantId);
+    const today = localYmd(new Date(), timezone);
+    const couriers = await this.prisma.courier.findMany({
+      where: { tenantId, status: 'ACTIVE', isCore: true, ...(courierId ? { id: courierId } : {}) },
+      select: { id: true, weeklyTemplate: true },
+    });
+    let added = 0;
+    for (const c of couriers) {
+      const week = parseTemplate(c.weeklyTemplate);
+      for (let i = 0; i < HORIZON_DAYS; i++) {
+        const date = addDaysYmd(today, i);
+        const day = week[weekdayKey(date)];
+        if (!day) continue;
+        const open = this.openHours(settings, timezone, date);
+        if (!open.length) continue;
+        const start = Math.max(day[0], open[0]);
+        const end = Math.min(day[1], open[open.length - 1] + 1);
+        if (end - start < 2) continue;
+        try {
+          await this.prisma.courierScheduleEntry.create({
+            data: { tenantId, courierId: c.id, date, startHour: start, endHour: end, status: 'CONFIRMED', source: 'TEMPLATE', decidedBy: 'обычная неделя' },
+          });
+          added++;
+        } catch (e) {
+          // Запись на этот день уже есть — её решение важнее обычной недели
+          if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002')) throw e;
+        }
+      }
+    }
+    return added;
+  }
+
+  @Cron('0 0 22 * * *', { timeZone: 'UTC' }) // 03:00 по Экибастузу
+  async nightlyTemplates() {
+    const tenants = await this.prisma.courier.findMany({ where: { isCore: true }, distinct: ['tenantId'], select: { tenantId: true } });
+    for (const t of tenants) {
+      try {
+        await this.applyTemplates(t.tenantId);
+      } catch (e) {
+        this.logger.warn(`Обычная неделя не поставилась: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+  }
+
+  // ─── Накануне: «выходите завтра?» ────────────────────────────────
+
+  @Cron('0 0 14 * * *', { timeZone: 'UTC' }) // 19:00 по Экибастузу
+  async eveningAsk() {
+    await this.askTomorrow(false);
+  }
+
+  @Cron('0 0 16 * * *', { timeZone: 'UTC' }) // 21:00 — кто не ответил
+  async eveningRemind() {
+    await this.askTomorrow(true);
+  }
+
+  /**
+   * Всем в графике на завтра — «выходите?» с «Да / Нет, планы изменились»
+   * (Дом, 29.11.2026). `remind` — повтор тем, кто молчит.
+   */
+  async askTomorrow(remind: boolean, now = new Date()) {
+    const tenants = await this.prisma.courierScheduleEntry.findMany({
+      where: { status: 'CONFIRMED' },
+      distinct: ['tenantId'],
+      select: { tenantId: true },
+    });
+    let sent = 0;
+    for (const { tenantId } of tenants) {
+      const { timezone } = await this.tz(tenantId);
+      const tomorrow = addDaysYmd(localYmd(now, timezone), 1);
+      const entries = await this.prisma.courierScheduleEntry.findMany({
+        where: remind
+          ? { tenantId, date: tomorrow, status: 'CONFIRMED', dayAnswer: null, askedAt: { not: null }, remindedAt: null }
+          : { tenantId, date: tomorrow, status: 'CONFIRMED', askedAt: null },
+        include: { courier: { select: { telegramUserId: true } } },
+      });
+      for (const e of entries) {
+        const { error } = await this.telegram.call(tenantId, 'sendMessage', {
+          chat_id: e.courier.telegramUserId,
+          parse_mode: 'HTML',
+          text:
+            `📅 <b>Завтра ${dayLabel(e.date)}, ${hoursLabel(e.startHour, e.endHour)} — выходите?</b>\n` +
+            (remind ? 'Ответьте, пожалуйста: без ответа кассе сложно планировать смену.' : 'Если планы изменились — скажите сейчас, мы найдём замену.'),
+          reply_markup: {
+            inline_keyboard: [
+              [{ text: '✅ Да, выйду', callback_data: `${CB_DAY_YES}${e.id}` }],
+              [{ text: '✖ Нет, планы изменились', callback_data: `${CB_DAY_NO}${e.id}` }],
+            ],
+          },
+        });
+        if (error) continue;
+        await this.prisma.courierScheduleEntry.update({
+          where: { id: e.id },
+          data: remind ? { remindedAt: now } : { askedAt: now },
+        });
+        sent++;
+      }
+    }
+    return sent;
+  }
+
+  /**
+   * Ответ накануне. «Нет» — запись снимается, кассирам одно сообщение, а
+   * курьерам (запасным и всем, кто не в графике) сразу уходит вызов на
+   * освободившиеся часы.
+   */
+  async answerDay(tenantId: string, entryId: string, courierId: string, yes: boolean) {
+    const e = await this.prisma.courierScheduleEntry.findFirst({
+      where: { id: entryId, tenantId, courierId },
+      include: { courier: { select: { fullName: true } } },
+    });
+    if (!e) throw new NotFoundException('Запись не найдена');
+    if (e.status !== 'CONFIRMED') throw new BadRequestException('Эта запись уже не в графике');
+    if (yes) {
+      await this.prisma.courierScheduleEntry.update({ where: { id: e.id }, data: { dayAnswer: 'YES' } });
+      return { entry: e, called: false };
+    }
+    await this.prisma.courierScheduleEntry.update({
+      where: { id: e.id },
+      data: { dayAnswer: 'NO', status: 'CANCELLED', decidedBy: 'курьер накануне' },
+    });
+    const when = `${dayLabel(e.date)}, ${hoursLabel(e.startHour, e.endHour)}`;
+    let called = false;
+    try {
+      await this.call(tenantId, e.date, e.startHour, e.endHour, 1, 'Система');
+      called = true;
+    } catch (err) {
+      this.logger.warn(`Вызов на замену не ушёл: ${err instanceof Error ? err.message : err}`);
+    }
+    await this.telegram.notifyCashier(
+      tenantId,
+      `⚠️ <b>${esc(shortName(e.courier.fullName))} не выйдет: ${when}</b>\n` +
+        (called
+          ? 'Курьерам отправлен вызов на эти часы — ответы в «Кассе» → «График».'
+          : 'Найдите замену в «Кассе» → «График» → «Вызвать курьеров».'),
+      undefined,
+      { links: false },
+    );
+    return { entry: e, called };
+  }
+
+  private async onDayButton(tenantId: string, cb: TgCallbackQuery, yes: boolean, entryId: string) {
+    const answer = (text: string, alert = false) =>
+      this.telegram.call(tenantId, 'answerCallbackQuery', { callback_query_id: cb.id, text, show_alert: alert });
+    const courier = await this.prisma.courier.findUnique({
+      where: { tenantId_telegramUserId: { tenantId, telegramUserId: String(cb.from.id) } },
+    });
+    if (!courier || courier.status !== 'ACTIVE') return answer('Нет доступа', true);
+    try {
+      const { entry } = await this.answerDay(tenantId, entryId, courier.id, yes);
+      await answer(yes ? 'Ждём вас!' : 'Понятно, найдём замену');
+      if (cb.message) {
+        await this.telegram.call(tenantId, 'editMessageText', {
+          chat_id: cb.message.chat.id,
+          message_id: cb.message.message_id,
+          parse_mode: 'HTML',
+          text: yes
+            ? `✅ <b>Ждём вас: ${dayLabel(entry.date)}, ${hoursLabel(entry.startHour, entry.endHour)}</b>`
+            : `✖ Вы не выходите ${dayLabel(entry.date)}. Спасибо, что предупредили.`,
+        });
+      }
+    } catch (e) {
+      const text = (e as any)?.response?.message ?? (e as Error)?.message ?? String(e);
+      await answer(String(text), true);
+    }
+  }
+
   // ─── Кнопки в чате курьера ───────────────────────────────────────
 
   private async onTelegram(tenantId: string, update: TgUpdate): Promise<boolean> {
     const cb = update.callback_query;
     const data = cb?.data ?? '';
-    if (!cb || (!data.startsWith(CB_YES) && !data.startsWith(CB_NO))) return false;
+    if (!cb) return false;
+    if (data.startsWith(CB_DAY_YES) || data.startsWith(CB_DAY_NO)) {
+      await this.onDayButton(tenantId, cb, data.startsWith(CB_DAY_YES), data.slice(CB_DAY_YES.length));
+      return true;
+    }
+    if (!data.startsWith(CB_YES) && !data.startsWith(CB_NO)) return false;
     await this.onCallButton(tenantId, cb, data.startsWith(CB_YES), data.slice(CB_YES.length));
     return true;
   }

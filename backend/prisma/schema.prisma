@@ -1321,6 +1321,12 @@ model Courier {
   disabledAt       DateTime?
   /// Закрытые смены; первые NEWBIE_SHIFTS курьер считается новичком
   completedShifts  Int           @default(0)
+  /// Основной курьер (Дом, 29.11.2026): его обычная неделя сама ставится
+  /// в график, и его место никто не займёт
+  isCore           Boolean       @default(false)
+  /// Обычная неделя основного курьера: { "mon": [12, 18], ... }; нет дня —
+  /// выходной
+  weeklyTemplate   Json?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 
@@ -1723,6 +1729,11 @@ model CourierScheduleEntry {
   source    String   @default("COURIER")
   /// Кто из кассы последним менял статус
   decidedBy String?
+  /// Вечером накануне спросили «выходите?» (Дом, 29.11.2026)
+  askedAt   DateTime?
+  remindedAt DateTime?
+  /// Ответ накануне: YES — выйду, NO — планы изменились
+  dayAnswer String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

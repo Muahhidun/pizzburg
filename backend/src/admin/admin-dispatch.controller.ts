@@ -213,6 +213,12 @@ class AcceptDto {
   @IsBoolean() accept: boolean;
 }
 
+class CoreDto {
+  @IsBoolean() isCore: boolean;
+  /// { "mon": [12, 18], ... } — нет дня, выходной
+  @IsOptional() template?: Record<string, [number, number]>;
+}
+
 /**
  * «Касса» → «График» (Дом, 28.11.2026): нужно / записались по часам,
  * в график / в запас, «Подтвердить день», «Вызвать курьеров» и ответы.
@@ -250,6 +256,13 @@ export class AdminScheduleController {
   @HttpCode(200)
   closeCall(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
     return this.schedule.closeCall(actor.tenantId, id);
+  }
+
+  /** Основной курьер и его обычная неделя — сама ставится в график */
+  @Post('couriers/:id/core')
+  @HttpCode(200)
+  core(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: CoreDto) {
+    return this.schedule.setCore(actor.tenantId, id, dto.isCore, dto.template ?? {});
   }
 
   @Post('responses/:id/decision')

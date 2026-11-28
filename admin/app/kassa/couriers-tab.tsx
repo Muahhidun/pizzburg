@@ -32,6 +32,8 @@ type Courier = {
     deliveries: number;
   } | null;
   lastShiftAt: string | null;
+  isCore: boolean;
+  weeklyTemplate: Record<string, [number, number]> | null;
 };
 
 type Roster = {
@@ -173,21 +175,21 @@ export function CouriersTab() {
       {data.debts.length > 0 && (
         <Group title={`⚠️ Не рассчитаны с прошлых смен · ${data.debts.length}`}>
           {data.debts.map((c) => (
-            <CourierCard key={c.id} c={c} busy={busy} act={act} />
+            <CourierCard key={c.id} c={c} busy={busy} act={act} reload={load} />
           ))}
         </Group>
       )}
 
       <Group title={`На смене · ${data.onShift.length}`} empty="Сейчас никого на смене">
         {data.onShift.map((c) => (
-          <CourierCard key={c.id} c={c} busy={busy} act={act} />
+          <CourierCard key={c.id} c={c} busy={busy} act={act} reload={load} />
         ))}
       </Group>
 
       {data.finished.length > 0 && (
         <Group title={`Отработали сегодня · ${data.finished.length}`}>
           {data.finished.map((c) => (
-            <CourierCard key={c.id} c={c} busy={busy} act={act} />
+            <CourierCard key={c.id} c={c} busy={busy} act={act} reload={load} />
           ))}
         </Group>
       )}
@@ -198,10 +200,14 @@ export function CouriersTab() {
             <li key={c.id} className="flex items-center gap-3 rounded-2xl bg-white p-3 dark:bg-neutral-900">
               <Photo id={c.id} has={c.hasPhoto} size={40} />
               <div className="flex-1">
-                <div className="font-medium">{c.name}</div>
+                <div className="font-medium">
+                  {c.isCore && '⭐ '}
+                  {c.name}
+                </div>
                 <div className="text-xs text-neutral-500">
                   {c.phone ?? '—'} · последняя смена {dm(c.lastShiftAt)}
                 </div>
+                <CoreRow c={c} onSaved={load} />
               </div>
               {c.cashOnHand > 0 && (
                 <span className="text-sm text-amber-700 dark:text-amber-400">на руках {formatTenge(c.cashOnHand)}</span>
@@ -232,10 +238,12 @@ function CourierCard({
   c,
   busy,
   act,
+  reload,
 }: {
   c: Courier;
   busy: string;
   act: (key: string, path: string, body?: unknown) => Promise<void>;
+  reload: () => void;
 }) {
   const [other, setOther] = useState('');
   const h = c.handover;
@@ -245,7 +253,10 @@ function CourierCard({
       <div className="flex items-center gap-3">
         <Photo id={c.id} has={c.hasPhoto} size={44} />
         <div className="flex-1">
-          <div className="font-semibold">{c.name}</div>
+          <div className="font-semibold">
+            {c.isCore && '⭐ '}
+            {c.name}
+          </div>
           <div className="text-xs text-neutral-500">
             {c.phone && (
               <a href={`tel:${c.phone}`} className="underline">
@@ -267,6 +278,8 @@ function CourierCard({
           </div>
         </div>
       </div>
+
+      <CoreRow c={c} onSaved={reload} />
 
       {h && (
         <div className="mt-3 rounded-xl bg-amber-50 p-3 text-sm dark:bg-amber-950/40">
@@ -409,6 +422,134 @@ function Photo({ id, has, size }: { id: string; has: boolean; size: number }) {
       style={{ width: size, height: size }}
     >
       {url && <img src={url} alt="" className="h-full w-full object-cover" />}
+    </div>
+  );
+}
+
+const DAYS: { key: string; label: string }[] = [
+  { key: 'mon', label: 'Пн' },
+  { key: 'tue', label: 'Вт' },
+  { key: 'wed', label: 'Ср' },
+  { key: 'thu', label: 'Чт' },
+  { key: 'fri', label: 'Пт' },
+  { key: 'sat', label: 'Сб' },
+  { key: 'sun', label: 'Вс' },
+];
+const HOURS = Array.from({ length: 13 }, (_, i) => 10 + i); // 10..22
+
+/**
+ * «Основной» курьер и его обычная неделя (Дом, 29.11.2026): неделя сама
+ * ставится в график на 7 дней вперёд, его место никто не займёт.
+ */
+export function CoreRow({
+  c,
+  onSaved,
+}: {
+  c: { id: string; isCore: boolean; weeklyTemplate: Record<string, [number, number]> | null };
+  onSaved: () => void;
+}) {
+  const [edit, setEdit] = useState(false);
+  const [week, setWeek] = useState<Record<string, [number, number] | null>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const summary = c.weeklyTemplate
+    ? DAYS.filter((d) => c.weeklyTemplate![d.key])
+        .map((d) => `${d.label} ${c.weeklyTemplate![d.key][0]}–${c.weeklyTemplate![d.key][1]}`)
+        .join(', ')
+    : '';
+
+  const open = () => {
+    setWeek(Object.fromEntries(DAYS.map((d) => [d.key, c.weeklyTemplate?.[d.key] ?? null])));
+    setEdit(true);
+  };
+  const save = async (isCore: boolean) => {
+    setBusy(true);
+    setError('');
+    try {
+      const template = Object.fromEntries(Object.entries(week).filter(([, v]) => v)) as Record<string, [number, number]>;
+      await api.post(`/admin/schedule/couriers/${c.id}/core`, { isCore, template });
+      setEdit(false);
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!edit) {
+    return (
+      <button onClick={open} className="mt-1 text-left text-xs text-neutral-500 underline-offset-2 hover:underline">
+        {c.isCore ? `⭐ Основной${summary ? ` · ${summary}` : ''}` : '☆ Сделать основным'}
+      </button>
+    );
+  }
+  return (
+    <div className="mt-2 rounded-xl bg-black/[.03] p-3 text-sm dark:bg-white/5">
+      <div className="font-medium">⭐ Обычная неделя</div>
+      <p className="text-xs text-neutral-500">
+        Сама ставится в график на неделю вперёд. Накануне курьер всё равно подтверждает выход.
+      </p>
+      <div className="mt-2 space-y-1">
+        {DAYS.map((d) => {
+          const v = week[d.key];
+          return (
+            <div key={d.key} className="flex items-center gap-2">
+              <label className="flex w-14 items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={!!v}
+                  onChange={(e) => setWeek({ ...week, [d.key]: e.target.checked ? [10, 22] : null })}
+                />
+                {d.label}
+              </label>
+              {v ? (
+                <>
+                  <select
+                    value={v[0]}
+                    onChange={(e) => setWeek({ ...week, [d.key]: [Number(e.target.value), v[1]] })}
+                    className="rounded border bg-transparent px-1 py-0.5"
+                  >
+                    {HOURS.slice(0, -1).map((h) => (
+                      <option key={h} value={h}>
+                        {h}:00
+                      </option>
+                    ))}
+                  </select>
+                  –
+                  <select
+                    value={v[1]}
+                    onChange={(e) => setWeek({ ...week, [d.key]: [v[0], Number(e.target.value)] })}
+                    className="rounded border bg-transparent px-1 py-0.5"
+                  >
+                    {HOURS.slice(1).map((h) => (
+                      <option key={h} value={h}>
+                        {h}:00
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : (
+                <span className="text-neutral-400">выходной</span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button disabled={busy} onClick={() => save(true)} className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white">
+          Сохранить, основной
+        </button>
+        {c.isCore && (
+          <button disabled={busy} onClick={() => save(false)} className="rounded-lg border border-black/10 px-3 py-1.5 dark:border-white/15">
+            Убрать из основных
+          </button>
+        )}
+        <button onClick={() => setEdit(false)} className="px-2 py-1.5 text-neutral-500">
+          Отмена
+        </button>
+      </div>
     </div>
   );
 }

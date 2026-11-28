@@ -23,6 +23,10 @@ type Entry = {
   endHour: number;
   status: 'SIGNED' | 'CONFIRMED' | 'RESERVE' | 'CANCELLED';
   source: string;
+  isCore: boolean;
+  /** Накануне: YES — выйдет, NO — отказался */
+  dayAnswer: 'YES' | 'NO' | null;
+  asked: boolean;
 };
 type Response = {
   id: string;
@@ -174,7 +178,15 @@ function DayRow({
               {day.entries.map((e) => (
                 <li key={e.id} className="flex flex-wrap items-center gap-2 py-2">
                   <div className="min-w-0 flex-1">
-                    <div className="font-medium">{e.name}</div>
+                    <div className="font-medium">
+                      {e.isCore && '⭐ '}
+                      {e.name}
+                      {e.dayAnswer === 'YES' && <span className="ml-2 text-xs text-emerald-600">✓ подтвердил выход</span>}
+                      {e.dayAnswer === 'NO' && <span className="ml-2 text-xs text-rose-600">✖ отказался накануне</span>}
+                      {e.status === 'CONFIRMED' && e.asked && !e.dayAnswer && (
+                        <span className="ml-2 text-xs text-amber-600">? не ответил на «выходите?»</span>
+                      )}
+                    </div>
                     <div className="text-xs text-neutral-500">
                       {h2(e.startHour)}–{h2(e.endHour)}
                       {e.phone && (
@@ -186,6 +198,7 @@ function DayRow({
                         </>
                       )}
                       {e.source === 'CALL' && ' · по вызову'}
+                      {e.source === 'TEMPLATE' && ' · обычная неделя'}
                     </div>
                   </div>
                   <span className={`rounded-full px-2 py-0.5 text-xs ${STATUS[e.status].cls}`}>{STATUS[e.status].text}</span>

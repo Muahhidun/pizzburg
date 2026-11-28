@@ -35,6 +35,9 @@ export interface RosterCourier {
     deliveries: number;
   } | null;
   lastShiftAt: string | null;
+  /** Основной курьер и его обычная неделя */
+  isCore: boolean;
+  weeklyTemplate: Record<string, [number, number]> | null;
 }
 
 /**
@@ -60,7 +63,7 @@ export class CourierRosterService {
     const [couriers, shifts, delivered, payouts, applications] = await Promise.all([
       this.prisma.courier.findMany({
         where: { tenantId, status: 'ACTIVE' },
-        select: { id: true, fullName: true, phone: true, selfieFileId: true },
+        select: { id: true, fullName: true, phone: true, selfieFileId: true, isCore: true, weeklyTemplate: true },
       }),
       this.prisma.courierShift.findMany({
         where: { tenantId, OR: [{ endedAt: null }, { startedAt: { gte: dayStart } }, { endedAt: { gte: dayStart } }] },
@@ -139,6 +142,8 @@ export class CourierRosterService {
             }
           : null,
         lastShiftAt: lastShiftAt.get(c.id)?.toISOString() ?? null,
+        isCore: !!c.isCore,
+        weeklyTemplate: (c.weeklyTemplate as Record<string, [number, number]> | null) ?? null,
       });
     }
 
