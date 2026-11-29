@@ -3,9 +3,9 @@ import { Cron } from '@nestjs/schedule';
 import { GeoService } from '../geo/geo.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { adminBaseUrl, esc, TelegramService } from '../telegram/telegram.service';
-import { pickHolder, Point, secondNow, streetHouseOf } from './batching';
-import { courierSettings } from './courier-settings';
-import { byLateness, deadlineAt, externalOf, externalPaymentLine, orderOf } from './task-order';
+import { pickHolder, Point, routeOrder, RoutePlan, secondNow, streetHouseOf } from './batching';
+import { courierSettings, CourierSettings } from './courier-settings';
+import { byLateness, deadlineAt, externalOf, externalPaymentLine, orderedAt, orderOf, OurOrder } from './task-order';
 
 /**
  * Раздача заказов курьерам (docs/COURIER_SYSTEM_SPEC.md §6).
@@ -233,14 +233,16 @@ export class AssignmentService {
       const best = pickHolder(venuePoint, point, free, cfg.batchMaxDetourKm, cfg.batchAnyDirection);
       if (!best) continue;
       const holder = best.item;
-      if (await this.attach(holder.shift.id, holder.shift.courierId, holder.task, second, best.detourKm, cfg.deliveryTargetMin)) {
+      const route = batchRoute(now, venuePoint, cfg, { task: holder.task, point: holder.point }, { task: second, point });
+      if (await this.attach(holder.shift.id, holder.shift.courierId, holder.task, second, best.detourKm, route.aFirst)) {
         attached++;
         const at = (ms: number) => new Date(ms).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
         this.logger.log(
-          `Связка: №${orderOf(second).number} вторым к №${orderOf(holder.task).number}` +
+          `Связка: №${orderOf(second).number} к №${orderOf(holder.task).number}` +
             (best.detourKm == null ? ' (без координат)' : ` (крюк ${best.detourKm.toFixed(1)} км)`) +
             `; срок ${at(deadlineAt(second, cfg.deliveryTargetMin))}, так ~${at(decision.viaHolder)}` +
-            (decision.viaNext == null ? ', следующего курьера нет' : `, со следующим ~${at(decision.viaNext)}`),
+            (decision.viaNext == null ? ', следующего курьера нет' : `, со следующим ~${at(decision.viaNext)}`) +
+            `; ${routeText(route, orderOf(holder.task).number, orderOf(second).number, holder.task, second, cfg)}`,
         );
         await this.notifyAssigned(second.id);
       }
@@ -255,10 +257,8 @@ export class AssignmentService {
     first: { id: string; tenantId: string; createdAt?: Date; order?: { number: number; createdAt: Date } | null; external?: unknown },
     second: { id: string; createdAt?: Date; order?: { number: number; createdAt: Date } | null; external?: unknown },
     detourKm: number | null,
-    targetMin: number,
+    firstGoesFirst: boolean,
   ): Promise<boolean> {
-    // Первым везут тот, чей срок раньше
-    const firstGoesFirst = deadlineAt(first, targetMin) <= deadlineAt(second, targetMin);
     const batchId = first.id;
     return this.prisma
       .$transaction(async (tx) => {
@@ -298,6 +298,41 @@ export class AssignmentService {
         if (!(e instanceof Error && e.message === 'RACE')) throw e;
         return false;
       });
+  }
+
+  /**
+   * Пересчитать порядок связки (ручное «Забрал» вторым у раздачи):
+   * первым — кого выгоднее по срокам обоих заказов (`routeOrder`).
+   * Возвращает, кто теперь первый; null — не связка из двух.
+   */
+  async reorderBatch(batchId: string, now = Date.now()): Promise<{ firstId: string } | null> {
+    const tasks = await this.prisma.deliveryTask.findMany({
+      where: { batchId, status: { in: ['ASSIGNED', 'PICKED_UP'] } },
+      include: { order: ORDER_TIMES },
+    });
+    if (tasks.length !== 2) return null;
+    const [a, b] = [...tasks].sort((x, y) => (x.batchSeq ?? 0) - (y.batchSeq ?? 0));
+    const venue = await this.prisma.venue.findUnique({
+      where: { id: a.venueId },
+      select: { address: true, lat: true, lng: true, tenant: { select: { slug: true, settings: true } } },
+    });
+    if (!venue) return { firstId: a.id };
+    const cfg = courierSettings(venue.tenant.settings);
+    const slug = venue.tenant.slug;
+    const route = batchRoute(
+      now,
+      await this.venuePoint(slug, venue),
+      cfg,
+      { task: a, point: await this.pointOf(slug, orderOf(a).address) },
+      { task: b, point: await this.pointOf(slug, orderOf(b).address) },
+    );
+    this.logger.log(`Связка вручную: ${routeText(route, orderOf(a).number, orderOf(b).number, a, b, cfg)}`);
+    if (route.aFirst) return { firstId: a.id };
+    await this.prisma.$transaction([
+      this.prisma.deliveryTask.updateMany({ where: { id: b.id }, data: { batchSeq: 1 } }),
+      this.prisma.deliveryTask.updateMany({ where: { id: a.id }, data: { batchSeq: 2 } }),
+    ]);
+    return { firstId: b.id };
   }
 
   /** Точка раздачи: свои координаты или дом из справочника по адресу */
@@ -645,4 +680,49 @@ export class AssignmentService {
     });
     if (error) this.logger.warn(`Курьеру ${chatId} не дошло: ${error}`);
   }
+}
+
+type RouteTask = { createdAt?: Date; order?: OurOrder | null; external?: unknown };
+
+/**
+ * Кого из связки везти первым (`routeOrder`): `a` — заказ курьера, `b` —
+ * добавленный. Курьер ещё у раздачи — выезжает после сборов.
+ */
+export function batchRoute(
+  now: number,
+  venue: Point | null,
+  cfg: CourierSettings,
+  a: { task: RouteTask; point: Point | null },
+  b: { task: RouteTask; point: Point | null },
+): RoutePlan {
+  return routeOrder(
+    now + cfg.etaPickupMin * 60_000,
+    venue,
+    { point: a.point, deadline: deadlineAt(a.task, cfg.deliveryTargetMin) },
+    { point: b.point, deadline: deadlineAt(b.task, cfg.deliveryTargetMin) },
+    { driveMinPerKm: cfg.driveMinPerKm, stopMin: cfg.stopMin },
+  );
+}
+
+/** «первым №7 (~48 мин), потом №9 (~55 мин)» — минуты от оформления */
+export function routeText(
+  route: RoutePlan,
+  numA: string | number,
+  numB: string | number,
+  a: RouteTask,
+  b: RouteTask,
+  cfg: CourierSettings,
+): string {
+  // Сколько минут от оформления; у предзаказа — сколько до/после времени клиента
+  const age = (t: RouteTask, at?: number) => {
+    if (at == null) return '';
+    if (orderOf(t).scheduledAt) {
+      const d = Math.round((at - deadlineAt(t, cfg.deliveryTargetMin)) / 60_000);
+      return d > 0 ? ` (предзаказ, позже на ${d} мин)` : ' (предзаказ, вовремя)';
+    }
+    return ` (~${Math.round((at - orderedAt(t)) / 60_000)} мин от оформления)`;
+  };
+  const first = route.aFirst ? `№${numA}${age(a, route.arriveA)}` : `№${numB}${age(b, route.arriveB)}`;
+  const then = route.aFirst ? `№${numB}${age(b, route.arriveB)}` : `№${numA}${age(a, route.arriveA)}`;
+  return `первым ${first}, потом ${then}${route.measured ? '' : ' — по сроку, без координат'}`;
 }

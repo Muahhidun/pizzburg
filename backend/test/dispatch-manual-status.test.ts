@@ -8,7 +8,7 @@ import { buildDeliveryReport } from '../src/couriers/courier-report.service';
  * курьеры забирали и отвозили заказы, а плитки так и висели «Новыми».
  */
 
-function world(taskOver: Record<string, unknown> = {}, others: any[] = []) {
+function world(taskOver: Record<string, unknown> = {}, others: any[] = [], firstOverride?: string) {
   const task: any = {
     id: 'k',
     tenantId: 't',
@@ -75,6 +75,8 @@ function world(taskOver: Record<string, unknown> = {}, others: any[] = []) {
   const assignment: any = {
     sendToCourier: async (_t: string, chat: string, text: string) => sent.push(`${chat}: ${text}`),
     assignVenue: async () => 0,
+    // Порядок связки по срокам: по умолчанию первым остаётся тот, что на руках
+    reorderBatch: async (batchId: string) => ({ firstId: firstOverride ?? batchId }),
   };
   const device = { id: 'd', tenantId: 't', venueId: 'v', name: 'Раздача' } as any;
   return { service: new DispatchBoardService(prisma, assignment, {} as any), task, shifts, payouts, cash, events, sent, device };
@@ -193,4 +195,11 @@ test('«Забрал» к одному заказу в пути — вторым
   assert.equal(w.task.batchId, 'a');
   assert.equal(w.task.batchSeq, 2);
   assert.match(w.sent[0], /вторым\. Сначала доставьте №100/);
+});
+
+test('«Забрал» вторым, но по срокам новый выгоднее везти первым — курьеру так и пишем', async () => {
+  const first = carried('a', '100');
+  const w = world({}, [first], 'k');
+  await w.service.markPickedUp(w.device, 'k', 's1');
+  assert.match(w.sent[0], /сначала №\S+, потом №100/);
 });

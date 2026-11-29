@@ -476,6 +476,7 @@ export class DispatchBoardService {
     const before = { courierId: task.courierId, shiftId: task.shiftId, status: task.status };
     const now = new Date();
     let firstNumber: string | number | null = null;
+    let batchOf: string | null = null;
     await this.prisma.$transaction(async (tx) => {
       const others = await this.assertCourierHasRoom(tx, shift.courierId, taskId);
       const changed = await tx.deliveryTask.updateMany({
@@ -505,6 +506,7 @@ export class DispatchBoardService {
           data: { batchId, batchSeq: (carrying.batchSeq ?? 1) + 1 },
         });
         firstNumber = orderOf(carrying).number;
+        batchOf = batchId;
       }
       await this.freePrevious(tx, before, shift.id);
       await tx.courierShift.update({ where: { id: shift.id }, data: { state: 'ON_DELIVERY', pauseUntil: null } });
@@ -522,12 +524,17 @@ export class DispatchBoardService {
     });
     const number = await this.numberOf(taskId);
     await this.tellPrevious(device.tenantId, before, shift.courierId, number);
+    // Порядок связки — по срокам обоих заказов (Дом, 29.11.2026): новый
+    // может пойти первым, если тот, что уже на руках, не горит
+    const newFirst = batchOf ? (await this.assignment.reorderBatch(batchOf, now.getTime()))?.firstId === taskId : false;
     await this.assignment.sendToCourier(
       device.tenantId,
       shift.courier.telegramUserId,
-      firstNumber
-        ? `📦 Раздача отметила: вы везёте №${number} вторым. Сначала доставьте №${firstNumber} — адрес №${number} появится после «Доставлен».`
-        : `📦 Раздача отметила: вы везёте №${number}. Адрес и «Доставлен» — в приложении.`,
+      !firstNumber
+        ? `📦 Раздача отметила: вы везёте №${number}. Адрес и «Доставлен» — в приложении.`
+        : newFirst
+          ? `📦 Раздача отметила: вы везёте два заказа — сначала №${number}, потом №${firstNumber}. Адрес №${firstNumber} появится после «Доставлен» по №${number}.`
+          : `📦 Раздача отметила: вы везёте №${number} вторым. Сначала доставьте №${firstNumber} — адрес №${number} появится после «Доставлен».`,
     );
     await this.notices?.pickedUp([taskId]);
     // Освободился назначенный курьер — ему может достаться следующий заказ

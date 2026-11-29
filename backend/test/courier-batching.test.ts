@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bestPartner, detourKm, distanceKm, pickHolder, streetHouseOf } from '../src/couriers/batching';
+import { bestPartner, detourKm, distanceKm, pickHolder, routeOrder, streetHouseOf } from '../src/couriers/batching';
 import { nextInBatch } from '../src/couriers/courier-app.service';
 import { departmentOf, otherDepartments } from '../src/couriers/dispatch-board.service';
 
@@ -170,7 +170,7 @@ function world(points: Record<string, { lat: number; lng: number }>, waiting = 1
 }
 const T = (m: number) => 1_800_000_000_000 + m * 60_000;
 
-test('один курьер, два готовых заказа в одну сторону → связка, старый первым', async () => {
+test('один курьер, два заказа почти одного времени в одну сторону → связка, ближний по пути первым', async () => {
   const w = world({ a: north2, b: north1 });
   w.ready('a', 0);
   w.ready('b', 1);
@@ -180,7 +180,18 @@ test('один курьер, два готовых заказа в одну ст
   assert.equal(b.courierId, 'c0');
   assert.equal(a.batchId, 'a');
   assert.equal(b.batchId, 'a');
-  assert.equal(a.batchSeq, 1); // старше — первым, хоть и дальше
+  // Оба не горят: ближний по пути, дальнему это стоит только остановки
+  assert.equal(b.batchSeq, 1);
+  assert.equal(a.batchSeq, 2);
+});
+
+test('дальний горит, у ближнего запас → дальний первым, ближний на обратном пути', async () => {
+  const w = world({ a: north2, b: north1 });
+  w.ready('a', 0, -52); // дальний: срок через 8 минут
+  w.ready('b', 1, 0); // ближний: только что оформлен
+  assert.equal(await w.service.assignVenue('v', new Date(T(1))), 2);
+  const [a, b] = w.tasks;
+  assert.equal(a.batchSeq, 1);
   assert.equal(b.batchSeq, 2);
 });
 
@@ -421,4 +432,48 @@ test('час автозакрытия: по умолчанию полночь, �
   assert.equal(courierSettings({}).shiftAutoCloseHour, 0);
   assert.equal(courierSettings({ couriers: { shiftAutoCloseHour: 4 } }).shiftAutoCloseHour, 4);
   assert.equal(courierSettings({ couriers: { shiftAutoCloseHour: -1 } }).shiftAutoCloseHour, -1);
+});
+
+// Порядок связки (Дом, 29.11.2026): худший из двух — как можно раньше
+const ETA = { driveMinPerKm: 2.5, stopMin: 7 };
+const M = 60_000;
+
+test('порядок: лучше оба по 50 минут, чем 40 и 65', () => {
+  // Ближний (1 км) оформлен 30 мин назад, дальний (2 км) — 45 мин назад
+  const near = { point: north1, deadline: 30 * M };
+  const far = { point: north2, deadline: 15 * M };
+  const p = routeOrder(0, V, near, far, ETA);
+  assert.equal(p.aFirst, false); // дальний первым: ~5 мин, ближний ~15
+  // Наоборот было бы: ближний ~2,5 мин, дальний ~12 — дальнему почти 57 мин
+  assert.ok(p.arriveB! < p.arriveA!);
+});
+
+test('порядок: ближний старше, дальний свежий — ближний по пути первым', () => {
+  const near = { point: north1, deadline: 20 * M };
+  const far = { point: north2, deadline: 55 * M };
+  assert.equal(routeOrder(0, V, near, far, ETA).aFirst, true);
+});
+
+test('порядок: оба с запасом — первым тот, кто ближе к сроку (худший раньше)', () => {
+  // Ближний ~2,5 мин, дальний ~5; дальний оформлен раньше на 5 минут
+  const near = { point: north1, deadline: 50 * M };
+  const far = { point: north2, deadline: 45 * M };
+  assert.equal(routeOrder(0, V, near, far, ETA).aFirst, false);
+});
+
+test('порядок: оба опаздывают — делим опоздание, а не один на 80 минут', () => {
+  const near = { point: north1, deadline: -5 * M }; // уже 65 мин
+  const far = { point: north2, deadline: -5 * M };
+  const p = routeOrder(0, V, near, far, ETA);
+  const worst = Math.max(p.arriveA! - near.deadline, p.arriveB! - far.deadline);
+  const other = routeOrder(0, V, far, near, ETA);
+  const worstOther = Math.max(other.arriveA! - far.deadline, other.arriveB! - near.deadline);
+  assert.ok(worst <= worstOther + M);
+  assert.equal(p.aFirst, true); // ближний первым: дальнему это стоит только остановки
+});
+
+test('порядок: без координат — как раньше, по сроку', () => {
+  const p = routeOrder(0, V, { point: null, deadline: 10 * M }, { point: north1, deadline: 5 * M }, ETA);
+  assert.equal(p.measured, false);
+  assert.equal(p.aFirst, false);
 });

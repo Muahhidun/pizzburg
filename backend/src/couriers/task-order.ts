@@ -62,7 +62,7 @@ export type OrderView = {
   external: boolean;
 };
 
-type OurOrder = {
+export type OurOrder = {
   number: number;
   /** Не выбран в запросе — для расчётов по времени он нужен, для текста нет */
   createdAt?: Date;

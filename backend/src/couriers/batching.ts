@@ -5,8 +5,8 @@
  * раздачи. Меряем это «крюком»: насколько круг раздача → A → B → раздача
  * длиннее простой поездки к дальнему адресу и обратно. Адреса в одной
  * стороне дают крюк около нуля, по разные стороны от раздачи — огромный.
- * Круг симметричен, поэтому порядок развоза на крюк не влияет: первым везут
- * более старый заказ.
+ * Круг симметричен, поэтому порядок развоза на крюк не влияет — порядок
+ * выбирает `routeOrder` по времени, когда каждый клиент получит заказ.
  *
  * Расстояния по прямой. Для небольшого города этого достаточно: правило
  * отсекает «в разные концы», а не выбирает маршрут.
@@ -129,4 +129,48 @@ export function streetHouseOf(address: string): { street: string; house: string 
     if (m && m[1].trim()) return { street: m[1].trim(), house: m[2] };
   }
   return null;
+}
+
+/**
+ * Порядок развоза связки (Дом, 29.11.2026).
+ *
+ * Не «как удобнее курьеру» и не просто «старый первым», а так, чтобы
+ * худший из двух заказов приехал как можно раньше относительно своего
+ * срока (60 минут от оформления, у предзаказа — время клиента). Лучше оба
+ * за 50 минут, чем 40 и 65; если опаздывают оба — лучше 65 и 70, чем 65 и 80.
+ *
+ * Считаем оба варианта: поездка от раздачи к первому, остановка у первого
+ * (припарковаться, подняться, отдать, рассчитаться — `stopMin`) и переезд
+ * ко второму. Ближний первым выгоден, когда дальний не горит: он почти по
+ * пути и дальнему стоит только остановки. Если дальний уже на сроке, а у
+ * ближнего запас — сначала дальний, ближний на обратном пути.
+ *
+ * Худшие опоздания различаются меньше минуты — меньшее суммарное, потом
+ * раньше срок. Без координат хоть у одной точки — как раньше, по сроку.
+ */
+export type RouteStop = { point: Point | null; deadline: number };
+export type RouteEta = { driveMinPerKm: number; stopMin: number };
+export type RoutePlan = { aFirst: boolean; measured: boolean; arriveA?: number; arriveB?: number };
+
+export function routeOrder(start: number, venue: Point | null, a: RouteStop, b: RouteStop, eta: RouteEta): RoutePlan {
+  const byDeadline = a.deadline <= b.deadline;
+  if (!venue || !a.point || !b.point) return { aFirst: byDeadline, measured: false };
+  const min = 60_000;
+  const leg = (p: Point, q: Point) => distanceKm(p, q) * eta.driveMinPerKm * min;
+  const plan = (x: RouteStop, y: RouteStop) => {
+    const tx = start + leg(venue, x.point!);
+    const ty = tx + eta.stopMin * min + leg(x.point!, y.point!);
+    const lx = tx - x.deadline;
+    const ly = ty - y.deadline;
+    return { tx, ty, worst: Math.max(lx, ly), sum: lx + ly };
+  };
+  const ab = plan(a, b);
+  const ba = plan(b, a);
+  let aFirst: boolean;
+  if (Math.abs(ab.worst - ba.worst) >= min) aFirst = ab.worst < ba.worst;
+  else if (Math.abs(ab.sum - ba.sum) >= min) aFirst = ab.sum < ba.sum;
+  else aFirst = byDeadline;
+  return aFirst
+    ? { aFirst, measured: true, arriveA: ab.tx, arriveB: ab.ty }
+    : { aFirst, measured: true, arriveA: ba.ty, arriveB: ba.tx };
 }

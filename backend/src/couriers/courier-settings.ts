@@ -45,6 +45,10 @@ export interface CourierSettings {
   etaTripMin: number;
   etaSecondLegMin: number;
   etaReturnMin: number;
+  /// Порядок связки: минут езды на километр по прямой и остановка у клиента
+  /// (парковка, подъезд, этаж, расчёт), мин
+  driveMinPerKm: number;
+  stopMin: number;
   /// Час (время сервера), когда незакрытые смены закрываются сами (−1 — не закрывать)
   shiftAutoCloseHour: number;
   /// Заказы старого приложения из Poster: берём принятые не раньше стольких минут назад (0 — не брать)
@@ -90,6 +94,10 @@ export const COURIER_DEFAULTS: CourierSettings = {
   etaTripMin: 15,
   etaSecondLegMin: 8,
   etaReturnMin: 10,
+  // Дом, 29.11.2026: у клиента курьер теряет 6–7 минут. Езда — ~2,5 мин на
+  // км по прямой (город, ~30 км/ч с поворотами); уточнить по «Доставкам»
+  driveMinPerKm: 2.5,
+  stopMin: 7,
   // Работаем до 21:30, последний заказ довозят до ~23:00
   shiftAutoCloseHour: 0,
   // Старше полутора часов заказ уже точно увезли по-старому
@@ -131,6 +139,8 @@ export function courierSettings(tenantSettings: unknown): CourierSettings {
     etaTripMin: num(raw.etaTripMin, COURIER_DEFAULTS.etaTripMin),
     etaSecondLegMin: num(raw.etaSecondLegMin, COURIER_DEFAULTS.etaSecondLegMin),
     etaReturnMin: num(raw.etaReturnMin, COURIER_DEFAULTS.etaReturnMin),
+    driveMinPerKm: num(raw.driveMinPerKm, COURIER_DEFAULTS.driveMinPerKm),
+    stopMin: num(raw.stopMin, COURIER_DEFAULTS.stopMin),
     shiftAutoCloseHour:
       raw.shiftAutoCloseHour === -1
         ? -1
