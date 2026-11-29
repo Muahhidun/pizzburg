@@ -53,15 +53,23 @@ class _CartScreenState extends State<CartScreen> {
   /// пустым, а вместе с ним пропала бы кнопка «Оформить».
   String? _previewedFor;
 
+  /// Когда пересчитали корзину. Ночью приложение запомнило «закрыто», его
+  /// свернули, а днём «Оформление» всё ещё писало «закрыто» (Дом,
+  /// 29.11.2026): режим приёма и часы — в этом же превью.
+  DateTime? _previewAt;
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
     OrderMode.value.addListener(_onMode);
+    _lifecycle = AppLifecycleListener(onResume: _refresh);
     _refresh();
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     OrderMode.value.removeListener(_onMode);
     _promo.dispose();
     _scroll.dispose();
@@ -107,6 +115,7 @@ class _CartScreenState extends State<CartScreen> {
       if (!mounted) return;
       setState(() {
         _preview = preview;
+        _previewAt = DateTime.now();
         _previewedFor = signature;
         _loading = false;
         _error = null;
@@ -408,13 +417,25 @@ class _CartScreenState extends State<CartScreen> {
                       )
                     : PressScale(
                         onTap: () async {
+                          // Превью старше минуты — пересчитываем: открыто
+                          // ли сейчас и какие слоты, должно быть свежим
+                          var fresh = preview;
+                          final at = _previewAt;
+                          if (at == null ||
+                              DateTime.now().difference(at) >
+                                  const Duration(minutes: 1)) {
+                            await _refresh();
+                            if (!mounted || _preview == null) return;
+                            fresh = _preview!;
+                          }
+                          if (!context.mounted) return;
                           await Navigator.push(
                             context,
                             AppRoute(
                               builder: (_) => CheckoutScreen(
-                                preview: preview,
+                                preview: fresh,
                                 initialPoints: _points,
-                                initialType: _modeFor(preview)!,
+                                initialType: _modeFor(fresh)!,
                               ),
                             ),
                           );

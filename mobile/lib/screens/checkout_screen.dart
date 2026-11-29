@@ -134,11 +134,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   }
 
   String _firstEnabledPayment() {
-    if (_availability.cashEnabled) return 'CASH';
-    if (_availability.cardOnDeliveryEnabled) return 'CARD_ON_DELIVERY';
+    // Kaspi — первым и по умолчанию (Дом, 29.11.2026): меньше наличных и
+    // терминалов — меньше работы кассирам и курьерам
     if (_availability.kaspiOnlineEnabled && kKaspiBrandAssetsReady) {
       return 'KASPI_ONLINE';
     }
+    if (_availability.cashEnabled) return 'CASH';
+    if (_availability.cardOnDeliveryEnabled) return 'CARD_ON_DELIVERY';
     // Нормальная конфигурация всегда оставляет хотя бы один способ.
     // Без официальных материалов Kaspi принудительно не выбираем скрытый
     // вариант: сервер всё равно перепроверит настройку при отправке.
@@ -807,21 +809,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 spacing: 7,
                 runSpacing: 7,
                 children: [
-                  if (_availability.cashEnabled && !_prepayOnly)
-                    _Chip(
-                      label: S.cash,
-                      selected: _payment == 'CASH',
-                      onTap: () => setState(() => _chosenPayment = 'CASH'),
-                    ),
-                  if (_availability.cardOnDeliveryEnabled && !_prepayOnly)
-                    _Chip(
-                      // Курьера при самовывозе нет: карту там подают
-                      // кассиру. Способ оплаты тот же, меняется подпись.
-                      label: delivery ? S.cardToCourier : S.cardOnSite,
-                      selected: _payment == 'CARD_ON_DELIVERY',
-                      onTap: () =>
-                          setState(() => _chosenPayment = 'CARD_ON_DELIVERY'),
-                    ),
                   if (_availability.kaspiOnlineEnabled &&
                       kKaspiBrandAssetsReady)
                     _Chip(
@@ -849,6 +836,21 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                           ),
                         ],
                       ),
+                    ),
+                  if (_availability.cashEnabled && !_prepayOnly)
+                    _Chip(
+                      label: S.cash,
+                      selected: _payment == 'CASH',
+                      onTap: () => setState(() => _chosenPayment = 'CASH'),
+                    ),
+                  if (_availability.cardOnDeliveryEnabled && !_prepayOnly)
+                    _Chip(
+                      // Курьера при самовывозе нет: карту там подают
+                      // кассиру. Способ оплаты тот же, меняется подпись.
+                      label: delivery ? S.cardToCourier : S.cardOnSite,
+                      selected: _payment == 'CARD_ON_DELIVERY',
+                      onTap: () =>
+                          setState(() => _chosenPayment = 'CARD_ON_DELIVERY'),
                     ),
                 ],
               ),
