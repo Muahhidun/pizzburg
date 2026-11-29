@@ -57,6 +57,13 @@ class _CartScreenState extends State<CartScreen> {
   /// свернули, а днём «Оформление» всё ещё писало «закрыто» (Дом,
   /// 29.11.2026): режим приёма и часы — в этом же превью.
   DateTime? _previewAt;
+
+  /// Клиент отказался от акции, чтобы списать баллы (Дом, 29.11.2026)
+  bool _skipPromo = false;
+
+  /// Только что выбрал «баллы вместо акции» — после пересчёта ставим
+  /// максимум баллов: ради этого он и отказался от акции
+  bool _pointsToMax = false;
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -111,6 +118,7 @@ class _CartScreenState extends State<CartScreen> {
       final preview = await context.read<ApiClient>().previewCart(
         cart.toApiItems(),
         promoCode: _promoApplied,
+        skipPromotions: _skipPromo,
       );
       if (!mounted) return;
       setState(() {
@@ -135,8 +143,11 @@ class _CartScreenState extends State<CartScreen> {
         // отказом сервера, и починить его на этом экране было нечем —
         // ползунок к тому моменту уже неактивен.
         _points = preview.pointsAllowed
-            ? _points.clamp(0, _maxPoints(preview))
+            ? (_pointsToMax ? _maxPoints(preview) : _points.clamp(0, _maxPoints(preview)))
             : 0;
+        _pointsToMax = false;
+        // Акция в корзине больше не срабатывает — отказываться не от чего
+        if (_skipPromo && preview.skippedPromotions.isEmpty) _skipPromo = false;
       });
     } catch (e) {
       if (mounted) {
@@ -341,6 +352,21 @@ class _CartScreenState extends State<CartScreen> {
                         // и вернуться к нему было уже некуда. Гасим строку
                         // там, где она стоит, и объясняем на месте.
                         blockedByPromo: !preview.pointsAllowed,
+                        skippedPromo: preview.skippedPromotions.isEmpty
+                            ? null
+                            : preview.skippedPromotions.join(', '),
+                        onUsePointsInstead: () {
+                          Haptics.selection();
+                          _skipPromo = true;
+                          _pointsToMax = true;
+                          _refresh();
+                        },
+                        onRestorePromo: () {
+                          Haptics.selection();
+                          _skipPromo = false;
+                          _points = 0;
+                          _refresh();
+                        },
                         onSlide: (v) {
                           _pointsHaptic.onValue(v);
                           setState(() => _points = v.round());
@@ -436,6 +462,7 @@ class _CartScreenState extends State<CartScreen> {
                                 preview: fresh,
                                 initialPoints: _points,
                                 initialType: _modeFor(fresh)!,
+                                skipPromotions: _skipPromo,
                               ),
                             ),
                           );
@@ -955,6 +982,13 @@ class PointsRow extends StatefulWidget {
   /// Сработала акция: списание баллов недоступно
   final bool blockedByPromo;
 
+  /// От какой акции клиент отказался ради баллов; null — не отказывался
+  final String? skippedPromo;
+
+  /// «Списать баллы вместо акции» (Дом, 29.11.2026)
+  final VoidCallback? onUsePointsInstead;
+  final VoidCallback? onRestorePromo;
+
   const PointsRow({
     super.key,
     required this.value,
@@ -963,6 +997,9 @@ class PointsRow extends StatefulWidget {
     required this.onSlide,
     required this.onToggle,
     this.blockedByPromo = false,
+    this.skippedPromo,
+    this.onUsePointsInstead,
+    this.onRestorePromo,
   });
 
   @override
@@ -1023,6 +1060,20 @@ class _PointsRowState extends State<PointsRow> {
                         color: subColor,
                       ),
                     ),
+                    // Акция и баллы не складываются — выбор за клиентом
+                    if (w.blockedByPromo &&
+                        w.balance > 0 &&
+                        w.onUsePointsInstead != null)
+                      _InlineLink(S.pointsInsteadOfPromo, w.onUsePointsInstead!),
+                    if (w.skippedPromo != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        S.promoSkipped(w.skippedPromo!),
+                        style: TextStyle(fontSize: 12, height: 1.3, color: c.muted),
+                      ),
+                      if (w.onRestorePromo != null)
+                        _InlineLink(S.restorePromo, w.onRestorePromo!),
+                    ],
                   ],
                 ),
               ),
@@ -1282,6 +1333,32 @@ class _Empty extends StatelessWidget {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Ссылка-действие внутри строки баллов
+class _InlineLink extends StatelessWidget {
+  final String text;
+  final VoidCallback onTap;
+  const _InlineLink(this.text, this.onTap);
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return PressScale(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.only(top: Gap.xs),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: c.accent,
+          ),
         ),
       ),
     );

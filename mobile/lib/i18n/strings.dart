@@ -350,6 +350,13 @@ class S {
   static String get pointsChoosePart =>
       t('Списать часть', 'Бір бөлігін жұмсау');
   static String get pointsHidePart => t('Свернуть', 'Жасыру');
+  static String get pointsInsteadOfPromo =>
+      t('Списать баллы вместо акции', 'Акцияның орнына ұпай жұмсау');
+  static String promoSkipped(String name) => t(
+    'Акция «$name» отключена — списываем баллы',
+    '«$name» акциясы өшірілді — ұпай жұмсаймыз',
+  );
+  static String get restorePromo => t('Вернуть акцию', 'Акцияны қайтару');
   static String get pointsBlockedShort =>
       t('Не суммируются с акцией в заказе', 'Тапсырыстағы акциямен қосылмайды');
 

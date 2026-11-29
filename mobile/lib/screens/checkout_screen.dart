@@ -37,11 +37,15 @@ class CheckoutScreen extends StatefulWidget {
   /// Доставка или самовывоз — выбрано в корзине
   final String initialType;
 
+  /// Клиент в корзине отказался от акции ради баллов
+  final bool skipPromotions;
+
   const CheckoutScreen({
     super.key,
     required this.preview,
     this.initialPoints = 0,
     this.initialType = 'DELIVERY',
+    this.skipPromotions = false,
   });
 
   @override
@@ -79,7 +83,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   int _points = 0;
   int? _changeFrom;
   bool _sending = false;
-  final bool _skipPromotions = false;
   String? _error;
 
   /// «Когда» (Дом, 28.11.2026): по умолчанию «Как можно скорее»;
@@ -331,7 +334,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         if (_payment == 'CASH' && (_changeFrom ?? 0) > 0)
           'changeFrom': _changeFrom,
         if (_points > 0) 'pointsToSpend': _points,
-        if (_points > 0 && _skipPromotions) 'skipPromotions': true,
+        if (_points > 0 && widget.skipPromotions) 'skipPromotions': true,
         if (_comment.text.trim().isNotEmpty) 'comment': _comment.text.trim(),
         if (_type == 'DELIVERY')
           'address': {

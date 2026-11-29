@@ -1,6 +1,6 @@
 import { Body, Controller, NotFoundException, Param, Post } from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsArray, IsInt, IsOptional, IsString, Min, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsInt, IsOptional, IsString, Min, ValidateNested } from 'class-validator';
 import { PrismaService } from '../prisma/prisma.service';
 import { PromotionsService } from './promotions.service';
 import { LoyaltyService } from '../loyalty/loyalty.service';
@@ -25,6 +25,14 @@ class CartPreviewDto {
   @IsOptional()
   @IsString()
   promoCode?: string;
+
+  /**
+   * Клиент отказался от акции, чтобы списать баллы (Дом, 29.11.2026):
+   * акция и баллы не складываются, выбирает он сам.
+   */
+  @IsOptional()
+  @IsBoolean()
+  skipPromotions?: boolean;
 }
 
 /**
@@ -73,11 +81,22 @@ export class CartController {
       };
     });
 
-    const promo = await this.promotions.evaluate(
+    const evaluated = await this.promotions.evaluate(
       tenant.id,
       dto.items,
       dto.promoCode,
     );
+    // Отказ от акции ради баллов — считаем корзину без неё, но говорим,
+    // от какой акции отказались: приложение покажет «Вернуть акцию»
+    const loyaltyForSkip = this.loyalty.policy(tenant.settings);
+    const skip =
+      !!dto.skipPromotions &&
+      evaluated.applied.length > 0 &&
+      !loyaltyForSkip.allowPointsWithPromotions;
+    const promo = skip
+      ? { ...evaluated, gifts: [], giftValue: 0, moneyDiscount: 0, freeDelivery: false, applied: [] }
+      : evaluated;
+    const skippedPromotions = skip ? evaluated.applied : [];
 
     // Что предложить добавить. Считаем от того, что уже в корзине, и
     // после подарков: предлагать то, что человек и так получит даром, —
@@ -104,6 +123,7 @@ export class CartController {
         promotion: g.promotionName,
       })),
       appliedPromotions: promo.applied,
+      skippedPromotions,
       upsell,
       subtotal,
       // Подарки не уменьшают сумму — клиент просто не платит за позицию.

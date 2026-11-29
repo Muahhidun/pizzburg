@@ -86,6 +86,7 @@ class ApiClient {
   Future<CartPreview> previewCart(
     List<Map<String, dynamic>> items, {
     String? promoCode,
+    bool skipPromotions = false,
   }) async {
     final res = await http.post(
       Uri.parse('$baseUrl/cart/$tenant/preview'),
@@ -93,6 +94,7 @@ class ApiClient {
       body: jsonEncode({
         'items': items,
         if (promoCode != null && promoCode.isNotEmpty) 'promoCode': promoCode,
+        if (skipPromotions) 'skipPromotions': true,
       }),
     );
     _ensureOk(res);

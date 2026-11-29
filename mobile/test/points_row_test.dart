@@ -76,4 +76,49 @@ void main() {
     await pump(tester, max: 0, balance: 0);
     expect(shows('Баллов пока нет — начислим за этот заказ'), isTrue);
   });
+
+  testWidgets('акция мешает баллам — можно выбрать «Списать баллы вместо акции»', (tester) async {
+    var used = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(),
+        home: Scaffold(
+          body: PointsRow(
+            value: 0,
+            max: 0,
+            balance: 1480,
+            blockedByPromo: true,
+            onSlide: (_) {},
+            onToggle: (_) {},
+            onUsePointsInstead: () => used++,
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Списать баллы вместо акции'));
+    expect(used, 1);
+  });
+
+  testWidgets('отказался от акции — видно, от какой, и можно вернуть', (tester) async {
+    var restored = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(),
+        home: Scaffold(
+          body: PointsRow(
+            value: 975,
+            max: 975,
+            balance: 1480,
+            skippedPromo: '2+1',
+            onSlide: (_) {},
+            onToggle: (_) {},
+            onRestorePromo: () => restored++,
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Акция «2+1» отключена — списываем баллы'), findsOneWidget);
+    await tester.tap(find.text('Вернуть акцию'));
+    expect(restored, 1);
+  });
 }

@@ -158,6 +158,9 @@ class CartPreview {
   final int promoDiscount;
   final List<CartGift> gifts;
   final List<String> appliedPromotions;
+
+  /// От каких акций клиент отказался ради баллов (Дом, 29.11.2026)
+  final List<String> skippedPromotions;
   final int deliveryFee;
   final int minOrder;
   final int? freeFrom;
@@ -192,6 +195,7 @@ class CartPreview {
     required this.promoDiscount,
     required this.gifts,
     required this.appliedPromotions,
+    this.skippedPromotions = const [],
     required this.deliveryFee,
     required this.minOrder,
     this.freeFrom,
@@ -216,6 +220,8 @@ class CartPreview {
           .map((g) => CartGift.fromJson(g))
           .toList(),
       appliedPromotions: ((json['appliedPromotions'] ?? []) as List)
+          .cast<String>(),
+      skippedPromotions: ((json['skippedPromotions'] ?? []) as List)
           .cast<String>(),
       // Старые сборки поля не знают; отсутствие трактуем как «можно»,
       // окончательное слово всё равно за сервером при оформлении
