@@ -254,7 +254,8 @@ test('предзаказ — только сегодня и завтра: сло
   assert.deepEqual(days, ['2026-08-13', '2026-08-14']);
   // завтра — весь рабочий день, до последнего слота перед 22:00
   const tomorrow = slots.filter((s) => s.date === '2026-08-14');
-  assert.equal(tomorrow[0].label, '10:00–10:15');
+  // Кухне нужно разогреться (Дом, 29.11.2026): самовывоз с 10:30
+  assert.equal(tomorrow[0].label, '10:30–10:45');
   assert.equal(tomorrow.at(-1)!.label, '21:45–22:00');
 });
 
@@ -350,4 +351,22 @@ test('первый слот предзаказа сдвигается на вр�
     new Date(busy[0].at).getTime() - new Date(calm[0].at).getTime();
   // Слоты округляются вверх до шага, поэтому сдвиг не меньше добавки
   assert.ok(shift >= 40 * 60_000 - 1, `сдвиг оказался ${shift / 60_000} мин`);
+});
+
+test('утром первые заказы: самовывоз с 10:30, доставка с 10:50 (Дом, 29.11.2026)', () => {
+  const pickup = availability.slots(weekdaySchedule, 'PICKUP', thursdayAfternoon).filter((x) => x.date === '2026-08-14');
+  const delivery = availability.slots(weekdaySchedule, 'DELIVERY', thursdayAfternoon).filter((x) => x.date === '2026-08-14');
+  assert.equal(pickup[0].label.slice(0, 5), '10:30');
+  // шаг 15 минут: первый слот не раньше 10:50 — это 11:00
+  assert.equal(delivery[0].label.slice(0, 5), '11:00');
+  const tooEarly = new Date('2026-08-14T05:15:00Z'); // 10:15 местного
+  assert.throws(
+    () =>
+      availability.assertOrderAllowed(weekdaySchedule, {
+        type: 'DELIVERY',
+        paymentMethod: 'CASH',
+        scheduledAt: tooEarly.toISOString(),
+      }, thursdayAfternoon),
+    /Утром первые заказы — доставка с 10:50/,
+  );
 });

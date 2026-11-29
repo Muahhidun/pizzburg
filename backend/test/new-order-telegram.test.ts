@@ -112,3 +112,14 @@ test('комментарий чека: номер заказа первым, з�
     /, без сдачи$/,
   );
 });
+
+test('номер заказа клиента: первый заказ и N-й', () => {
+  const base: any = {
+    number: 7, type: 'PICKUP', address: null, scheduledAt: null, comment: '', total: 1000, deliveryFee: 0,
+    pointsSpent: 0, promoDiscount: 0, paymentMethod: 'CASH', changeFrom: null,
+    customer: { phone: '+77001112233', name: 'Айгерим' },
+  };
+  assert.match(newOrderMessage({ ...base, customerOrderNo: 1 }, []), /📞 Айгерим, \+77001112233 · 🆕 первый заказ/);
+  assert.match(newOrderMessage({ ...base, customerOrderNo: 12 }, []), /· 12-й заказ/);
+  assert.doesNotMatch(newOrderMessage(base, []), /заказ$/m);
+});

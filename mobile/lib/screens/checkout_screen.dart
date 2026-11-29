@@ -618,7 +618,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       label: S.name,
                       controller: _name,
                       formatters: nameInputFormatters,
-                      validator: validateName,
+                      validator: validateRequiredName,
                       capitalize: true,
                     ),
                   ),

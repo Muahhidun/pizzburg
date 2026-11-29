@@ -128,6 +128,12 @@ String? validateName(String? value) {
       : S.lettersOnly;
 }
 
+/// Имя в заказе обязательно (Дом, 29.11.2026): клиентов узнают по имени
+String? validateRequiredName(String? value) {
+  if ((value ?? '').trim().isEmpty) return S.enterName;
+  return validateName(value);
+}
+
 String? validateStreet(String? value) {
   final text = (value ?? '').trim();
   if (text.length < 2) return S.specifyStreet;

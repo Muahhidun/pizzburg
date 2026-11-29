@@ -53,6 +53,13 @@ export interface PreorderSettings {
    * день вперёд).
    */
   maxDaysAhead: number;
+  /**
+   * Первый заказ после открытия, минут (Дом, 29.11.2026): в 10:00 кухня
+   * только открывается — плиты греются, первые блюда к 10:15–10:20.
+   * Самовывоз не раньше 10:30, доставка не раньше 10:50.
+   */
+  firstPickupAfterOpenMinutes: number;
+  firstDeliveryAfterOpenMinutes: number;
 }
 
 export interface PaymentSettings {
@@ -171,6 +178,8 @@ const DEFAULT_PREORDER: PreorderSettings = {
   displayPaddingMinutes: 15,
   closeAsapBeforeMinutes: 3,
   maxDaysAhead: 1,
+  firstPickupAfterOpenMinutes: 30,
+  firstDeliveryAfterOpenMinutes: 50,
 };
 
 const DEFAULT_PAYMENTS: PaymentSettings = {
@@ -518,8 +527,40 @@ export class AvailabilityService {
         'В выбранное время заведение закрыто — выберите другое',
       );
     }
+    const earliest = this.earliestAfterOpen(tenantSettings, state, order.type, scheduledAt);
+    if (earliest) {
+      throw new BadRequestException(
+        `Утром первые заказы — ${order.type === 'DELIVERY' ? 'доставка' : 'самовывоз'} с ${earliest}`,
+      );
+    }
 
     return state;
+  }
+
+  /**
+   * Слишком рано после открытия: вернёт «10:50» — с какого времени можно,
+   * иначе null. Кухне нужно разогреться (Дом, 29.11.2026).
+   */
+  private earliestAfterOpen(
+    tenantSettings: unknown,
+    state: AvailabilityState,
+    type: 'DELIVERY' | 'PICKUP',
+    at: Date,
+  ): string | null {
+    const { open, since } = this.openSince(tenantSettings, at);
+    if (!open || !since) return null;
+    const min =
+      type === 'DELIVERY'
+        ? state.preorder.firstDeliveryAfterOpenMinutes
+        : state.preorder.firstPickupAfterOpenMinutes;
+    const from = new Date(since.getTime() + min * 60_000);
+    if (at.getTime() >= from.getTime()) return null;
+    return new Intl.DateTimeFormat('ru-RU', {
+      timeZone: state.timezone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(from);
   }
 
   /** Местная дата «ГГГГ-ММ-ДД» плюс `days` календарных дней */
@@ -572,6 +613,7 @@ export class AvailabilityService {
       const at = new Date(ms);
       if (!this.withinDays(state, at, now)) break;
       if (!this.getState(tenantSettings, at).isOpenNow) continue;
+      if (this.earliestAfterOpen(tenantSettings, state, type, at)) continue;
       const to = new Date(ms + padding * 60_000);
       const fmt = new Intl.DateTimeFormat('ru-RU', {
         timeZone: state.timezone,

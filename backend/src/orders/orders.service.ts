@@ -278,6 +278,11 @@ export class OrdersService {
     if (!customer) {
       throw new BadRequestException("Номер заказа не совпадает с профилем");
     }
+    // Без имени заказ не оформить (Дом, 29.11.2026): постоянных клиентов
+    // касса и курьеры узнают по имени, одного номера мало
+    if (!dto.name?.trim() && !customer.name?.trim()) {
+      throw new BadRequestException("Укажите имя — так кассир и курьер к вам обратятся");
+    }
     if (authCustomer && dto.name && customer.name !== dto.name) {
       customer = await this.prisma.customer.update({
         where: { id: customer.id },
@@ -456,6 +461,12 @@ export class OrdersService {
           // версией оферты клиент оформлял именно этот заказ
           legalVersions: legalVersions as object,
           paymentMethod: dto.paymentMethod,
+          customerOrderNo:
+            customer.legacyOrders +
+            (await tx.order.count({
+              where: { customerId: customer.id, status: { not: "CANCELLED" } },
+            })) +
+            1,
           paymentStatus:
             dto.paymentMethod === "KASPI_ONLINE" ? "PENDING" : "NOT_REQUIRED",
           items: {
@@ -1904,6 +1915,8 @@ export function newOrderMessage(
     changeFrom: number | null;
     customer?: { phone: string; name?: string | null } | null;
     tenant?: { settings: unknown } | null;
+    /** Какой это по счёту заказ клиента — «5-й заказ» / «первый заказ» */
+    customerOrderNo?: number | null;
   },
   items: Array<{ name: string; qty: number; price: number; isGift: boolean; modifiers: unknown }>,
   now = new Date(),
@@ -1940,7 +1953,10 @@ export function newOrderMessage(
   const who = [order.customer?.name, order.customer?.phone]
     .filter(Boolean)
     .join(', ');
-  if (who) lines.push(`📞 ${esc(who)}`);
+  // Постоянный или новый — видно сразу (Дом, 29.11.2026)
+  const no = order.customerOrderNo;
+  const count = no ? (no === 1 ? ' · 🆕 первый заказ' : ` · ${no}-й заказ`) : '';
+  if (who) lines.push(`📞 ${esc(who)}${count}`);
   lines.push('');
   for (const it of items) {
     const mods = ((it.modifiers as any[]) ?? [])

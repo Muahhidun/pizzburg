@@ -440,6 +440,7 @@ class S {
   static String get newAddress => t('+ Новый адрес', '+ Жаңа мекенжай');
   static String get whereToPickUp => t('Откуда забрать', 'Қайдан аласыз');
   static String get name => t('Имя', 'Аты');
+  static String get enterName => t('Укажите имя', 'Атыңызды жазыңыз');
   static String get phone => t('Телефон', 'Телефон');
   static String get time => t('Время', 'Уақыт');
   static String get asap => t('Ближайшее', 'Ең жақын');

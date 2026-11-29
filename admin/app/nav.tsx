@@ -38,7 +38,9 @@ const groups: {
     tint: 'text-emerald-600 dark:text-emerald-400',
     links: [
       { href: '/dashboard', label: 'Сводка' },
-      { href: '/cashier', label: 'Касса' },
+      // Владелец видит то же, что кассир: заказы, управление, график,
+      // курьеры (Дом, 29.11.2026)
+      { href: '/kassa', label: 'Касса: смена и график' },
       { href: '/orders', label: 'Заказы' },
     ],
   },

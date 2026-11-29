@@ -175,6 +175,8 @@ export class UpdatePreorderDto {
   @IsOptional() @IsInt() @Min(0) @Max(1440) deliveryLeadMinutes?: number;
   @IsOptional() @IsInt() @Min(0) @Max(1440) pickupLeadMinutes?: number;
   @IsOptional() @IsInt() @Min(5) @Max(120) slotStepMinutes?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(180) firstPickupAfterOpenMinutes?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(180) firstDeliveryAfterOpenMinutes?: number;
   @IsOptional() @IsInt() @Min(0) @Max(120) displayPaddingMinutes?: number;
   @IsOptional() @IsInt() @Min(0) @Max(120) closeAsapBeforeMinutes?: number;
   @IsOptional() @IsInt() @Min(0) @Max(7) maxDaysAhead?: number;
