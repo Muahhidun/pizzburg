@@ -11,6 +11,7 @@ import { CourierActorValue } from './courier-auth.guard';
 import { DeliveryForecastService, localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { addDaysYmd, courierHours } from './forecast';
 import { shortName } from './names';
+import { cashierAppUrl } from '../cashiers/cashier-registration.service';
 
 /**
  * График курьеров (Дом, 28.11.2026).
@@ -85,6 +86,74 @@ export function hourTone(needed: number, signed: number, reserve: number): 'none
   if (gap === 1) return 'orange';
   if (gap === 0) return reserve > 0 ? 'blue' : 'green';
   return 'blue';
+}
+
+/** Часы подряд, где записано меньше, чем нужно: «17:00–21:00, ещё 2» */
+export function shortageRanges(
+  hours: { hour: number; needed: number; signed: number }[],
+  fromHour = 0,
+): { start: number; end: number; missing: number }[] {
+  const out: { start: number; end: number; missing: number }[] = [];
+  for (const h of [...hours].sort((a, b) => a.hour - b.hour)) {
+    if (h.hour < fromHour) continue;
+    const gap = h.needed - h.signed;
+    const last = out[out.length - 1];
+    if (gap <= 0) continue;
+    if (last && last.end === h.hour) {
+      last.end = h.hour + 1;
+      last.missing = Math.max(last.missing, gap);
+    } else out.push({ start: h.hour, end: h.hour + 1, missing: gap });
+  }
+  return out;
+}
+
+type CashierDay = {
+  date: string;
+  label: string;
+  hours: { hour: number; needed: number; signed: number }[];
+  entries: { name: string; startHour: number; endHour: number; status: string }[];
+  calls: { responses: { answer: string; status: string }[] }[];
+};
+
+/**
+ * Личные сообщения кассирам о графике (Дом, 30.11.2026): утром — кого
+ * подтвердить и где дыры на сегодня, днём — нехватка на вечер, в 18:00 —
+ * укомплектовать завтра. null — делать нечего, не пишем.
+ */
+export function cashierScheduleText(kind: 'morning' | 'day' | 'tomorrow', d: CashierDay, fromHour = 0): string | null {
+  const gaps = shortageRanges(d.hours, fromHour);
+  const waiting = kind === 'day' ? [] : d.entries.filter((e) => e.status === 'SIGNED');
+  const answers = d.calls.reduce(
+    (n, c) => n + c.responses.filter((r) => r.answer === 'CAN' && r.status === 'PENDING').length,
+    0,
+  );
+  if (!gaps.length && !waiting.length && !answers) return null;
+  const where = kind === 'tomorrow' ? `«Касса» → «График» → «${d.label}»` : '«Касса» → «График» → «Сегодня»';
+  const title =
+    kind === 'morning'
+      ? `☀️ <b>График на сегодня, ${d.label}</b>`
+      : kind === 'day'
+        ? gaps.length
+          ? '⚠️ <b>Сегодня вечером не хватает курьеров</b>'
+          : '🛵 <b>Курьеры ответили на вызов</b>'
+        : `📅 <b>Завтра ${d.label} — укомплектуйте день</b>\nЕсли завтра ваша смена, посмотрите график.`;
+  const lines = [title];
+  if (waiting.length) {
+    lines.push(
+      'Курьеры записались — подтвердите или отклоните:\n' +
+        waiting.map((e) => `• ${esc(shortName(e.name))}, ${hoursLabel(e.startHour, e.endHour)}`).join('\n'),
+    );
+  }
+  if (answers) lines.push(`Ответы курьеров на вызов ждут решения: ${answers}. Примите или отклоните.`);
+  if (gaps.length) {
+    lines.push(
+      'Не хватает курьеров:\n' +
+        gaps.map((g) => `• ${hoursLabel(g.start, g.end)} — ещё ${g.missing}`).join('\n') +
+        '\nНажмите «Вызвать курьеров» — курьерам уйдёт предложение выйти.',
+    );
+  }
+  lines.push(`Где: ${where}.`);
+  return lines.join('\n\n');
 }
 
 @Injectable()
@@ -647,6 +716,75 @@ export class CourierScheduleService implements OnModuleInit {
       const text = (e as any)?.response?.message ?? (e as Error)?.message ?? String(e);
       await answer(String(text), true);
     }
+  }
+
+  // ─── Кассирам: напоминания о графике ─────────────────────────────
+
+  @Cron('0 5 5 * * *', { timeZone: 'UTC' }) // 10:05 по Экибастузу
+  async cashierMorning() {
+    await this.remindCashiers('morning');
+  }
+
+  @Cron('0 0 9 * * *', { timeZone: 'UTC' }) // 14:00 — нехватка на вечер
+  async cashierDay() {
+    await this.remindCashiers('day');
+  }
+
+  @Cron('0 0 13 * * *', { timeZone: 'UTC' }) // 18:00 — укомплектовать завтра
+  async cashierTomorrow() {
+    await this.remindCashiers('tomorrow');
+  }
+
+  /**
+   * Личное сообщение каждому активному кассиру с кнопкой, которая сразу
+   * открывает «График» на нужном дне. Делать нечего — не пишем.
+   */
+  async remindCashiers(kind: 'morning' | 'day' | 'tomorrow', now = new Date()) {
+    const tenants = await this.prisma.cashier.findMany({
+      where: { status: 'ACTIVE' },
+      distinct: ['tenantId'],
+      select: { tenantId: true },
+    });
+    let sent = 0;
+    for (const { tenantId } of tenants) {
+      try {
+        const { timezone, slug } = await this.tz(tenantId);
+        const today = localYmd(now, timezone);
+        const date = kind === 'tomorrow' ? addDaysYmd(today, 1) : today;
+        const week = await this.week(tenantId);
+        const day = week.days.find((d) => d.date === date);
+        if (!day) continue;
+        // Днём — только часы, на которые ещё успеем позвать: со следующего
+        const hourNow = Number(
+          new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: timezone }).format(now),
+        );
+        const text = cashierScheduleText(kind, day, kind === 'day' ? hourNow + 1 : 0);
+        if (!text) continue;
+        const base = cashierAppUrl(slug);
+        const cashiers = await this.prisma.cashier.findMany({
+          where: { tenantId, status: 'ACTIVE' },
+          select: { telegramUserId: true },
+        });
+        for (const c of cashiers) {
+          const { error } = await this.telegram.call(tenantId, 'sendMessage', {
+            chat_id: c.telegramUserId,
+            parse_mode: 'HTML',
+            text,
+            ...(base
+              ? {
+                  reply_markup: {
+                    inline_keyboard: [[{ text: '📅 Открыть график', web_app: { url: `${base}&tab=schedule&day=${date}` } }]],
+                  },
+                }
+              : {}),
+          });
+          if (!error) sent++;
+        }
+      } catch (e) {
+        this.logger.warn(`Напоминание кассирам о графике не ушло: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    return sent;
   }
 
   // ─── Кнопки в чате курьера ───────────────────────────────────────

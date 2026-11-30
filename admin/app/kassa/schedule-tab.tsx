@@ -68,7 +68,9 @@ export function ScheduleTab() {
     try {
       const w = await api.get<Week>('/admin/schedule/week');
       setWeek(w);
-      setOpen((o) => o ?? w.today);
+      // Из напоминания кассиру — сразу нужный день (?day=YYYY-MM-DD)
+      const asked = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('day') : null;
+      setOpen((o) => o ?? (asked && w.days.some((d) => d.date === asked) ? asked : w.today));
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

@@ -37,8 +37,11 @@ export default function KassaPage() {
 
   useEffect(() => {
     try {
+      // Кнопка «Открыть график» из напоминания кассиру: ?tab=schedule&day=…
+      const asked = new URLSearchParams(window.location.search).get('tab') as Tab | null;
       const saved = localStorage.getItem(TAB_KEY) as Tab | null;
-      if (saved && TABS.some((t) => t.id === saved)) setTab(saved);
+      const pickTab = asked && TABS.some((t) => t.id === asked) ? asked : saved;
+      if (pickTab && TABS.some((t) => t.id === pickTab)) setTab(pickTab);
     } catch {
       /* без памяти вкладки тоже работаем */
     }

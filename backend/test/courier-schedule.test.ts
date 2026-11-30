@@ -173,3 +173,70 @@ test('«Позвать записаться»: всем активным с кн
   assert.equal(sent[0].reply_markup.inline_keyboard[0][0].web_app.url, 'https://admin.example/courier?t=pizzburg&schedule=1');
   delete process.env.ADMIN_PUBLIC_URL;
 });
+
+import { cashierScheduleText, shortageRanges } from '../src/couriers/courier-schedule.service';
+
+// Понедельник 30.11: нужно / записались по часам
+const mon = [
+  { hour: 10, needed: 2, signed: 3 },
+  { hour: 16, needed: 3, signed: 3 },
+  { hour: 17, needed: 4, signed: 2 },
+  { hour: 18, needed: 3, signed: 2 },
+  { hour: 19, needed: 4, signed: 2 },
+  { hour: 20, needed: 4, signed: 2 },
+  { hour: 21, needed: 1, signed: 1 },
+];
+
+test('нехватка — часы подряд одним отрезком, «ещё» — наибольшая', () => {
+  assert.deepEqual(shortageRanges(mon), [{ start: 17, end: 21, missing: 2 }]);
+  assert.deepEqual(shortageRanges(mon, 19), [{ start: 19, end: 21, missing: 2 }]);
+  assert.deepEqual(shortageRanges([{ hour: 12, needed: 2, signed: 1 }, { hour: 14, needed: 2, signed: 1 }]), [
+    { start: 12, end: 13, missing: 1 },
+    { start: 14, end: 15, missing: 1 },
+  ]);
+});
+
+const day = (over: any = {}) => ({
+  date: '2026-11-30',
+  label: 'пн 30.11',
+  hours: mon,
+  entries: [
+    { name: 'Силуянов Александр Максимович', startHour: 10, endHour: 22, status: 'CONFIRMED' },
+    { name: 'Шоинова Дилафруз Юнусовна', startHour: 10, endHour: 17, status: 'SIGNED' },
+  ],
+  calls: [],
+  ...over,
+});
+
+test('кассиру утром: кого подтвердить и где не хватает', () => {
+  const t = cashierScheduleText('morning', day())!;
+  assert.match(t, /График на сегодня, пн 30\.11/);
+  assert.match(t, /подтвердите или отклоните:\n• Дилафруз Ш\., 10:00–17:00/);
+  assert.match(t, /17:00–21:00 — ещё 2/);
+  assert.match(t, /«Касса» → «График» → «Сегодня»/);
+});
+
+test('кассиру днём: только нехватка на оставшиеся часы; всё закрыто — не пишем', () => {
+  const t = cashierScheduleText('day', day(), 15)!;
+  assert.match(t, /Сегодня вечером не хватает курьеров/);
+  assert.doesNotMatch(t, /Дилафруз/);
+  const full = day({ hours: mon.map((h) => ({ ...h, signed: h.needed })), entries: [] });
+  assert.equal(cashierScheduleText('day', full, 15), null);
+  assert.equal(cashierScheduleText('morning', full), null);
+});
+
+test('кассиру в 18:00 про завтра: «если завтра ваша смена» и путь к дню', () => {
+  const t = cashierScheduleText('tomorrow', day({ date: '2026-12-01', label: 'вт 01.12' }))!;
+  assert.match(t, /Завтра вт 01\.12 — укомплектуйте день/);
+  assert.match(t, /Если завтра ваша смена/);
+  assert.match(t, /«Касса» → «График» → «вт 01\.12»/);
+});
+
+test('ответы курьеров на вызов — напоминаем принять', () => {
+  const t = cashierScheduleText('morning', day({
+    hours: mon.map((h) => ({ ...h, signed: h.needed })),
+    entries: [],
+    calls: [{ responses: [{ answer: 'CAN', status: 'PENDING' }, { answer: 'CANNOT', status: 'PENDING' }] }],
+  }))!;
+  assert.match(t, /Ответы курьеров на вызов ждут решения: 1/);
+});
