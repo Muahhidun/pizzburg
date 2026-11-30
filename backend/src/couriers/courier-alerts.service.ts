@@ -4,7 +4,7 @@ import { DeliveryTaskKind, DeliveryTaskStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { esc, TelegramService } from '../telegram/telegram.service';
 import { AssignmentService, courierAppUrl } from './assignment.service';
-import { CourierSettings, courierSettings } from './courier-settings';
+import { COURIER_DEFAULTS, CourierSettings, courierSettings } from './courier-settings';
 import { shortName } from './names';
 import { orderOf } from './task-order';
 
@@ -48,7 +48,8 @@ export function taskAlert(
   cfg: Pick<
     CourierSettings,
     'alertNoCourierAtMin' | 'alertNotReadyMin' | 'alertOnWayMin' | 'alertOnWaySecondMin'
-  >,
+  > &
+    Partial<Pick<CourierSettings, 'alertNotReadyPreorderMin'>>,
   now = new Date(),
 ): TaskAlert | null {
   if (task.kind === 'PICKUP') return null;
@@ -62,9 +63,16 @@ export function taskAlert(
     return since && min(since) >= onWayLimit(task, cfg) ? 'ON_WAY' : null;
   }
   if (task.status === 'NEW' && ctx.waitingCouriers > 0 && ctx.firstWaitingSince) {
-    // От более позднего: появился заказ или пришёл курьер
-    const since = ctx.firstWaitingSince > task.createdAt ? ctx.firstWaitingSince : task.createdAt;
-    if (min(since) >= cfg.alertNotReadyMin) return 'NOT_READY';
+    if (task.order.scheduledAt) {
+      // Предзаказ (Дом, 30.11.2026): раньше времени клиента кухня его и не
+      // должна готовить — тревога, только когда до времени осталось 20 минут
+      const before = cfg.alertNotReadyPreorderMin ?? COURIER_DEFAULTS.alertNotReadyPreorderMin;
+      if (task.order.scheduledAt.getTime() - now.getTime() <= before * 60_000) return 'NOT_READY';
+    } else {
+      // От более позднего: появился заказ или пришёл курьер
+      const since = ctx.firstWaitingSince > task.createdAt ? ctx.firstWaitingSince : task.createdAt;
+      if (min(since) >= cfg.alertNotReadyMin) return 'NOT_READY';
+    }
   }
   if ((task.status === 'NEW' || task.status === 'READY') && ctx.waitingCouriers === 0) {
     if (min(start) >= cfg.alertNoCourierAtMin) return 'NO_COURIER';
@@ -120,10 +128,14 @@ export class CourierAlertsService {
   async venueContext(venueId: string) {
     const waiting = await this.prisma.courierShift.findMany({
       where: { venueId, endedAt: null, state: 'WAITING' },
-      select: { queuedAt: true },
+      select: { queuedAt: true, courier: { select: { fullName: true } } },
       orderBy: { queuedAt: 'asc' },
     });
-    return { waitingCouriers: waiting.length, firstWaitingSince: waiting[0]?.queuedAt ?? null };
+    return {
+      waitingCouriers: waiting.length,
+      firstWaitingSince: waiting[0]?.queuedAt ?? null,
+      waitingNames: waiting.map((w) => shortName(w.courier?.fullName ?? '')).filter(Boolean),
+    };
   }
 
   @Cron('15 * * * * *')
@@ -189,7 +201,7 @@ export class CourierAlertsService {
           data: { tenantId: v.tenantId, taskId: t.id, type, actor: 'SYSTEM' },
         });
         // Ссылки на номер ставим один раз: тот же текст потом дополняем итогом
-        const text = await this.telegram.linkOrders(v.tenantId, alertText(alert, t, now));
+        const text = await this.telegram.linkOrders(v.tenantId, alertText(alert, t, now, ctx.waitingNames));
         const sentTo = [
           await this.telegram.notifyCashier(v.tenantId, text, undefined, { links: false }),
           await this.telegram.notify(v.tenantId, text),
@@ -543,6 +555,7 @@ export function alertText(
     courier?: { fullName: string; phone: string | null } | null;
   },
   now = new Date(),
+  waitingNames: string[] = [],
 ): string {
   const n = t.order.number;
   const age = Math.floor((now.getTime() - orderClockStart(t.order).getTime()) / 60_000);
@@ -552,11 +565,17 @@ export function alertText(
         `🚨 <b>№${n}: заказу ${age} мин, а свободных курьеров нет</b>\n` +
         'Доставка может опоздать. Позовите курьера.'
       );
-    case 'NOT_READY':
+    case 'NOT_READY': {
+      // Кто ждёт (Дом, 30.11.2026): первый в очереди, остальные — числом
+      const who = waitingNames.length
+        ? `курьер ${esc(waitingNames[0])}` + (waitingNames.length > 1 ? ` (и ещё ${waitingNames.length - 1})` : '')
+        : 'курьер';
+      const pre = t.order.scheduledAt ? `, предзаказ к ${hm(t.order.scheduledAt)}` : '';
       return (
-        `⏳ <b>№${n}: курьер ждёт, а заказ всё ещё в «Новом»</b>\n` +
+        `⏳ <b>№${n}: ${who} ждёт, а заказ всё ещё в «Новом»</b>${pre}\n` +
         'Кухня не успевает или раздача не нажала «Готов» на планшете.'
       );
+    }
     case 'ON_WAY': {
       const since = onWaySince(t);
       const on = since ? Math.floor((now.getTime() - since.getTime()) / 60_000) : 0;

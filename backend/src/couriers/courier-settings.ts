@@ -27,6 +27,9 @@ export interface CourierSettings {
   alertNoCourierAtMin: number;
   /// Тревога «не готов»: курьер ждёт, а заказ столько минут в «Новом»
   alertNotReadyMin: number;
+  /// Тревога «не готов» у предзаказа: курьер ждёт, а до времени клиента
+  /// осталось столько минут, а заказ всё в «Новом»
+  alertNotReadyPreorderMin: number;
   /// Тревога «долго в пути»: от «Забрал» прошло столько минут
   alertOnWayMin: number;
   /// Второй заказ связки: минут после «Доставлен» по первому
@@ -77,6 +80,9 @@ export const COURIER_DEFAULTS: CourierSettings = {
   pauseMaxPerShift: 2,
   alertNoCourierAtMin: 40,
   alertNotReadyMin: 25,
+  // Дом, 30.11.2026: за 15 минут курьер уже должен уезжать — тревога за 20,
+  // чтобы кухня успела отдать за 5 минут
+  alertNotReadyPreorderMin: 20,
   alertOnWayMin: 20,
   // Дом, 28.11.2026: второй в связке — 15 минут с момента, как отдан
   // первый (до этого его не везут: адрес курьеру ещё не показан)
@@ -129,6 +135,7 @@ export function courierSettings(tenantSettings: unknown): CourierSettings {
     pauseMaxPerShift: num(raw.pauseMaxPerShift, COURIER_DEFAULTS.pauseMaxPerShift),
     alertNoCourierAtMin: num(raw.alertNoCourierAtMin, COURIER_DEFAULTS.alertNoCourierAtMin),
     alertNotReadyMin: num(raw.alertNotReadyMin, COURIER_DEFAULTS.alertNotReadyMin),
+    alertNotReadyPreorderMin: num(raw.alertNotReadyPreorderMin, COURIER_DEFAULTS.alertNotReadyPreorderMin),
     alertOnWayMin: num(raw.alertOnWayMin, COURIER_DEFAULTS.alertOnWayMin),
     alertOnWaySecondMin: num(raw.alertOnWaySecondMin, COURIER_DEFAULTS.alertOnWaySecondMin),
     batchMaxDetourKm: num(raw.batchMaxDetourKm, COURIER_DEFAULTS.batchMaxDetourKm),

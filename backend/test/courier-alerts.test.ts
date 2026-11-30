@@ -29,6 +29,34 @@ test('курьер ждёт 25 минут, а заказ в «Новом» — �
   assert.equal(taskAlert(t, { waitingCouriers: 1, firstWaitingSince: ago(5) }, COURIER_DEFAULTS, NOW), null);
 });
 
+test('новый заказу 2 минуты, курьер только пришёл — тревоги нет', () => {
+  const t = task({ createdAt: ago(2), order: { createdAt: ago(2), scheduledAt: null } });
+  assert.equal(taskAlert(t, { waitingCouriers: 1, firstWaitingSince: ago(1) }, COURIER_DEFAULTS, NOW), null);
+});
+
+test('предзаказ: тревога только за 20 минут до времени клиента (№482, 30.11)', () => {
+  const at = (min: number) => new Date(NOW.getTime() + min * 60_000);
+  // Предзаказ к 12:30 на раздаче с 11:30, курьер ждёт давно
+  const pre = (toClient: number) =>
+    task({ createdAt: ago(90), order: { createdAt: ago(180), scheduledAt: at(toClient) } });
+  const waiting = { waitingCouriers: 1, firstWaitingSince: ago(40) };
+  assert.equal(taskAlert(pre(30), waiting, COURIER_DEFAULTS, NOW), null);
+  assert.equal(taskAlert(pre(21), waiting, COURIER_DEFAULTS, NOW), null);
+  assert.equal(taskAlert(pre(20), waiting, COURIER_DEFAULTS, NOW), 'NOT_READY');
+  assert.equal(taskAlert(pre(5), waiting, COURIER_DEFAULTS, NOW), 'NOT_READY');
+  // Курьеров нет — это не «курьер ждёт» (а «нет курьера»)
+  assert.equal(taskAlert(pre(5), none, COURIER_DEFAULTS, NOW), 'NO_COURIER');
+});
+
+test('«курьер ждёт» называет курьера', () => {
+  const t = { ...task(), order: { number: 2568, createdAt: ago(30), scheduledAt: null } };
+  assert.match(alertText('NOT_READY', t, NOW, ['Александр']), /№2568: курьер Александр ждёт, а заказ всё ещё в «Новом»/);
+  assert.match(alertText('NOT_READY', t, NOW, ['Александр', 'Руслан']), /курьер Александр \(и ещё 1\) ждёт/);
+  assert.match(alertText('NOT_READY', t, NOW), /№2568: курьер ждёт/);
+  const pre = { ...t, order: { ...t.order, scheduledAt: new Date('2026-11-23T07:30:00Z') } };
+  assert.match(alertText('NOT_READY', pre, NOW, ['Ансар']), /предзаказ к 12:30/);
+});
+
 test('в пути больше 20 минут — «долго в пути»', () => {
   assert.equal(taskAlert(task({ status: 'PICKED_UP', pickedUpAt: ago(21) }), none, COURIER_DEFAULTS, NOW), 'ON_WAY');
   assert.equal(taskAlert(task({ status: 'PICKED_UP', pickedUpAt: ago(10) }), none, COURIER_DEFAULTS, NOW), null);
