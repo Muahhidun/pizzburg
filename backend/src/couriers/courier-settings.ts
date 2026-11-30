@@ -66,6 +66,9 @@ export interface CourierSettings {
   askAgainOnWayMin: number;
   /// «Я на месте» — через сколько минут спросить «ещё ждёте или отдали?»
   askWaitingMin: number;
+  /// Второй заказ связки закрыт через столько минут после первого или
+  /// быстрее — похоже, везли не по порядку: предупреждаем курьера (0 — нет)
+  batchOrderWarnMin: number;
 }
 
 export const COURIER_DEFAULTS: CourierSettings = {
@@ -117,6 +120,9 @@ export const COURIER_DEFAULTS: CourierSettings = {
   askBeforeAlertMin: 2,
   askAgainOnWayMin: 7,
   askWaitingMin: 10,
+  // Дом, 30.11.2026: курьер везёт по чеку, а не по приложению, и потом
+  // закрывает оба разом — у второго 0–3 минуты после первого
+  batchOrderWarnMin: 3,
 };
 
 export function courierSettings(tenantSettings: unknown): CourierSettings {
@@ -158,5 +164,6 @@ export function courierSettings(tenantSettings: unknown): CourierSettings {
     askBeforeAlertMin: num(raw.askBeforeAlertMin, COURIER_DEFAULTS.askBeforeAlertMin),
     askAgainOnWayMin: num(raw.askAgainOnWayMin, COURIER_DEFAULTS.askAgainOnWayMin),
     askWaitingMin: num(raw.askWaitingMin, COURIER_DEFAULTS.askWaitingMin),
+    batchOrderWarnMin: num(raw.batchOrderWarnMin, COURIER_DEFAULTS.batchOrderWarnMin),
   };
 }

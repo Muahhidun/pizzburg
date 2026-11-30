@@ -69,3 +69,14 @@ test('отчёт: одиночные против связок', () => {
   assert.equal(s.pairSecond.median, 9);
   assert.equal(s.pairTrip.median, 21);
 });
+
+import { batchOrderWarnText, rushedSecond } from '../src/couriers/courier-app.service';
+
+test('второй закрыт через 0–3 мин после первого — предупреждаем курьера (Дом, 30.11)', () => {
+  assert.equal(rushedSecond(T('17:48'), T('17:48'), 3), 0);
+  assert.equal(rushedSecond(T('17:48'), T('17:51'), 3), 3);
+  assert.equal(rushedSecond(T('17:48'), T('17:52'), 3), null);
+  const text = batchOrderWarnText(451, 2378, 0);
+  assert.match(text, /№2378 закрыт через 0 мин после №451/);
+  assert.match(text, /в той последовательности, которую даёт система/);
+});

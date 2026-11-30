@@ -639,9 +639,43 @@ export class CourierAppService implements OnModuleInit {
     await this.afterTrip(actor, task.shiftId, now);
     await this.event(actor, taskId, 'DELIVERED', lat != null ? { lat, lng } : undefined);
     await this.reportWait(actor, task, now, cfg.arrivedWaitNotifyMin);
+    await this.warnBatchOrder(actor, task, now, cfg.batchOrderWarnMin);
     await this.notices?.closed(taskId);
     await this.alerts?.batchDone(task.batchId);
     return this.me(actor);
+  }
+
+  /**
+   * Второй в связке закрыт почти сразу после первого (Дом, 30.11.2026):
+   * курьер, скорее всего, отвёз заказы в своём порядке (по чеку) и закрыл
+   * оба у последнего клиента. Пишем ему, чтобы возил, как даёт система.
+   */
+  private async warnBatchOrder(
+    actor: CourierActorValue,
+    task: { id: string; batchId: string | null; batchSeq: number | null; order?: { number: number } | null; external?: unknown },
+    now: Date,
+    limitMin: number,
+  ) {
+    if (!task.batchId || (task.batchSeq ?? 0) < 2 || limitMin <= 0) return;
+    try {
+      const prev = await this.prisma.deliveryTask.findFirst({
+        where: { batchId: task.batchId, batchSeq: { lt: task.batchSeq! }, status: 'DELIVERED', deliveredAt: { not: null } },
+        orderBy: { batchSeq: 'desc' },
+        include: { order: { select: { number: true } } },
+      });
+      if (!prev?.deliveredAt) return;
+      const gap = rushedSecond(prev.deliveredAt, now, limitMin);
+      if (gap == null) return;
+      await this.event(actor, task.id, 'BATCH_ORDER_WARN', { gapMin: gap, after: prev.id });
+      const { error } = await this.telegram.call(actor.tenantId, 'sendMessage', {
+        chat_id: actor.courier.telegramUserId,
+        parse_mode: 'HTML',
+        text: batchOrderWarnText(orderOf(prev).number, orderOf(task).number, gap),
+      });
+      if (error) this.logger.warn(`Предупреждение о порядке связки не ушло курьеру: ${error}`);
+    } catch (e) {
+      this.logger.warn(`Проверка порядка связки: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /**
@@ -1118,4 +1152,20 @@ export function arrivalCheck(
   }
   const distanceM = Math.round(distanceKm(at, { lat: addr.lat, lng: addr.lng }) * 1000);
   return { ok: distanceM <= radiusM, verified: true, distanceM };
+}
+
+/** Сколько минут между «Доставлен» первого и второго, если это подозрительно быстро */
+export function rushedSecond(prevDeliveredAt: Date, now: Date, limitMin: number): number | null {
+  const gap = Math.max(0, Math.round((now.getTime() - prevDeliveredAt.getTime()) / 60_000));
+  return gap <= limitMin ? gap : null;
+}
+
+export function batchOrderWarnText(first: string | number, second: string | number, gapMin: number): string {
+  return (
+    `⚠️ <b>№${second} закрыт через ${gapMin} мин после №${first}</b>\n` +
+    'Похоже, заказы отвезли не в том порядке, который дало приложение.\n\n' +
+    'Везите заказы строго в той последовательности, которую даёт система: она ' +
+    'считает, кого везти первым, чтобы оба клиента получили заказ вовремя. ' +
+    '«Доставлен» нажимайте сразу у каждого клиента.'
+  );
 }
