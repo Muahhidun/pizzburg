@@ -369,6 +369,12 @@ class S {
   static String get choicePromo => t('Акция', 'Акция');
   static String get choicePoints => t('Списать баллы', 'Ұпай жұмсау');
   static String worthBetter(String sum) => t('$sum · выгоднее', '$sum · тиімдірек');
+  static String get guestHaveAccount => t('Уже заказывали у нас?', 'Бізде тапсырыс бергенсіз бе?');
+  static String get guestLoginBenefit => t(
+    'Войдите — спишем баллы и подставим ваш адрес',
+    'Кіріңіз — ұпайды жұмсаймыз және мекенжайыңызды қоямыз',
+  );
+  static String get guestLogin => t('Войти', 'Кіру');
   static String get pointsBlockedShort =>
       t('Не суммируются с акцией в заказе', 'Тапсырыстағы акциямен қосылмайды');
 

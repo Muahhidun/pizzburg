@@ -94,7 +94,6 @@ export function MySchedule({ request }: { request: Request }) {
         <div className="mt-3 space-y-2">
           <p className="text-sm opacity-60">
             Отметьте, в какие дни и часы выйдете на этой неделе. Кассир подтвердит — придёт сообщение «Вы в графике».
-            Курьеры из графика стоят в очереди впереди.
           </p>
           {week.days.map((d) => {
             const st = d.entry ? STATUS[d.entry.status] : null;

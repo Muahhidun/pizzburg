@@ -11,6 +11,7 @@ import '../utils/haptics.dart';
 import '../widgets/motion.dart';
 import 'catalog_parts.dart' show ModeSwitch;
 import 'checkout_screen.dart';
+import 'login_screen.dart';
 import '../i18n/strings.dart';
 import '../widgets/app_route.dart';
 
@@ -352,6 +353,22 @@ class _CartScreenState extends State<CartScreen> {
                       onApply: _applyPromo,
                     ),
 
+                    // Гость (Дом, 01.12.2026): на месте баллов — одна строка
+                    // «войдите». Не вошёл — дальше не уговариваем: оформит
+                    // как гость и войдёт по коду на «Заказать»
+                    if (!context.watch<AuthState>().isAuthenticated) ...[
+                      const SizedBox(height: Gap.md),
+                      _GuestLoginRow(
+                        onLogin: () async {
+                          Haptics.tap();
+                          final entered = await Navigator.push<bool>(
+                            context,
+                            AppRoute(builder: (_) => const LoginScreen()),
+                          );
+                          if (entered == true && mounted) _refresh();
+                        },
+                      ),
+                    ],
                     if (context.watch<AuthState>().isAuthenticated) ...[
                       const SizedBox(height: Gap.md),
                       PointsRow(
@@ -1369,6 +1386,53 @@ class _Empty extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Гость в корзине: войти, чтобы списать баллы и подставить адрес
+class _GuestLoginRow extends StatelessWidget {
+  final VoidCallback onLogin;
+  const _GuestLoginRow({required this.onLogin});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(Gap.lg, Gap.md, Gap.md, Gap.md),
+      decoration: BoxDecoration(color: c.fillSoft, borderRadius: R.field),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  S.guestHaveAccount,
+                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  S.guestLoginBenefit,
+                  style: TextStyle(fontSize: 12.5, height: 1.3, color: c.muted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: Gap.sm),
+          PressScale(
+            onTap: onLogin,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: Gap.lg, vertical: 10),
+              decoration: BoxDecoration(color: c.ink, borderRadius: R.pill),
+              child: Text(
+                S.guestLogin,
+                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: c.surface),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -14,12 +14,10 @@ const kNarrowMaxWidth = 600.0;
 /// дальше не растёт, иначе карточки разъезжаются по углам экрана.
 const kAppMaxWidth = 1280.0;
 
-/// Поля вокруг колонки. В тёмной теме светлая рамка вокруг тёмного
-/// приложения била бы в глаза.
-Color backdropColor(BuildContext context) =>
-    Theme.of(context).brightness == Brightness.dark
-    ? const Color(0xFF0B0D12)
-    : const Color(0xFFF2F2F3);
+/// Поля вокруг колонки — цвет самого приложения (Дом, 01.12.2026): серые
+/// поля выглядели как «сайт не заполнил окно», а сплошной фон — как
+/// обычная страница с колонкой по центру.
+Color backdropColor(BuildContext context) => Theme.of(context).scaffoldBackgroundColor;
 
 /// Ставит экран колонкой не шире [maxWidth] по центру.
 ///
