@@ -100,7 +100,7 @@ test('«Поехали» не пройдёт, пока не отмечены в�
   assert.deepEqual(missingItems(items, ['a']), ['c']);
 });
 
-test('очередь: график впереди, потом по времени скана; в пути — минуты, пауза — остаток', () => {
+test('очередь: по времени скана, график впереди только если включить; в пути — минуты, пауза — остаток', () => {
   const now = new Date('2026-11-23T12:00:00Z');
   const at = (min: number) => new Date(now.getTime() + min * 60_000);
   const shift = (id: string, state: string, extra: Partial<Parameters<typeof buildQueue>[0][0]> = {}) => ({
@@ -112,22 +112,22 @@ test('очередь: график впереди, потом по времен�
     tasks: [],
     ...extra,
   });
-  const q = buildQueue(
-    [
-      shift('a', 'WAITING', { queuedAt: at(-5) }),
-      shift('b', 'WAITING', { queuedAt: at(-10) }),
-      shift('c', 'WAITING', { queuedAt: at(-1), scheduled: true }),
-      shift('d', 'ON_DELIVERY', { tasks: [{ pickedUpAt: at(-12) }] }),
-      shift('e', 'RETURNING'),
-      shift('f', 'ON_PAUSE', { pauseUntil: at(7.5) }),
-    ],
-    'a',
-    now,
-  );
-  assert.deepEqual(q.waiting.map((p) => p.id), ['c', 'b', 'a']);
-  assert.equal(q.waiting[2].me, true);
-  assert.equal(q.waiting[1].photo, false);
-  assert.equal(q.waiting[0].name, 'c К.');
+  const shifts = [
+    shift('a', 'WAITING', { queuedAt: at(-5) }),
+    shift('b', 'WAITING', { queuedAt: at(-10) }),
+    shift('c', 'WAITING', { queuedAt: at(-1), scheduled: true }),
+    shift('d', 'ON_DELIVERY', { tasks: [{ pickedUpAt: at(-12) }] }),
+    shift('e', 'RETURNING'),
+    shift('f', 'ON_PAUSE', { pauseUntil: at(7.5) }),
+  ];
+  // Дом, 01.12.2026: основной/из графика приехал третьим — третьим и стоит
+  const q = buildQueue(shifts, 'a', now);
+  assert.deepEqual(q.waiting.map((p) => p.id), ['b', 'a', 'c']);
+  assert.equal(q.waiting[1].me, true);
+  assert.equal(q.waiting[0].photo, false);
+  assert.equal(q.waiting[2].name, 'c К.');
+  // Когда график наберётся — включим «график впереди»
+  assert.deepEqual(buildQueue(shifts, 'a', now, true).waiting.map((p) => p.id), ['c', 'b', 'a']);
   assert.deepEqual(
     q.onWay.map((p) => [p.id, p.state, p.minutes]),
     [['d', 'ON_DELIVERY', 12], ['e', 'RETURNING', null]],

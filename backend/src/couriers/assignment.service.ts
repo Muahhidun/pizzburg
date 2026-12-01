@@ -4,7 +4,7 @@ import { GeoService } from '../geo/geo.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { adminBaseUrl, esc, TelegramService } from '../telegram/telegram.service';
 import { pickHolder, Point, routeOrder, RoutePlan, secondNow, streetHouseOf } from './batching';
-import { courierSettings, CourierSettings } from './courier-settings';
+import { courierSettings, CourierSettings, queueOrderBy } from './courier-settings';
 import { byLateness, deadlineAt, externalOf, externalPaymentLine, orderedAt, orderOf, OurOrder } from './task-order';
 
 /**
@@ -77,7 +77,8 @@ export class AssignmentService {
       where: { id: venueId },
       select: { tenant: { select: { settings: true } } },
     });
-    const targetMin = courierSettings(venue?.tenant.settings).deliveryTargetMin;
+    const venueCfg = courierSettings(venue?.tenant.settings);
+    const targetMin = venueCfg.deliveryTargetMin;
     let assigned = 0;
     for (let i = 0; i < MAX_ASSIGN_PER_PASS; i++) {
       const ready = await this.prisma.deliveryTask.findMany({
@@ -93,7 +94,7 @@ export class AssignmentService {
       if (!task) break;
       const shift = await this.prisma.courierShift.findFirst({
         where: { venueId, endedAt: null, state: 'WAITING', courier: { status: 'ACTIVE' } },
-        orderBy: [{ scheduled: 'desc' }, { queuedAt: 'asc' }],
+        orderBy: queueOrderBy(venueCfg),
       });
       if (!shift) break;
 

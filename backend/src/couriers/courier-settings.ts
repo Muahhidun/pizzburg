@@ -69,6 +69,10 @@ export interface CourierSettings {
   /// Второй заказ связки закрыт через столько минут после первого или
   /// быстрее — похоже, везли не по порядку: предупреждаем курьера (0 — нет)
   batchOrderWarnMin: number;
+  /// Курьеры из графика (в т. ч. основные) встают в очереди впереди
+  /// пришедших без записи. Дом, 01.12.2026: пока выключено — очередь только
+  /// по времени скана; включим, когда график начнёт набираться
+  queueScheduledFirst: boolean;
 }
 
 export const COURIER_DEFAULTS: CourierSettings = {
@@ -123,6 +127,7 @@ export const COURIER_DEFAULTS: CourierSettings = {
   // Дом, 30.11.2026: курьер везёт по чеку, а не по приложению, и потом
   // закрывает оба разом — у второго 0–3 минуты после первого
   batchOrderWarnMin: 3,
+  queueScheduledFirst: false,
 };
 
 export function courierSettings(tenantSettings: unknown): CourierSettings {
@@ -165,5 +170,17 @@ export function courierSettings(tenantSettings: unknown): CourierSettings {
     askAgainOnWayMin: num(raw.askAgainOnWayMin, COURIER_DEFAULTS.askAgainOnWayMin),
     askWaitingMin: num(raw.askWaitingMin, COURIER_DEFAULTS.askWaitingMin),
     batchOrderWarnMin: num(raw.batchOrderWarnMin, COURIER_DEFAULTS.batchOrderWarnMin),
+    queueScheduledFirst:
+      typeof raw.queueScheduledFirst === 'boolean' ? raw.queueScheduledFirst : COURIER_DEFAULTS.queueScheduledFirst,
   };
+}
+
+/**
+ * Порядок очереди у раздачи. По умолчанию — кто раньше отсканировал QR,
+ * тот первый (Дом, 01.12.2026); с `queueScheduledFirst` — сначала график.
+ */
+export function queueOrderBy(cfg: Pick<CourierSettings, 'queueScheduledFirst'>) {
+  return cfg.queueScheduledFirst
+    ? [{ scheduled: 'desc' as const }, { queuedAt: 'asc' as const }]
+    : [{ queuedAt: 'asc' as const }];
 }

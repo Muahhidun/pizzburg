@@ -11,7 +11,7 @@ import { CourierActorValue } from './courier-auth.guard';
 import { CourierCashService, PaidBy } from './courier-cash.service';
 import { CourierPhotoService } from './courier-photo.service';
 import { CourierRegistrationService } from './courier-registration.service';
-import { courierSettings } from './courier-settings';
+import { courierSettings, queueOrderBy } from './courier-settings';
 import { CustomerNoticesService } from './customer-notices.service';
 import { CourierScheduleService } from './courier-schedule.service';
 import { verifyQrToken } from './dispatch-qr';
@@ -143,10 +143,10 @@ export class CourierAppService implements OnModuleInit {
 
     let queuePosition: number | null = null;
     if (shift?.state === 'WAITING') {
-      // Тот же порядок, что у раздачи заказов: график, потом время скана
+      // Тот же порядок, что у раздачи заказов (queueOrderBy)
       const queue = await this.prisma.courierShift.findMany({
         where: { venueId: shift.venueId, endedAt: null, state: 'WAITING' },
-        orderBy: [{ scheduled: 'desc' }, { queuedAt: 'asc' }],
+        orderBy: queueOrderBy(cfg),
         select: { id: true },
       });
       queuePosition = queue.findIndex((q) => q.id === shift.id) + 1 || null;
@@ -252,7 +252,7 @@ export class CourierAppService implements OnModuleInit {
         : null,
       pauseMin: cfg.pauseMin,
       pickupTimeoutMin: cfg.pickupTimeoutMin,
-      queue: buildQueue(venueShifts, courier.id),
+      queue: buildQueue(venueShifts, courier.id, new Date(), cfg.queueScheduledFirst),
       tasks: await Promise.all(tasks.map(async (t) => {
         // Адрес и телефон — только после «Забрал»: до этого курьер видит
         // номер и состав, чтобы найти пакет. Во второй заказ связки —
@@ -1103,7 +1103,7 @@ type QueueShift = {
  * Очередь для экрана курьера в порядке, в котором раздаются заказы:
  * сначала ждущие (график, потом время скана), затем в пути, затем пауза.
  */
-export function buildQueue(shifts: QueueShift[], meId: string, now = new Date()) {
+export function buildQueue(shifts: QueueShift[], meId: string, now = new Date(), scheduledFirst = false) {
   const person = (s: QueueShift) => ({
     id: s.courier.id,
     name: shortName(s.courier.fullName),
@@ -1116,7 +1116,10 @@ export function buildQueue(shifts: QueueShift[], meId: string, now = new Date())
 
   const waiting = shifts
     .filter((s) => s.state === 'WAITING')
-    .sort((a, b) => Number(b.scheduled) - Number(a.scheduled) || time(a.queuedAt) - time(b.queuedAt))
+    .sort(
+      (a, b) =>
+        (scheduledFirst ? Number(b.scheduled) - Number(a.scheduled) : 0) || time(a.queuedAt) - time(b.queuedAt),
+    )
     .map(person);
   const onWay = shifts
     .filter((s) => ['ASSIGNED', 'ON_DELIVERY', 'RETURNING'].includes(s.state))

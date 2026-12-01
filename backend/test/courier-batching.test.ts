@@ -477,3 +477,9 @@ test('порядок: без координат — как раньше, по с
   assert.equal(p.measured, false);
   assert.equal(p.aFirst, false);
 });
+
+import { queueOrderBy } from '../src/couriers/courier-settings';
+test('очередь у раздачи: по умолчанию только время скана (Дом, 01.12.2026)', () => {
+  assert.deepEqual(queueOrderBy({ queueScheduledFirst: false }), [{ queuedAt: 'asc' }]);
+  assert.deepEqual(queueOrderBy({ queueScheduledFirst: true }), [{ scheduled: 'desc' }, { queuedAt: 'asc' }]);
+});

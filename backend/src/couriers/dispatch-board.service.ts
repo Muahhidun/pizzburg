@@ -9,7 +9,7 @@ import { AssignmentService } from './assignment.service';
 import { taskAlert } from './courier-alerts.service';
 import { CourierCashService } from './courier-cash.service';
 import { CourierPhotoService } from './courier-photo.service';
-import { courierSettings } from './courier-settings';
+import { courierSettings, queueOrderBy } from './courier-settings';
 import { DispatchDeviceValue, hashDeviceToken } from './dispatch-device.guard';
 import { createQrToken } from './dispatch-qr';
 import { shortName } from './names';
@@ -152,6 +152,11 @@ export class DispatchBoardService {
 
   async board(device: DispatchDeviceValue, now = new Date()) {
     const since = new Date(now.getTime() - BOARD_HORIZON_MS);
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: device.tenantId },
+      select: { settings: true },
+    });
+    const cfg = courierSettings(tenant?.settings);
     const [tasks, shifts, checkIns, handovers, settlements] = await Promise.all([
       this.prisma.deliveryTask.findMany({
         where: {
@@ -197,7 +202,7 @@ export class DispatchBoardService {
       }),
       this.prisma.courierShift.findMany({
         where: { venueId: device.venueId, endedAt: null },
-        orderBy: [{ scheduled: 'desc' }, { queuedAt: 'asc' }],
+        orderBy: queueOrderBy(cfg),
         include: {
           courier: { select: { id: true, fullName: true, selfieFileId: true } },
           tasks: { where: { status: { in: ['ASSIGNED', 'PICKED_UP'] } }, select: { status: true } },
@@ -227,11 +232,6 @@ export class DispatchBoardService {
     ]);
 
     // Подсветка тревог на плитках — по тем же правилам, что и в Telegram
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: device.tenantId },
-      select: { settings: true },
-    });
-    const cfg = courierSettings(tenant?.settings);
     const departments = await this.departments(device.tenantId);
     const waitingShifts = shifts.filter((s) => s.state === 'WAITING');
     const alertCtx = {
