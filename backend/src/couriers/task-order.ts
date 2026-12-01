@@ -57,6 +57,8 @@ export type OrderView = {
   customerName: string | null;
   comment: string;
   changeFrom: number | null;
+  /** К оплате, ₸; null — не выбрано в запросе или заказ из Poster */
+  total: number | null;
   items: ViewItem[];
   /** Подтянут из Poster (старое приложение или сайт) */
   external: boolean;
@@ -70,6 +72,8 @@ export type OurOrder = {
   address?: unknown;
   comment?: string;
   changeFrom?: number | null;
+  /** К оплате, ₸ — сумма для терминала при оплате картой у двери */
+  total?: number;
   customer?: { phone: string | null; name: string | null } | null;
   items?: Partial<ViewItem>[];
 };
@@ -90,6 +94,7 @@ export function orderOf(t: { order?: OurOrder | null; external?: unknown }): Ord
       customerName: o.customer?.name ?? null,
       comment: o.comment ?? '',
       changeFrom: o.changeFrom ?? null,
+      total: o.total ?? null,
       items: (o.items ?? []).map((i) => ({
         id: i.id ?? '',
         name: i.name ?? '',
@@ -112,6 +117,7 @@ export function orderOf(t: { order?: OurOrder | null; external?: unknown }): Ord
     customerName: e?.name ?? null,
     comment: e?.comment ?? '',
     changeFrom: null,
+    total: e?.total ?? null,
     items: (e?.items ?? []).map((i) => ({
       id: i.id,
       name: i.name,

@@ -161,6 +161,7 @@ export class CourierAppService implements OnModuleInit {
             number: true,
             comment: true,
             changeFrom: true,
+            total: true,
             address: true,
             customer: { select: { phone: true, name: true } },
             items: {
@@ -284,7 +285,7 @@ export class CourierAppService implements OnModuleInit {
             t.kind === 'EXTRA_TRIP'
               ? []
               : [...checklist(o.items), ...changeCheck(t.id, o.changeFrom, t.cashToCollect)],
-          payment: ext ? externalPaymentLine(ext) : paymentLine({ ...t, changeFrom: o.changeFrom }),
+          payment: ext ? externalPaymentLine(ext) : paymentLine({ ...t, changeFrom: o.changeFrom, total: o.total }),
           cash: t.cashToCollect,
           needsTerminal: t.needsTerminal,
           assignedAt: t.assignedAt?.toISOString() ?? null,

@@ -49,12 +49,17 @@ export function paymentLine(task: {
   cashToCollect: number;
   needsTerminal: boolean;
   changeFrom?: number | null;
+  /** К оплате по заказу — сумма для терминала (Дом, 01.12.2026: без неё
+   *  курьер не знал, сколько пробить картой) */
+  total?: number | null;
 }): string {
   if (task.cashToCollect > 0) {
     const change = task.changeFrom ? `, сдача с ${tenge(task.changeFrom)}` : '';
     return `Наличные ${tenge(task.cashToCollect)}${change}`;
   }
-  if (task.needsTerminal) return 'Оплата картой: возьмите терминал';
+  if (task.needsTerminal) {
+    return task.total ? `Картой ${tenge(task.total)}: возьмите терминал` : 'Оплата картой: возьмите терминал';
+  }
   return 'Оплачен онлайн';
 }
 
@@ -619,6 +624,7 @@ export class AssignmentService {
             number: true,
             createdAt: true,
             changeFrom: true,
+            total: true,
             items: { select: { name: true, qty: true, isUnavailable: true } },
           },
         },
@@ -633,7 +639,7 @@ export class AssignmentService {
     const ext = externalOf(task.external);
     const pay = ext
       ? externalPaymentLine(ext)
-      : paymentLine({ ...task, changeFrom: view.changeFrom });
+      : paymentLine({ ...task, changeFrom: view.changeFrom, total: view.total });
     const partner = task.batchId
       ? await this.prisma.deliveryTask.findFirst({
           where: { batchId: task.batchId, id: { not: task.id }, courierId: task.courierId },

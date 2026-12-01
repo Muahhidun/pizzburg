@@ -38,6 +38,11 @@ test('оплата для курьера: наличные со сдачей, т
     'Наличные 6 400 ₸, сдача с 10 000 ₸',
   );
   assert.match(paymentLine({ cashToCollect: 0, needsTerminal: true }), /терминал/);
+  // Дом, 01.12.2026: курьер должен видеть, сколько пробить картой
+  assert.equal(
+    paymentLine({ cashToCollect: 0, needsTerminal: true, total: 8540 }).replace(/\s/g, ' '),
+    'Картой 8 540 ₸: возьмите терминал',
+  );
   assert.equal(paymentLine({ cashToCollect: 0, needsTerminal: false }), 'Оплачен онлайн');
 });
 

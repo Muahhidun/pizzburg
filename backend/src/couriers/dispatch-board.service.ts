@@ -181,6 +181,7 @@ export class DispatchBoardService {
               address: true,
               comment: true,
               changeFrom: true,
+              total: true,
               customer: { select: { phone: true, name: true } },
               items: {
                 select: {
@@ -324,7 +325,7 @@ export class DispatchBoardService {
           comment: o.comment || null,
           payment: ext
             ? externalPaymentLine(ext)
-            : paymentLine({ ...raw, changeFrom: o.changeFrom }),
+            : paymentLine({ ...raw, changeFrom: o.changeFrom, total: o.total }),
           // Отменить на планшете можно только заказ старого приложения:
           // наш отменяется через кассу — это касается клиента и оплаты
           cancellable: raw.source === 'POSTER' && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
