@@ -60,6 +60,10 @@ class _CartScreenState extends State<CartScreen> {
 
   /// Клиент отказался от акции, чтобы списать баллы (Дом, 29.11.2026)
   bool _skipPromo = false;
+  /// Сколько давала акция, от которой отказались ради баллов, и подарок ли
+  /// это — чтобы выбор «подарок или баллы» показывал обе цены
+  int _skippedValue = 0;
+  bool _skippedWasGift = false;
 
   /// Только что выбрал «баллы вместо акции» — после пересчёта ставим
   /// максимум баллов: ради этого он и отказался от акции
@@ -164,6 +168,14 @@ class _CartScreenState extends State<CartScreen> {
   /// Потолок считает сервер — это настройка заведения, и приложение не
   /// должно знать её формулу. Свой предел по стоимости товаров остаётся
   /// на случай старого сервера, который потолка ещё не отдаёт.
+  /// Сколько баллов спишем, если выбрать баллы вместо акции: пока акция
+  /// действует, сервер не считает лимит — берём баланс и сумму товаров
+  int _pointsCap(CartPreview preview) {
+    final balance = context.read<AuthState>().pointsBalance;
+    final cap = preview.maxPointsSpend > 0 ? preview.maxPointsSpend : preview.subtotal;
+    return balance < cap ? balance : cap;
+  }
+
   int _maxPoints(CartPreview preview) {
     final balance = context.read<AuthState>().pointsBalance;
     final cap = preview.maxPointsSpend > 0
@@ -355,8 +367,13 @@ class _CartScreenState extends State<CartScreen> {
                         skippedPromo: preview.skippedPromotions.isEmpty
                             ? null
                             : preview.skippedPromotions.join(', '),
+                        promoValue: _skipPromo ? _skippedValue : preview.promoDiscount,
+                        promoIsGift: _skipPromo ? _skippedWasGift : preview.gifts.isNotEmpty,
+                        pointsIfChosen: _pointsCap(preview),
                         onUsePointsInstead: () {
                           Haptics.selection();
+                          _skippedValue = preview.promoDiscount;
+                          _skippedWasGift = preview.gifts.isNotEmpty;
                           _skipPromo = true;
                           _pointsToMax = true;
                           _refresh();
@@ -989,6 +1006,12 @@ class PointsRow extends StatefulWidget {
   final VoidCallback? onUsePointsInstead;
   final VoidCallback? onRestorePromo;
 
+  /// Выбор «подарок или баллы» (Дом, 01.12.2026): сколько даёт акция, она
+  /// подарок или скидка и сколько баллов спишем вместо неё
+  final int promoValue;
+  final bool promoIsGift;
+  final int pointsIfChosen;
+
   const PointsRow({
     super.key,
     required this.value,
@@ -1000,6 +1023,9 @@ class PointsRow extends StatefulWidget {
     this.skippedPromo,
     this.onUsePointsInstead,
     this.onRestorePromo,
+    this.promoValue = 0,
+    this.promoIsGift = false,
+    this.pointsIfChosen = 0,
   });
 
   @override
@@ -1015,6 +1041,28 @@ class _PointsRowState extends State<PointsRow> {
     final w = widget;
     final can = !w.blockedByPromo && w.max > 0;
     final on = can && w.value > 0;
+    // Акция и баллы не складываются — выбор вместо строк-пояснений и ссылок:
+    // столько же места, но видно обе цены и что выбрано
+    final choosing = w.skippedPromo != null ||
+        (w.blockedByPromo && w.balance > 0 && w.onUsePointsInstead != null);
+    final choice = choosing
+        ? _PromoOrPoints(
+            pointsChosen: w.skippedPromo != null,
+            promoValue: w.promoValue,
+            promoIsGift: w.promoIsGift,
+            points: w.pointsIfChosen,
+            onPromo: w.onRestorePromo,
+            onPoints: w.onUsePointsInstead,
+          )
+        : null;
+    // Пока выбран подарок, строка баллов не нужна: выбор её заменяет
+    if (choice != null && w.skippedPromo == null) {
+      return Container(
+        padding: const EdgeInsets.all(Gap.md),
+        decoration: BoxDecoration(color: c.fillSoft, borderRadius: R.field),
+        child: choice,
+      );
+    }
 
     final String subtitle;
     Color subColor = c.muted;
@@ -1035,6 +1083,7 @@ class _PointsRowState extends State<PointsRow> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (choice != null) ...[choice, const SizedBox(height: Gap.md)],
           Row(
             children: [
               Expanded(
@@ -1060,20 +1109,6 @@ class _PointsRowState extends State<PointsRow> {
                         color: subColor,
                       ),
                     ),
-                    // Акция и баллы не складываются — выбор за клиентом
-                    if (w.blockedByPromo &&
-                        w.balance > 0 &&
-                        w.onUsePointsInstead != null)
-                      _InlineLink(S.pointsInsteadOfPromo, w.onUsePointsInstead!),
-                    if (w.skippedPromo != null) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        S.promoSkipped(w.skippedPromo!),
-                        style: TextStyle(fontSize: 12, height: 1.3, color: c.muted),
-                      ),
-                      if (w.onRestorePromo != null)
-                        _InlineLink(S.restorePromo, w.onRestorePromo!),
-                    ],
                   ],
                 ),
               ),
@@ -1339,28 +1374,104 @@ class _Empty extends StatelessWidget {
   }
 }
 
-/// Ссылка-действие внутри строки баллов
-class _InlineLink extends StatelessWidget {
-  final String text;
-  final VoidCallback onTap;
-  const _InlineLink(this.text, this.onTap);
+/// «Подарок или баллы» (Дом, 01.12.2026): две плашки рядом, на каждой
+/// цена; выбранная — цветом выгоды, более выгодная помечена.
+class _PromoOrPoints extends StatelessWidget {
+  final bool pointsChosen;
+  final int promoValue;
+  final bool promoIsGift;
+  final int points;
+  final VoidCallback? onPromo;
+  final VoidCallback? onPoints;
+
+  const _PromoOrPoints({
+    required this.pointsChosen,
+    required this.promoValue,
+    required this.promoIsGift,
+    required this.points,
+    this.onPromo,
+    this.onPoints,
+  });
 
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    return PressScale(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.only(top: Gap.xs),
-        child: Text(
-          text,
-          style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
-            color: c.accent,
+    final promoBetter = promoValue >= points;
+    Widget option({
+      required String title,
+      required int value,
+      required bool selected,
+      required bool better,
+      VoidCallback? onTap,
+    }) =>
+        Expanded(
+          child: PressScale(
+            onTap: selected || onTap == null
+                ? null
+                : () {
+                    Haptics.selection();
+                    onTap();
+                  },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: Gap.md, vertical: 10),
+              decoration: BoxDecoration(
+                color: selected ? c.benefitSoft : c.surface,
+                borderRadius: R.field,
+                border: Border.all(color: selected ? c.benefit : c.border, width: selected ? 1.5 : 1),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: selected ? c.onBenefit : c.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    value > 0 ? (better ? S.worthBetter(formatTenge(value)) : formatTenge(value)) : '—',
+                    style: TextStyle(fontSize: 12, height: 1.3, color: selected ? c.onBenefit : c.muted),
+                  ),
+                ],
+              ),
+            ),
           ),
+        );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          promoIsGift ? S.giftOrPoints : S.promoOrPoints,
+          style: TextStyle(fontSize: 12.5, height: 1.3, color: c.muted),
         ),
-      ),
+        const SizedBox(height: Gap.sm),
+        Row(
+          children: [
+            option(
+              title: promoIsGift ? S.choiceGift : S.choicePromo,
+              value: promoValue,
+              selected: !pointsChosen,
+              better: promoValue > 0 && points > 0 && promoBetter,
+              onTap: onPromo,
+            ),
+            const SizedBox(width: Gap.sm),
+            option(
+              title: S.choicePoints,
+              value: points,
+              selected: pointsChosen,
+              better: promoValue > 0 && points > 0 && !promoBetter,
+              onTap: onPoints,
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

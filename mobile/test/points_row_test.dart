@@ -77,7 +77,7 @@ void main() {
     expect(shows('Баллов пока нет — начислим за этот заказ'), isTrue);
   });
 
-  testWidgets('акция мешает баллам — можно выбрать «Списать баллы вместо акции»', (tester) async {
+  testWidgets('подарок к сету и баллы — выбор двумя плашками с ценами (01.12)', (tester) async {
     var used = 0;
     await tester.pumpWidget(
       MaterialApp(
@@ -88,6 +88,9 @@ void main() {
             max: 0,
             balance: 1480,
             blockedByPromo: true,
+            promoValue: 550,
+            promoIsGift: true,
+            pointsIfChosen: 1480,
             onSlide: (_) {},
             onToggle: (_) {},
             onUsePointsInstead: () => used++,
@@ -95,11 +98,16 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('Списать баллы вместо акции'));
+    expect(find.text('Подарок и баллы не складываются — выберите одно'), findsOneWidget);
+    expect(find.text('🎁 Подарок'), findsOneWidget);
+    expect(find.textContaining('выгоднее'), findsOneWidget);
+    // Пока выбран подарок, строки «Баллы: …» нет — выбор её заменяет
+    expect(find.textContaining('Баллы:'), findsNothing);
+    await tester.tap(find.text('Списать баллы'));
     expect(used, 1);
   });
 
-  testWidgets('отказался от акции — видно, от какой, и можно вернуть', (tester) async {
+  testWidgets('выбрал баллы — плашка «Подарок» возвращает акцию, баллы под выбором', (tester) async {
     var restored = 0;
     await tester.pumpWidget(
       MaterialApp(
@@ -110,6 +118,9 @@ void main() {
             max: 975,
             balance: 1480,
             skippedPromo: '2+1',
+            promoValue: 550,
+            promoIsGift: true,
+            pointsIfChosen: 975,
             onSlide: (_) {},
             onToggle: (_) {},
             onRestorePromo: () => restored++,
@@ -117,8 +128,8 @@ void main() {
         ),
       ),
     );
-    expect(find.text('Акция «2+1» отключена — списываем баллы'), findsOneWidget);
-    await tester.tap(find.text('Вернуть акцию'));
+    expect(find.textContaining('Баллы:'), findsOneWidget);
+    await tester.tap(find.text('🎁 Подарок'));
     expect(restored, 1);
   });
 }

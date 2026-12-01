@@ -357,6 +357,18 @@ class S {
     '«$name» акциясы өшірілді — ұпай жұмсаймыз',
   );
   static String get restorePromo => t('Вернуть акцию', 'Акцияны қайтару');
+  static String get giftOrPoints => t(
+    'Подарок и баллы не складываются — выберите одно',
+    'Сыйлық пен ұпай қосылмайды — біреуін таңдаңыз',
+  );
+  static String get promoOrPoints => t(
+    'Акция и баллы не складываются — выберите одно',
+    'Акция мен ұпай қосылмайды — біреуін таңдаңыз',
+  );
+  static String get choiceGift => t('🎁 Подарок', '🎁 Сыйлық');
+  static String get choicePromo => t('Акция', 'Акция');
+  static String get choicePoints => t('Списать баллы', 'Ұпай жұмсау');
+  static String worthBetter(String sum) => t('$sum · выгоднее', '$sum · тиімдірек');
   static String get pointsBlockedShort =>
       t('Не суммируются с акцией в заказе', 'Тапсырыстағы акциямен қосылмайды');
 

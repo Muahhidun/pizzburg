@@ -382,15 +382,9 @@ class _KaspiPaymentScreenState extends State<KaspiPaymentScreen>
               ),
               if (showQr) ...[
                 const SizedBox(height: Gap.md),
-                // Способы оплаты из гайда Kaspi: можно Gold и в рассрочку Red
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SvgPicture.asset('assets/kaspi/logo-gold.svg', height: 28),
-                    const SizedBox(width: 8),
-                    SvgPicture.asset('assets/kaspi/logo-red.svg', height: 28),
-                  ],
-                ),
+                // Способ оплаты из гайда Kaspi — только Gold: Red (рассрочку)
+                // не принимаем (Дом, 01.12.2026)
+                SvgPicture.asset('assets/kaspi/logo-gold.svg', height: 28),
               ],
               if (_localError != null) ...[
                 const SizedBox(height: Gap.lg),

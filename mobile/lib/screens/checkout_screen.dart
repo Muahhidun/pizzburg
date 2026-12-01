@@ -819,25 +819,17 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       selected: _payment == 'KASPI_ONLINE',
                       onTap: () => setState(() => _chosenPayment = 'KASPI_ONLINE'),
                       // Гайд Kaspi: если название написано текстом —
-                      // сокращённый логотип, рядом Gold и Red. Только
-                      // официальные SVG, размеры не меньше макета.
+                      // сокращённый логотип, рядом способы оплаты. Только
+                      // официальные SVG, размеры не меньше макета. Red
+                      // (рассрочку) не принимаем — значок вводил клиентов
+                      // в заблуждение (Дом, 01.12.2026), оставляем Gold
                       leading: SvgPicture.asset(
                         'assets/kaspi/logo-kaspi-circle.svg',
                         height: 28,
                       ),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SvgPicture.asset(
-                            'assets/kaspi/logo-gold.svg',
-                            height: 28,
-                          ),
-                          const SizedBox(width: 6),
-                          SvgPicture.asset(
-                            'assets/kaspi/logo-red.svg',
-                            height: 28,
-                          ),
-                        ],
+                      trailing: SvgPicture.asset(
+                        'assets/kaspi/logo-gold.svg',
+                        height: 28,
                       ),
                     ),
                   if (_availability.cashEnabled && !_prepayOnly)
