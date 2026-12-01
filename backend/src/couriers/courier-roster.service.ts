@@ -201,6 +201,10 @@ export class CourierRosterService {
     return this.registration.decide(tenantId, courierId, approve ? 'ACTIVE' : 'REJECTED', who);
   }
 
+  writeOffOld(tenantId: string, courierId: string, who: string) {
+    return this.cash.writeOffOld(tenantId, courierId, who);
+  }
+
   acceptCash(tenantId: string, courierId: string, received: number, who: string) {
     return this.cash.acceptCash(tenantId, courierId, received, who);
   }

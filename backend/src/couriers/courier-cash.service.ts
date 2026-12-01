@@ -812,6 +812,38 @@ export class CourierCashService implements OnModuleInit {
   }
 
   /**
+   * Списать старое (Дом, 01.12.2026): с курьером рассчитались вне системы —
+   * невыплаченные доставки считаем выплаченными, наличные на руках
+   * обнуляем ручной поправкой. Курьеру не пишем. Только без открытой смены.
+   */
+  async writeOffOld(tenantId: string, courierId: string, who: string) {
+    const courier = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId } });
+    if (!courier) throw new BadRequestException('Курьер не найден');
+    const open = await this.prisma.courierShift.count({ where: { courierId, endedAt: null } });
+    if (open > 0) throw new BadRequestException('Курьер на смене — сначала закройте смену');
+    const now = new Date();
+    const { earned } = await this.unsettled(courierId);
+    const held = await this.balance(courierId);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.courierPayoutLine.updateMany({ where: { courierId, settledAt: null }, data: { settledAt: now } });
+      if (held !== 0) {
+        await tx.courierCashEntry.create({
+          data: {
+            tenantId, courierId, type: 'ADJUSTMENT', status: 'CONFIRMED', amount: -held,
+            resolvedBy: who, resolvedAt: now, note: 'Рассчитались вне системы — списано',
+          },
+        });
+      }
+      await tx.courierSettlement.updateMany({
+        where: { courierId, status: 'PENDING' },
+        data: { status: 'CONFIRMED', resolvedBy: who, resolvedAt: now },
+      });
+    });
+    this.logger.log(`Списано старое: ${courier.fullName}, выплаты ${earned} ₸, наличные ${held} ₸ (${who})`);
+    return { earned, cash: held };
+  }
+
+  /**
    * Утром долгов быть не должно (Дом, 29.11.2026): кто с прошлых смен ещё
    * с наличными или ждёт расчёт — список кассирам и админам.
    */

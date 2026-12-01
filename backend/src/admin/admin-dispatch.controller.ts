@@ -164,6 +164,14 @@ export class AdminCouriersController {
     return { ok: true };
   }
 
+  /** Списать старое: рассчитались вне системы (только владелец) */
+  @Post(':id/write-off')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  writeOff(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    return this.roster.writeOffOld(actor.tenantId, id, actor.displayName);
+  }
+
   /** Кассир сам отмечает «принял наличные» — без карточки «сдаёт» */
   @Post(':id/cash/accept')
   @HttpCode(200)
