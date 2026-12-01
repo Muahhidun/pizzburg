@@ -120,8 +120,11 @@ export class WdrinkOpsService {
     }
   }
 
-  /** 21:30 — конец смены PizzBurg: сколько отдать WeDrink за день */
-  @Cron('30 21 * * *', { timeZone: DEFAULT_TIMEZONE })
+  /**
+   * 21:20 — доставка заканчивается, WeDrink начинает закрывать смену
+   * (Дом, 01.12.2026; раньше было 21:30): сколько отдать WeDrink за день
+   */
+  @Cron('20 21 * * *', { timeZone: DEFAULT_TIMEZONE })
   async settle(now = new Date()) {
     const accounts = await this.prisma.posterAccount.findMany({
       where: { kind: WDRINK_KIND },

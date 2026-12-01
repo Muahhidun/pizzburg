@@ -40,7 +40,18 @@ type SummaryOrder = {
   cancelledByName?: string | null;
   cancelReason: string | null;
   paymentRefunds: { amount: number; idempotencyKey: string }[];
+  /// Части заказа, ушедшие в кассы: sentAt — когда отправили в Poster
+  dispatches?: { sentAt: Date | null }[];
 };
+
+/**
+ * Отмена, которую кто-то видел (Дом, 01.12.2026): заказ дошёл до кассы
+ * или были деньги. Отменённые в первую минуту, до кассы и Telegram, в
+ * сводке — шум: их никто не готовил.
+ */
+export function cancelSeen(o: Pick<SummaryOrder, "paidAt" | "dispatches">) {
+  return !!o.paidAt || (o.dispatches ?? []).some((d) => d.sentAt);
+}
 
 type SummaryRefund = {
   amount: number;
@@ -73,7 +84,7 @@ export function buildDailySummary(
   dateLabel: string,
 ) {
   const done = orders.filter((o) => o.status !== "CANCELLED");
-  const cancelled = orders.filter((o) => o.status === "CANCELLED");
+  const cancelled = orders.filter((o) => o.status === "CANCELLED" && cancelSeen(o));
   const revenue = done.reduce((sum, o) => sum + o.total, 0);
   // Все оплаченные через Kaspi, включая отменённые потом: деньги
   // поступили, и с выпиской Kaspi Pay сверяется именно эта сумма.
@@ -191,6 +202,7 @@ export class DailySummaryService {
               paymentRefunds: {
                 select: { amount: true, idempotencyKey: true },
               },
+              dispatches: { select: { sentAt: true } },
             },
           }),
           this.prisma.paymentRefund.findMany({

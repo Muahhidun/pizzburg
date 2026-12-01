@@ -1059,9 +1059,12 @@ export class CourierCashService implements OnModuleInit {
     const couriers = await this.prisma.courier.findMany({
       where: {
         tenantId,
+        // Только кто работал сегодня (Дом, 01.12.2026): старые невыплаты
+        // без смены сегодня каждый вечер всплывали строкой «0 дост.,
+        // не выплачено…» у тех, с кем уже рассчитались вне системы
         OR: [
           { shifts: { some: { startedAt: { gte: since } } } },
-          { payoutLines: { some: { settledAt: null } } },
+          { settlements: { some: { createdAt: { gte: since } } } },
         ],
       },
       orderBy: { fullName: 'asc' },
