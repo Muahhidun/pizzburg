@@ -65,6 +65,7 @@ test('повреждённые или противоречивые фиксир�
 test('dispatch формирует правильный запрос Poster для двух комбо без сети и реальных заказов', async () => {
   let sent: any;
   const updates: any[] = [];
+  const options: unknown[] = [];
   const order = {
     id: 'test-order', number: 100, type: 'PICKUP', paymentMethod: 'CARD_ON_DELIVERY',
     pointsSpent: 0, promoDiscount: 0, deliveryFee: 0, comment: null, address: null,
@@ -78,7 +79,14 @@ test('dispatch формирует правильный запрос Poster дл�
   };
   const prisma = { order: { findUniqueOrThrow: async () => order }, orderDispatch: { update: async (input: any) => updates.push(input) } };
   const poster = { createIncomingOrder: async (_token: string, payload: any) => { sent = payload; return { incoming_order_id: 123 }; } };
-  const service = new OrdersService(prisma as never, poster as never, ...Array(7).fill(undefined) as [never, never, never, never, never, never, never]);
+  const telegram = {
+    notifyCashier: async (_tenant: string, _text: string, _keyboard: unknown, opts: unknown) => {
+      options.push(opts);
+      return { sent: true };
+    },
+  };
+  const service = new OrdersService(prisma as never, poster as never,
+    ...Array(7).fill(undefined) as [never, never, never, never, never, never, never], telegram as never);
   const previousDryRun = process.env.POSTER_DRY_RUN;
   // This client is a local stub with no fetch or external endpoint.
   process.env.POSTER_DRY_RUN = '0';
@@ -94,6 +102,7 @@ test('dispatch формирует правильный запрос Poster дл�
     { m: 52, a: 1 }, { m: 54, a: 2 }, { m: 55, a: 1 },
   ]);
   assert.equal(updates[0].data.status, 'SENT');
+  assert.deepEqual(options, [{ links: false, silent: true }]);
 });
 
 test('№357: чек не дошёл до Poster — касса получает весь заказ и кнопки, руководство — коротко', async () => {

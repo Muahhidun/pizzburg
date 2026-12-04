@@ -194,7 +194,7 @@ export class TelegramService {
     tenantId: string,
     text: string,
     keyboard?: InlineButton[][],
-    opts: { links?: boolean } = {},
+    opts: { links?: boolean; silent?: boolean; fallbackToOwner?: boolean } = {},
   ): Promise<{ sent: boolean; chatId?: string; messageId?: number }> {
     const s = await this.settings(tenantId);
     if (!s.enabled || !s.botToken || !s.cashierChatId) return { sent: false };
@@ -203,13 +203,16 @@ export class TelegramService {
     const { error, messageId } = await this.deliver(
       { ...s, chatId: s.cashierChatId },
       text,
-      keyboard ? { reply_markup: { inline_keyboard: keyboard } } : undefined,
+      {
+        ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
+        ...(opts.silent ? { disable_notification: true } : {}),
+      },
     );
     if (error) {
       this.logger.warn(`Телеграм кассы не принял сообщение: ${error}`);
       // Касса не узнала — пусть узнает руководство. №103 так и потерялся:
       // один сбой сети, и о заказе в группе кассиров не было ни слова.
-      if (s.chatId && s.chatId !== s.cashierChatId) {
+      if (opts.fallbackToOwner !== false && s.chatId && s.chatId !== s.cashierChatId) {
         await this.deliver(
           s,
           `⚠️ <b>Не дошло до группы кассиров</b> (${esc(error)}):\n\n${text}`,

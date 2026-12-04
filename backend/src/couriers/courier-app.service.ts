@@ -639,7 +639,6 @@ export class CourierAppService implements OnModuleInit {
     if (!done) return this.me(actor);
     await this.afterTrip(actor, task.shiftId, now);
     await this.event(actor, taskId, 'DELIVERED', lat != null ? { lat, lng } : undefined);
-    await this.reportWait(actor, task, now, cfg.arrivedWaitNotifyMin);
     await this.warnBatchOrder(actor, task, now, cfg.batchOrderWarnMin);
     await this.notices?.closed(taskId);
     await this.alerts?.batchDone(task.batchId);
@@ -900,39 +899,6 @@ export class CourierAppService implements OnModuleInit {
       .coordsOf(tenantSlug, addr.street ?? '', addr.house ?? '')
       .catch(() => null);
     return point ? { ...addr, ...point } : addr;
-  }
-
-  /**
-   * Клиент долго не выходил — сообщение только админам (Дом, 28.11.2026):
-   * кассирам это засоряет группу. Время до «Я на месте» — езда курьера,
-   * после — ожидание клиента.
-   */
-  private async reportWait(
-    actor: CourierActorValue,
-    task: { id: string; pickedUpAt: Date | null; order?: { number: number } | null; external?: unknown },
-    deliveredAt: Date,
-    thresholdMin: number,
-  ) {
-    if (thresholdMin <= 0) return;
-    const arrived = await this.prisma.deliveryTaskEvent.findFirst({
-      where: { taskId: task.id, type: 'ARRIVED' },
-      select: { at: true, meta: true },
-    });
-    if (!arrived) return;
-    const waited = Math.round((deliveredAt.getTime() - arrived.at.getTime()) / 60_000);
-    if (waited < thresholdMin) return;
-    const drove = task.pickedUpAt
-      ? Math.round((arrived.at.getTime() - task.pickedUpAt.getTime()) / 60_000)
-      : null;
-    const verified = (arrived.meta as any)?.verified !== false;
-    await this.telegram.notify(
-      actor.tenantId,
-      `⏳ <b>№${orderOf(task).number}: курьер ждал клиента ${waited} мин</b>\n` +
-        `${esc(shortName(actor.courier.fullName))} на месте с ${hm(arrived.at)}` +
-        (drove != null ? `, доехал за ${drove} мин` : '') +
-        `, отдал в ${hm(deliveredAt)}` +
-        (verified ? '' : '\nАдрес без координат — место не проверено'),
-    );
   }
 
   /** Второй заказ связки закрывается только после первого */

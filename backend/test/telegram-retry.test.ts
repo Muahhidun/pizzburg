@@ -19,7 +19,7 @@ function serviceWith(responses: (() => Response | never)[]) {
     order: { findMany: async () => [] },
   };
   const service = new TelegramService(prisma as never);
-  const bodies: { chat_id: string; text: string }[] = [];
+  const bodies: { chat_id: string; text: string; disable_notification?: boolean; reply_markup?: unknown }[] = [];
   let i = 0;
   service.retryDelaysMs = [0, 0];
   service.fetchImpl = (async (_url: string, init: RequestInit) => {
@@ -53,6 +53,22 @@ test('ошибку самого сообщения не повторяем, а �
   assert.equal(bodies[1].chat_id, 'OWNER');
   assert.match(bodies[1].text, /Не дошло до группы кассиров/);
   assert.match(bodies[1].text, /Новый заказ №103/);
+});
+
+test('тихая карточка заказа сохраняет кнопки; обычное напоминание со звуком', async () => {
+  const { service, bodies } = serviceWith([ok]);
+  const keyboard = [[{ text: 'Принять', callback_data: 'accept' }]];
+  await service.notifyCashier('t1', 'Новый заказ', keyboard, { silent: true });
+  await service.notifyCashier('t1', 'Заказ ждёт принятия');
+  assert.equal(bodies[0].disable_notification, true);
+  assert.deepEqual(bodies[0].reply_markup, { inline_keyboard: keyboard });
+  assert.equal(bodies[1].disable_notification, undefined);
+});
+
+test('вызов только для кассы не отправляет ранний дубль админам при ошибке', async () => {
+  const { service, bodies } = serviceWith([badChat]);
+  await service.notifyCashier('t1', 'Нет курьера', undefined, { fallbackToOwner: false });
+  assert.deepEqual(bodies.map((body) => body.chat_id), ['CASH']);
 });
 
 test('после трёх неудач сдаёмся', async () => {

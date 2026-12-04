@@ -142,7 +142,11 @@ test('итог дописывается в оба сообщения трево�
   const prisma: any = {
     deliveryTaskEvent: {
       findMany: async () => [event],
-      update: async ({ data }: any) => (updates.push(data), Object.assign(event, data)),
+      updateMany: async ({ data }: any) => {
+        updates.push(data);
+        Object.assign(event, data);
+        return { count: 1 };
+      },
     },
   };
   const telegram: any = { call: async (_t: string, method: string, p: any) => (calls.push({ method, ...p }), { error: null }) };
@@ -219,6 +223,64 @@ test('долго в пути: курьеру приходит напоминан
   assert.equal(await s.check(NOW), 1);
   assert.equal(sent.length, 1);
   assert.match(sent[0], /^555:⏰ <b>№1492: вы уже долго в пути/);
+});
+
+test('тревоги: кассе сразу, админам через 5 минут по ещё активным заказам', async () => {
+  const ready = (id: string, number: number) => ({
+    id, kind: 'DELIVERY', status: 'READY', createdAt: ago(45), pickedUpAt: null,
+    order: { number, createdAt: ago(45), scheduledAt: null },
+  });
+  const tasks = [ready('a', 41), ready('b', 42), ready('c', 43),
+    { ...ready('d', 44), status: 'PICKED_UP', pickedUpAt: ago(24) }];
+  const events = new Map<string, any>();
+  const cashier: string[] = [];
+  const admin: string[] = [];
+  const recorded = {
+    findFirst: async ({ where }: any) => events.get(`${where.taskId}:${where.type}`) ?? null,
+    findUnique: async ({ where }: any) => events.get(where.id) ?? null,
+    create: async ({ data }: any) => {
+      const id = `${data.taskId}:${data.type}`;
+      const event = { ...data, id };
+      events.set(id, event);
+      return event;
+    },
+    update: async ({ where, data }: any) => Object.assign(events.get(where.id), data),
+    updateMany: async ({ where, data }: any) => {
+      const event = events.get(where.id);
+      if (event.meta !== where.meta.equals) return { count: 0 };
+      Object.assign(event, data);
+      return { count: 1 };
+    },
+  };
+  const service = new CourierAlertsService({
+    dispatchDevice: { findMany: async () => [{ venueId: 'v', tenantId: 't', tenant: { settings: {} } }] },
+    courierShift: { findMany: async () => [] },
+    deliveryTask: { findMany: async () => tasks },
+    deliveryTaskEvent: recorded,
+  } as never, {
+    linkOrders: async (_: string, text: string) => text,
+    notifyCashier: async (_: string, text: string) => {
+      cashier.push(text);
+      return { sent: true, chatId: 'cash', messageId: cashier.length };
+    },
+    notify: async (_: string, text: string) => {
+      admin.push(text);
+      return { sent: true, chatId: 'admin', messageId: admin.length };
+    },
+  } as never);
+
+  await service.check(NOW);
+  assert.equal(cashier.length, 4);
+  tasks[0].status = 'ASSIGNED';
+  await service.check(ago(-4));
+  assert.equal(admin.length, 0);
+  await service.check(ago(-5));
+  await service.check(ago(-6));
+  assert.equal(admin.length, 2);
+  assert.match(admin[0], /№44 в пути/);
+  assert.match(admin[1], /№42, №43/);
+  assert.doesNotMatch(admin.join('\n'), /№41/);
+  assert.deepEqual(events.get('d:ALERT_ON_WAY').meta.messages.map((m: any) => m.chatId), ['cash', 'admin']);
 });
 
 import { CourierAppService } from '../src/couriers/courier-app.service';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isSeparate, netting, settlementOffset, settlementText } from '../src/couriers/courier-cash.service';
+import { CourierCashService, isSeparate, netting, settlementOffset, settlementText } from '../src/couriers/courier-cash.service';
 
 const plain = (v: string) => v.replace(/\s/g, ' ');
 
@@ -37,4 +37,25 @@ test('старые расчёты с зачётом закрываются ка�
   // курьер сдавал разницу: зачтён весь заработок
   assert.equal(settlementOffset({ earned: 9600, venuePays: 0 }), 9600);
   assert.ok(!isSeparate({ earned: 10_400, courierPays: 0, venuePays: 2102 }));
+});
+
+test('сводка курьеров включает длительное ожидание после отметки у клиента', async () => {
+  const now = new Date('2026-12-04T18:00:00Z');
+  const waits = [3, 5, 12].map((minutes) => ({
+    order: { number: 100 + minutes },
+    deliveredAt: now,
+    courier: { fullName: 'Иванов Иван' },
+    events: [{ at: new Date(now.getTime() - minutes * 60_000) }],
+  }));
+  const service = new CourierCashService({
+    courier: { findMany: async () => [{ id: 'c', fullName: 'Иванов Иван' }] },
+    courierPayoutLine: { count: async () => 3, aggregate: async () => ({ _sum: { amount: 0 } }) },
+    courierCashEntry: { aggregate: async () => ({ _sum: { amount: 0 } }) },
+    courierSettlement: { findFirst: async () => null },
+    deliveryTask: { findMany: async ({ where }: any) => where.events ? waits : [] },
+  } as never, {} as never, {} as never, {} as never);
+  const summary = await service.dailyReport('t', now, 5);
+  assert.match(summary!, /Ожидание клиента от 5 мин · случаев 2/);
+  assert.match(summary!, /№112: 12 мин[^\n]*\n• №105: 5 мин/);
+  assert.doesNotMatch(summary!, /№103/);
 });

@@ -35,6 +35,7 @@ export interface AlertTask {
 
 /** Предзаказ считаем «оформленным» за час до нужного времени */
 const PREORDER_LEAD_MS = 60 * 60_000;
+const ADMIN_ALERT_DELAY_MS = 5 * 60_000;
 
 export function orderClockStart(order: { createdAt: Date; scheduledAt: Date | null }): Date {
   if (!order.scheduledAt) return order.createdAt;
@@ -138,7 +139,7 @@ export class CourierAlertsService {
     };
   }
 
-  @Cron('15 * * * * *')
+  @Cron('15 * * * * *', { waitForCompletion: true })
   async tick() {
     try {
       await this.check();
@@ -159,6 +160,7 @@ export class CourierAlertsService {
     for (const v of venues) {
       const cfg = courierSettings(v.tenant.settings);
       const ctx = await this.venueContext(v.venueId);
+      const noCourierForAdmin: { eventId: string; number: string }[] = [];
       const tasks = await this.prisma.deliveryTask.findMany({
         where: {
           venueId: v.venueId,
@@ -194,25 +196,38 @@ export class CourierAlertsService {
         const type = `ALERT_${alert}`;
         const already = await this.prisma.deliveryTaskEvent.findFirst({
           where: { taskId: t.id, type },
-          select: { id: true },
+          select: { id: true, at: true, meta: true },
         });
-        if (already) continue;
+        if (already) {
+          const meta = already.meta as AlertMeta | null;
+          if (
+            meta?.adminPending &&
+            !meta.resolvedAt &&
+            now.getTime() - already.at.getTime() >= ADMIN_ALERT_DELAY_MS &&
+            await this.updateAlertMeta(already.id, meta, { ...meta, adminPending: false })
+          ) {
+            if (alert === 'NO_COURIER') {
+              noCourierForAdmin.push({ eventId: already.id, number: view.number });
+            } else {
+              await this.notifyAdminAlert(v.tenantId, already.id);
+            }
+          }
+          continue;
+        }
         const event = await this.prisma.deliveryTaskEvent.create({
-          data: { tenantId: v.tenantId, taskId: t.id, type, actor: 'SYSTEM' },
+          data: { tenantId: v.tenantId, taskId: t.id, type, actor: 'SYSTEM', at: now },
         });
         // Ссылки на номер ставим один раз: тот же текст потом дополняем итогом
         const text = await this.telegram.linkOrders(v.tenantId, alertText(alert, t, now, ctx.waitingNames));
-        const sentTo = [
-          await this.telegram.notifyCashier(v.tenantId, text, undefined, { links: false }),
-          await this.telegram.notify(v.tenantId, text),
-        ];
-        const messages = sentTo
-          .filter((r) => r.sent && r.chatId && r.messageId)
-          .map((r) => ({ chatId: r.chatId!, messageId: r.messageId! }));
-        if (messages.length) {
-          const meta: AlertMeta = { text, messages };
-          await this.prisma.deliveryTaskEvent.update({ where: { id: event.id }, data: { meta } });
-        }
+        const cashier = await this.telegram.notifyCashier(v.tenantId, text, undefined, {
+          links: false,
+          fallbackToOwner: false,
+        });
+        const messages = cashier.sent && cashier.chatId && cashier.messageId
+          ? [{ chatId: cashier.chatId, messageId: cashier.messageId }]
+          : [];
+        const meta: AlertMeta = { text, messages, adminPending: true };
+        await this.prisma.deliveryTaskEvent.update({ where: { id: event.id }, data: { meta } });
         // Курьера спрашиваем раньше тревоги (askCouriers); старое
         // напоминание — только если вопроса почему-то не было
         if (alert === 'ON_WAY') {
@@ -224,8 +239,52 @@ export class CourierAlertsService {
         }
         sent++;
       }
+      if (noCourierForAdmin.length === 1) {
+        await this.notifyAdminAlert(v.tenantId, noCourierForAdmin[0].eventId);
+      } else if (noCourierForAdmin.length > 1) {
+        const orders = noCourierForAdmin.map(({ number }) => `№${esc(number)}`).join(', ');
+        await this.telegram.notify(v.tenantId,
+          `🚨 <b>Нет свободных курьеров · заказов ${noCourierForAdmin.length}</b>\n` +
+          `Всё ещё ждут курьера: ${orders}.`,
+        );
+      }
     }
     return sent;
+  }
+
+  private async updateAlertMeta(id: string, previous: AlertMeta, meta: AlertMeta) {
+    const changed = await this.prisma.deliveryTaskEvent.updateMany({
+      where: { id, meta: { equals: previous } },
+      data: { meta },
+    });
+    return changed.count > 0;
+  }
+
+  private async notifyAdminAlert(tenantId: string, id: string) {
+    const event = await this.prisma.deliveryTaskEvent.findUnique({ where: { id }, select: { meta: true } });
+    const meta = event?.meta as AlertMeta | null;
+    if (!meta || meta.resolvedAt) return;
+    const sent = await this.telegram.notify(tenantId, meta.text);
+    if (!sent.sent || !sent.chatId || !sent.messageId) return;
+    const message = { chatId: sent.chatId, messageId: sent.messageId };
+    const current = await this.prisma.deliveryTaskEvent.findUnique({ where: { id }, select: { meta: true } });
+    const latest = current?.meta as AlertMeta | null;
+    if (latest?.resolvedAt && latest.outcome) {
+      await this.editAlertMessage(tenantId, message, `${latest.text}\n\n${latest.outcome}`);
+    } else if (latest) {
+      await this.updateAlertMeta(id, latest, { ...latest, messages: [...latest.messages, message] });
+    }
+  }
+
+  private async editAlertMessage(tenantId: string, message: AlertMeta['messages'][number], text: string) {
+    const { error } = await this.telegram.call(tenantId, 'editMessageText', {
+      chat_id: message.chatId,
+      message_id: message.messageId,
+      text,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    });
+    if (error) this.logger.warn(`Тревога в Телеграме не обновилась: ${error}`);
   }
 
   /**
@@ -424,16 +483,9 @@ export class CourierAlertsService {
     const meta = event?.meta as AlertMeta | null;
     if (!event || !meta?.messages?.length || meta.resolvedAt) return;
     const next: AlertMeta = { ...meta, text: `${meta.text}\n${line}` };
-    await this.prisma.deliveryTaskEvent.update({ where: { id: event.id }, data: { meta: next } });
+    if (!await this.updateAlertMeta(event.id, meta, next)) return;
     for (const m of meta.messages) {
-      const { error } = await this.telegram.call(event.tenantId, 'editMessageText', {
-        chat_id: m.chatId,
-        message_id: m.messageId,
-        text: next.text,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-      });
-      if (error) this.logger.warn(`Ответ курьера под тревогой не дописан: ${error}`);
+      await this.editAlertMessage(event.tenantId, m, next.text);
     }
   }
 
@@ -469,19 +521,12 @@ export class CourierAlertsService {
         order: { createdAt: view.createdAt, scheduledAt: view.scheduledAt },
       });
       if (!line) continue;
+      // Помечаем и при ошибке Telegram: иначе правка повторялась бы каждую минуту.
+      const next: AlertMeta = { ...meta, adminPending: false, resolvedAt: now.toISOString(), outcome: line };
+      if (!await this.updateAlertMeta(e.id, meta, next)) continue;
       for (const m of meta.messages) {
-        const { error } = await this.telegram.call(e.tenantId, 'editMessageText', {
-          chat_id: m.chatId,
-          message_id: m.messageId,
-          text: `${meta.text}\n\n${line}`,
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-        });
-        if (error) this.logger.warn(`Итог тревоги №${view.number} не дописан: ${error}`);
+        await this.editAlertMessage(e.tenantId, m, `${meta.text}\n\n${line}`);
       }
-      // Помечаем и при ошибке: иначе будем стучаться в Телеграм каждую минуту
-      const next: AlertMeta = { ...meta, resolvedAt: now.toISOString(), outcome: line };
-      await this.prisma.deliveryTaskEvent.update({ where: { id: e.id }, data: { meta: next } });
       done++;
     }
     return done;
@@ -494,6 +539,8 @@ const ALERT_TYPES = ['ALERT_NO_COURIER', 'ALERT_NOT_READY', 'ALERT_ON_WAY'];
 type AlertMeta = {
   text: string;
   messages: { chatId: string; messageId: number }[];
+  /** В старых тревогах поля нет: их уже отправили в оба чата. */
+  adminPending?: boolean;
   resolvedAt?: string;
   outcome?: string;
 };

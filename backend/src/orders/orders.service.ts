@@ -1131,7 +1131,7 @@ export class OrdersService {
           order.tenantId,
           newOrderMessage(order, liveItems),
           actionsButton(order.id),
-          { links: false },
+          { links: false, silent: order.scheduledAt == null },
         );
         // Запоминаем, где лежит сообщение: «№N» в других сообщениях бота
         // будет вести прямо на него

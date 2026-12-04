@@ -1014,8 +1014,9 @@ export class CourierCashService implements OnModuleInit {
         select: { id: true, settings: true },
       });
       for (const t of tenants) {
-        if (now.getHours() !== courierSettings(t.settings).dailyReportHour) continue;
-        const text = await this.dailyReport(t.id, now);
+        const cfg = courierSettings(t.settings);
+        if (now.getHours() !== cfg.dailyReportHour) continue;
+        const text = await this.dailyReport(t.id, now, cfg.arrivedWaitNotifyMin);
         if (!text) continue;
         await this.telegram.notifyCashier(t.id, text, undefined, { links: false });
         await this.telegram.notify(t.id, text);
@@ -1085,7 +1086,7 @@ export class CourierCashService implements OnModuleInit {
     return closed;
   }
 
-  async dailyReport(tenantId: string, now = new Date()): Promise<string | null> {
+  async dailyReport(tenantId: string, now: Date, minWait: number): Promise<string | null> {
     const since = new Date(now);
     since.setHours(0, 0, 0, 0);
     const couriers = await this.prisma.courier.findMany({
@@ -1127,15 +1128,52 @@ export class CourierCashService implements OnModuleInit {
       rows.push(`• <b>${esc(shortName(c.fullName))}</b>: ${today} дост.${owed} — ${state}`);
     }
     // Довозы — отдельной строкой: по ним видно, кто ошибается при сборке
-    const extra = await this.prisma.deliveryTask.findMany({
-      where: { tenantId, kind: 'EXTRA_TRIP', createdAt: { gte: since }, status: { not: 'CANCELLED' } },
-      select: { extraReason: true, external: true, order: { select: { number: true } } },
-    });
+    const [extra, waitSummary] = await Promise.all([
+      this.prisma.deliveryTask.findMany({
+        where: { tenantId, kind: 'EXTRA_TRIP', createdAt: { gte: since }, status: { not: 'CANCELLED' } },
+        select: { extraReason: true, external: true, order: { select: { number: true } } },
+      }),
+      this.doorWaitSummary(tenantId, since, now, minWait),
+    ]);
     const extraLine = extra.length
       ? `\n\n↩️ Довозов: ${extra.length}\n` +
         extra.map((e) => `• №${orderOf(e).number}: ${esc(e.extraReason ?? '')}`).join('\n')
       : '';
-    return `📊 <b>Курьеры за день</b> · доставок ${totalDeliveries}\n${rows.join('\n')}${extraLine}`;
+    return `📊 <b>Курьеры за день</b> · доставок ${totalDeliveries}\n${rows.join('\n')}${extraLine}${waitSummary}`;
+  }
+
+  /** Ожидание завершённых доставок по отметкам «Я на месте» и «Доставлен». */
+  private async doorWaitSummary(tenantId: string, since: Date, now: Date, minWait: number) {
+    if (minWait <= 0) return '';
+    const tasks = await this.prisma.deliveryTask.findMany({
+      where: {
+        tenantId,
+        status: 'DELIVERED',
+        handoffMethod: { in: ['BUTTON', 'CODE', 'NO_CODE'] },
+        deliveredAt: { gte: since, lte: now },
+        events: { some: { type: 'ARRIVED' } },
+      },
+      select: {
+        deliveredAt: true,
+        order: { select: { number: true } },
+        external: true,
+        courier: { select: { fullName: true } },
+        events: { where: { type: 'ARRIVED' }, select: { at: true }, orderBy: { at: 'asc' }, take: 1 },
+      },
+    });
+    const waits = tasks.flatMap((task) => {
+      const arrivedAt = task.events[0]?.at;
+      if (!arrivedAt || !task.deliveredAt) return [];
+      const minutes = Math.round((task.deliveredAt.getTime() - arrivedAt.getTime()) / 60_000);
+      return minutes >= minWait ? [{ task, minutes }] : [];
+    }).sort((a, b) => b.minutes - a.minutes);
+    if (waits.length === 0) return '';
+    const rows = waits.slice(0, 10).map(({ task, minutes }) => {
+      const courier = task.courier ? ` · ${esc(shortName(task.courier.fullName))}` : '';
+      return `• №${esc(orderOf(task).number)}: ${minutes} мин${courier}`;
+    });
+    const rest = waits.length > rows.length ? `\nЕщё случаев: ${waits.length - rows.length}` : '';
+    return `\n\n⏳ <b>Ожидание клиента от ${minWait} мин · случаев ${waits.length}</b>\n${rows.join('\n')}${rest}`;
   }
 
   // ─── Вспомогательное ───────────────────────────────────────────
