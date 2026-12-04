@@ -71,7 +71,7 @@ Map<String, String> get _stageLabels => {
   // подтверждение. Карточка в каталоге и экран заказа должны говорить
   // одно и то же.
   'NEW': S.statusNew,
-  'ACCEPTED': S.stageAccepted,
+  'ACCEPTED': S.statusAccepted,
   'COOKING': S.statusCooking,
   'READY': S.statusReady,
   'ON_WAY': S.statusOnWay,
@@ -1112,7 +1112,9 @@ class _ActiveOrderCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.colors;
-    final status = order['status']?.toString() ?? 'NEW';
+    final status = order['deliveryReady'] == true
+        ? 'READY'
+        : order['status']?.toString() ?? 'NEW';
     // Нехватка позиции ждать не может: у человека пять минут на ответ, а
     // пуши на iOS у нас не работают вовсе. Карточка на главном — самый
     // надёжный способ, которым он об этом узнает.

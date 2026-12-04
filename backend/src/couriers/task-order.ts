@@ -165,13 +165,11 @@ export function byLateness<T extends { createdAt?: Date; order?: OurOrder | null
 export const PREORDER_LEAD_MS = 60 * 60_000;
 
 /**
- * С какого момента заказ нужен раздаче (27.11.2026). Обычный и
- * сегодняшний предзаказ — сразу, как кассир принял (у предзаказа срок всё
- * равно по времени клиента). Предзаказ, оформленный раньше сегодняшнего
- * дня, — за час до доставки: вчерашняя плитка висела бы на раздаче всю ночь.
+ * Заказ на день оформления нужен раздаче сразу после принятия.
+ * У заказа на другой день плитка появляется за час до доставки.
  */
-export function releaseAt(createdAt: Date, scheduledAt: Date | null, dayStart: Date): Date {
-  if (!scheduledAt || createdAt >= dayStart) return createdAt;
+export function releaseAt(createdAt: Date, scheduledAt: Date | null): Date {
+  if (!scheduledAt || createdAt >= startOfDay(scheduledAt)) return createdAt;
   return new Date(scheduledAt.getTime() - PREORDER_LEAD_MS);
 }
 

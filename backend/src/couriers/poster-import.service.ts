@@ -213,7 +213,7 @@ export class PosterImportService {
           else if (![2, 3].includes(num(io.service_mode))) why.вЗале++;
           else {
             const c = posterTime(io.created_at) ?? now;
-            const r = releaseAt(c, preorderAt(io, c), dayStart);
+            const r = releaseAt(c, preorderAt(io, c));
             if (r < since) why.старые++;
             else if (r > now) why.предзаказЖдёт++;
           }
@@ -230,7 +230,7 @@ export class PosterImportService {
         if (mode !== 2 && mode !== 3) continue;
         const createdAt = posterTime(io.created_at) ?? now;
         const scheduledAt = preorderAt(io, createdAt);
-        const release = releaseAt(createdAt, scheduledAt, dayStart);
+        const release = releaseAt(createdAt, scheduledAt);
         if (release < since || release > now) continue;
 
         const res = await this.importOne(tenantId, venueId, acc.id, acc.token, io, createdAt, scheduledAt, mode === 2, now);

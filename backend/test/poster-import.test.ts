@@ -179,12 +179,11 @@ test('предзаказ: время доставки и когда он нуж�
   assert.equal(preorderAt({ delivery_time: '2026-11-26 20:40:00' }, created), null);
   assert.equal(preorderAt({ delivery_time: '0000-00-00 00:00:00' }, created), null);
   assert.equal(preorderAt({}, created), null);
-  const today = new Date(2026, 10, 27);
-  assert.deepEqual(releaseAt(created, new Date(2026, 10, 27, 13, 30), today), new Date(2026, 10, 27, 12, 30));
+  assert.deepEqual(releaseAt(created, new Date(2026, 10, 27, 13, 30)), new Date(2026, 10, 27, 12, 30));
   // Сегодняшний предзаказ — сразу
   const morning = new Date(2026, 10, 27, 9, 0);
-  assert.deepEqual(releaseAt(morning, new Date(2026, 10, 27, 18, 0), today), morning);
-  assert.deepEqual(releaseAt(created, null, today), created);
+  assert.deepEqual(releaseAt(morning, new Date(2026, 10, 27, 18, 0)), morning);
+  assert.deepEqual(releaseAt(created, null), created);
 });
 
 test('предзаказ со вчера попадает на раздачу за час до доставки, срок — время клиента', async () => {
@@ -283,6 +282,7 @@ test('наш предзаказ со вчера: плитка за час до �
     { id: 'pre', tenantId: 't', type: 'DELIVERY', paymentMethod: 'CASH', total: 5000, createdAt: new Date(2026, 10, 24, 20, 0), scheduledAt: new Date(2026, 10, 25, 13, 30) },
     // вчера 20:00 на сегодня 15:00 — ещё рано
     { id: 'later', tenantId: 't', type: 'DELIVERY', paymentMethod: 'KASPI', total: 3000, createdAt: new Date(2026, 10, 24, 20, 0), scheduledAt: new Date(2026, 10, 25, 15, 0) },
+    { id: 'tomorrow', tenantId: 't', type: 'DELIVERY', paymentMethod: 'CASH', total: 3000, createdAt: new Date(2026, 10, 25, 12, 0), scheduledAt: new Date(2026, 10, 26, 11, 0) },
     // обычный сегодняшний
     { id: 'now', tenantId: 't', type: 'PICKUP', paymentMethod: 'CASH', total: 2000, createdAt: new Date(2026, 10, 25, 12, 50), scheduledAt: null },
   ];

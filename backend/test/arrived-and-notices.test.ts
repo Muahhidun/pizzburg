@@ -86,9 +86,24 @@ function world(tasks: any[], orderStatus = 'ACCEPTED', settings: any = {}) {
   };
   const notifications: any = {
     sendOrderEvent: async (id: string, build: any, data: any) => events.push(`${id}:${data.type}:${build('ru').title}`),
+    sendOrderStatus: async (id: string, status: string) => events.push(`${id}:${status}`),
   };
   return { s: new CustomerNoticesService(prisma, orders, notifications), moves, events, tasks, order };
 }
+
+test('«Готов» на раздаче уведомляет клиента доставки, пока заказ ждёт выезда', async () => {
+  const w = world([
+    { id: 'a', status: 'ASSIGNED' },
+    { id: 'b', status: 'NEW' },
+    { id: 'c', status: 'READY', kind: 'PICKUP' },
+    { id: 'external', status: 'READY', orderId: null },
+  ]);
+  for (const task of w.tasks) await w.s.ready(task.id);
+  w.order.status = 'ON_WAY';
+  await w.s.ready('a');
+  assert.deepEqual(w.events, ['o-a:READY']);
+  assert.deepEqual(w.moves, []);
+});
 
 test('«Забрал» одиночный — клиенту «едет к вам»', async () => {
   const w = world([{ id: 'a', status: 'PICKED_UP', batchId: null, batchSeq: null }]);

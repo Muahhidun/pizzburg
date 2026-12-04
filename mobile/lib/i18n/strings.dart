@@ -74,6 +74,8 @@ class S {
 
   // ── Заказы ──
   static String get statusNew => t('Ждём подтверждения', 'Растауды күтудеміз');
+  static String get statusAccepted =>
+      t('Заказ принят', 'Тапсырыс қабылданды');
   static String get statusCooking =>
       t('Готовим ваш заказ', 'Тапсырысыңызды дайындап жатырмыз');
   static String get statusReady => t('Готов', 'Дайын');
@@ -563,7 +565,17 @@ class S {
   );
 
   // ── Экран заказа ──
+  static String get statusReadyDelivery =>
+      t('Заказ готов', 'Тапсырыс дайын');
   static String get statusReadyPickup => t('Готов к выдаче', 'Беруге дайын');
+  static String get readyDeliveryHint => t(
+    'Статус обновится, когда курьер поедет к вам.',
+    'Курьер сізге жолға шыққанда, тапсырыс күйі жаңартылады.',
+  );
+  static String get onWayDeliveryHint => t(
+    'Курьер забрал ваш заказ и едет к вам.',
+    'Курьер тапсырысыңызды алып, сізге келе жатыр.',
+  );
   static String get statusCancelledOrder =>
       t('Заказ отменён', 'Тапсырыс тоқтатылды');
   static String get passedToCashier => t(

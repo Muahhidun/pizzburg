@@ -13,7 +13,7 @@ import { courierSettings, queueOrderBy } from './courier-settings';
 import { DispatchDeviceValue, hashDeviceToken } from './dispatch-device.guard';
 import { createQrToken } from './dispatch-qr';
 import { shortName } from './names';
-import { externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt, startOfDay } from './task-order';
+import { externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
 import { formatAddress } from './courier-app.service';
 import { completeDelivery } from './delivery-completion';
 import { CourierAlertsService } from './courier-alerts.service';
@@ -29,7 +29,7 @@ import { NotificationsService } from '../notifications/notifications.service';
  * «Готов». Это единственное действие раздачи; дальше заказ ведут
  * курьер и система.
  *
- * Этапы 1–3 не трогают Order.status: клиент ничего нового не видит.
+ * Готовность доставки для клиента берётся из плитки раздачи.
  */
 
 /** Сколько секунд после «Готов» раздача может нажать «Отменить» */
@@ -89,7 +89,6 @@ export class DispatchBoardService {
 
   async syncVenue(venueId: string, now = new Date()) {
     const since = new Date(now.getTime() - BOARD_HORIZON_MS);
-    const dayStart = startOfDay(now);
     const fresh = (
       await this.prisma.order.findMany({
         where: {
@@ -113,7 +112,7 @@ export class DispatchBoardService {
           scheduledAt: true,
         },
       })
-    ).filter((o) => releaseAt(o.createdAt, o.scheduledAt, dayStart) <= now);
+    ).filter((o) => releaseAt(o.createdAt, o.scheduledAt) <= now);
     if (fresh.length > 0) {
       await this.prisma.deliveryTask.createMany({
         data: fresh.map((o) => ({
@@ -366,6 +365,7 @@ export class DispatchBoardService {
     if (changed.count > 0) {
       await this.event(device.tenantId, taskId, 'READY', `DEVICE:${device.id}`);
       if (task.kind === 'PICKUP') await this.pickupReady(task.orderId, true);
+      if (task.kind === 'DELIVERY' && task.orderId) void this.notices?.ready(taskId);
       await this.assignment.assignVenue(device.venueId);
     }
     return { status: 'READY' as const };
@@ -375,7 +375,6 @@ export class DispatchBoardService {
    * Самовывоз (Дом, 28.11.2026): «Готов» на планшете — клиенту пуш «Готов
    * к выдаче», заказ в приложении в статусе «Готов». «Не готово» молча
    * возвращает «Готовится»: второй пуш «ещё не готов» только смутил бы.
-   * Доставкой статусы клиенту пока не шлём — сначала обкатаем на самовывозе.
    */
   private async pickupReady(orderId: string | null, ready: boolean) {
     if (!orderId) return;

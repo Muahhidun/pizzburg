@@ -1879,13 +1879,26 @@ export class OrdersService {
       include: {
         items: true,
         dispatches: { include: { posterAccount: { select: { name: true } } } },
+        deliveryTasks: {
+          where: { kind: 'DELIVERY', status: { in: ['READY', 'ASSIGNED', 'PICKED_UP'] } },
+          select: { id: true },
+          take: 1,
+        },
       },
     });
     if (!o) throw new NotFoundException("Заказ не найден");
     // Лимит обращений отдаём вместе со статусом: экран заказа его и так
     // опрашивает, а кнопка «Написать нам» должна знать своё состояние
     // до нажатия, а не после отказа (DECISIONS §12.21).
-    return { ...o, messages: await this.messages.state(orderId) };
+    const { deliveryTasks, ...order } = o;
+    return {
+      ...order,
+      deliveryReady:
+        order.type === 'DELIVERY' &&
+        (order.status === 'ACCEPTED' || order.status === 'COOKING') &&
+        deliveryTasks.length > 0,
+      messages: await this.messages.state(orderId),
+    };
   }
 }
 

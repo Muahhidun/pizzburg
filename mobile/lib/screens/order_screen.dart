@@ -39,27 +39,10 @@ class _OrderScreenState extends State<OrderScreen> {
   bool _answering = false;
   int _lastStage = -1;
 
-  /// Только два этапа — ровно столько, сколько мы знаем на самом деле.
-  ///
-  /// Poster по своему API отдаёт три состояния входящего заказа: новый,
-  /// принят, отклонён. Готовку, выдачу и «курьер в пути» никто не
-  /// проставляет: заставлять кассира отмечать их вручную — добавить ей
-  /// работы ради шкалы. Обещать клиенту этапы, до которых заказ никогда не
-  /// дойдёт, хуже, чем честно сказать «принят, ждите».
-  static List<(String, String)> get _stages => [
-    ('NEW', S.statusNew),
-    ('ACCEPTED', S.statusCooking),
-  ];
-
-  static Map<String, String> get _headlines => {
-    'NEW': S.statusNew,
-    'ACCEPTED': S.statusCooking,
-    'COOKING': S.statusCooking,
-    'READY': S.statusReadyPickup,
-    'ON_WAY': S.statusOnWay,
-    'DELIVERED': S.statusDelivered,
-    'CANCELLED': S.statusCancelledOrder,
-  };
+  String _visibleStatus(Map<String, dynamic>? order) =>
+      order?['deliveryReady'] == true
+      ? 'READY'
+      : order?['status']?.toString() ?? 'NEW';
 
   @override
   void initState() {
@@ -193,7 +176,7 @@ class _OrderScreenState extends State<OrderScreen> {
     try {
       final data = await api.orderStatus(widget.order.id);
       if (!mounted) return;
-      final stage = _stageIndex(data['status']?.toString() ?? 'NEW');
+      final stage = _stageIndex(_visibleStatus(data), data['type'] == 'PICKUP');
       // Переход на следующий этап — маджентовый момент: он единственный,
       // ради чего этот экран держат открытым.
       if (_lastStage >= 0 && stage > _lastStage) Haptics.success();
@@ -234,12 +217,13 @@ class _OrderScreenState extends State<OrderScreen> {
     } catch (_) {}
   }
 
-  int _stageIndex(String status) {
-    if (status == 'NEW') return 0;
-    // Всё, что дальше приёма, показываем как «принят»: кухня и доставка до
-    // нас не отчитываются, а откатывать шкалу назад нельзя.
-    return 1;
-  }
+  int _stageIndex(String status, bool pickup) => switch (status) {
+    'NEW' => 0,
+    'READY' => 2,
+    'ON_WAY' => 3,
+    'DELIVERED' => pickup ? 2 : 3,
+    _ => 1,
+  };
 
   bool _sendingMessage = false;
 
@@ -438,9 +422,32 @@ class _OrderScreenState extends State<OrderScreen> {
     // первую секунду показывался как «Заказ отправлен». Выглядело так,
     // будто история пересчитывается заново при каждом открытии.
     final loaded = _data != null;
-    final status = _data?['status']?.toString() ?? 'NEW';
-    final current = _stageIndex(status);
+    final status = _visibleStatus(_data);
+    final pickup = _data?['type'] == 'PICKUP';
+    final readyLabel = pickup ? S.statusReadyPickup : S.statusReadyDelivery;
+    final stages = [
+      S.statusNew,
+      S.statusAccepted,
+      readyLabel,
+      if (!pickup) S.statusOnWay,
+    ];
+    final current = _stageIndex(status, pickup);
     final cancelled = status == 'CANCELLED';
+    final headline = switch (status) {
+      'ACCEPTED' || 'COOKING' => S.statusAccepted,
+      'READY' => readyLabel,
+      'ON_WAY' => S.statusOnWay,
+      'DELIVERED' => S.statusDelivered,
+      'CANCELLED' => S.statusCancelledOrder,
+      _ => S.statusNew,
+    };
+    final statusHint = switch (status) {
+      'ACCEPTED' ||
+      'COOKING' => pickup ? S.acceptedPickupHint : S.acceptedDeliveryHint,
+      'READY' when !pickup => S.readyDeliveryHint,
+      'ON_WAY' => S.onWayDeliveryHint,
+      _ => null,
+    };
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: const SystemUiOverlayStyle(
@@ -495,7 +502,7 @@ class _OrderScreenState extends State<OrderScreen> {
                           ? S.onePositionMissing
                           : _cancelLeft != null
                           ? S.canStillCancel
-                          : (_headlines[status] ?? status))
+                          : headline)
                     : _loadError != null
                     ? S.loadFailed
                     : S.loading,
@@ -682,32 +689,19 @@ class _OrderScreenState extends State<OrderScreen> {
                 ),
                 const SizedBox(height: 28),
 
-                for (var i = 0; i < _stages.length; i++)
+                for (var i = 0; i < stages.length; i++)
                   _StageRow(
-                    label: _stages[i].$2,
-                    // Последний этап на шкале — «принят кухней», и дальше
-                    // мы не узнаём ничего. Пока правило было «галочка у
-                    // всего, что позади текущего», он навсегда оставался
-                    // кольцом: за ним просто нет следующего этапа. Для
-                    // человека это читается как незавершённое действие,
-                    // хотя кухня заказ уже подтвердила.
+                    label: stages[i],
                     done:
-                        i < current ||
-                        (i == current && i == _stages.length - 1),
+                        i < current || (i == current && i == stages.length - 1),
                     active: i == current,
-                    isLast: i == _stages.length - 1,
+                    isLast: i == stages.length - 1,
                   ),
 
-                // Дальше шкалы нет, поэтому вместо неё — что будет
-                // происходить. Пустое ожидание без объяснения читается как
-                // «о заказе забыли».
-                // У выданного заказа «готовят, позвоним» уже неправда
-                if (current >= 1 && status != 'DELIVERED') ...[
+                if (statusHint != null) ...[
                   const SizedBox(height: 18),
                   Text(
-                    _data?['type'] == 'PICKUP'
-                        ? S.acceptedPickupHint
-                        : S.acceptedDeliveryHint,
+                    statusHint,
                     style: TextStyle(
                       fontSize: 13.5,
                       height: 1.45,

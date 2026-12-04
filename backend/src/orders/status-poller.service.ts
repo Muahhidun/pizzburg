@@ -200,11 +200,15 @@ export class StatusPollerService {
    */
   @Cron('*/5 * * * *')
   async closeStale() {
-    const threshold = new Date(Date.now() - AUTO_CLOSE_HOURS * 60 * 60 * 1000);
+    const now = new Date();
+    const threshold = new Date(now.getTime() - AUTO_CLOSE_HOURS * 60 * 60 * 1000);
     const stale = await this.prisma.order.findMany({
       where: {
         status: { in: ['NEW', 'ACCEPTED', 'COOKING', 'READY', 'ON_WAY'] },
         updatedAt: { lt: threshold },
+        // Предзаказ №673: срок без движения отсчитываем также от времени
+        // доставки, чтобы заказ не закрылся за ночь до начала готовки.
+        OR: [{ scheduledAt: null }, { scheduledAt: { lt: threshold } }],
       },
       select: {
         id: true,
@@ -215,6 +219,7 @@ export class StatusPollerService {
         paymentMethod: true,
         paymentStatus: true,
         createdAt: true,
+        scheduledAt: true,
       },
     });
     for (const o of stale) {
@@ -224,7 +229,7 @@ export class StatusPollerService {
       // Отдали ли еду, знает только касса — спрашиваем её.
       if (o.status === 'NEW' && isPaidOnline(o)) {
         // Спрашиваем раз в 3 часа, но не дольше суток — дальше не шумим
-        if (Date.now() - o.createdAt.getTime() < 24 * 60 * 60 * 1000) {
+        if (now.getTime() - (o.scheduledAt ?? o.createdAt).getTime() < 24 * 60 * 60 * 1000) {
           await this.askAboutStalePaid(o);
         }
         continue;

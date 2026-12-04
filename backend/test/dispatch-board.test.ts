@@ -57,12 +57,19 @@ function fixture(task: any) {
 }
 
 test('«Готов» переводит плитку и пишет событие; повтор не ломает', async () => {
-  const f = fixture({ id: 'k1', venueId: 'v1', kind: 'DELIVERY', status: 'NEW', readyAt: null });
-  await f.service.markReady(f.device, 'k1');
+  const f = fixture({ id: 'k1', venueId: 'v1', kind: 'DELIVERY', status: 'NEW', readyAt: null, orderId: 'o1' });
+  const notices: string[] = [];
+  const { prisma, assignment } = f.service as any;
+  const service = new DispatchBoardService(prisma, assignment, null as any,
+    undefined, undefined, undefined, undefined, {
+      ready: async (id: string) => { notices.push(id); },
+    } as any);
+  await service.markReady(f.device, 'k1');
   assert.equal(f.task.status, 'READY');
   assert.ok(f.task.readyAt instanceof Date);
-  await f.service.markReady(f.device, 'k1');
+  await service.markReady(f.device, 'k1');
   assert.equal(f.events.filter((e) => e.type === 'READY').length, 1);
+  assert.deepEqual(notices, ['k1']);
   // «Готов» сразу запускает раздачу заказов курьерам этой точки
   assert.deepEqual(f.assigned, ['v1']);
 });

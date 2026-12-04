@@ -7,8 +7,8 @@ import { PrismaService } from '../prisma/prisma.service';
 /**
  * Статусы доставки для клиента от курьерского модуля (Дом, 28.11.2026).
  *
- * Громко — три сообщения на заказ: «Принят» (его шлёт касса, не мы),
- * «Курьер забрал заказ и едет к вам» и «Курьер приехал». «Доставлен» —
+ * Уведомления доставки: «Принят» (от кассы), «Готов»,
+ * «Курьер забрал ваш заказ и едет к вам» и «Курьер приехал». «Доставлен» —
  * тихо: заказ закрывается, кэшбэк начисляется сразу, а клиент и так знает,
  * что получил еду. Раньше заказ на доставку закрывался сам через три часа.
  *
@@ -27,6 +27,21 @@ export class CustomerNoticesService {
     @Optional() private readonly orders?: OrdersService,
     @Optional() private readonly notifications?: NotificationsService,
   ) {}
+
+  /** «Готов» на раздаче. Сам экран заказа читает готовность из плитки. */
+  async ready(taskId: string) {
+    await this.safe(async () => {
+      const task = await this.load(taskId);
+      if (!task || !this.on(task) || !['READY', 'ASSIGNED'].includes(task.status)) return;
+      const order = await this.prisma.order.findUnique({
+        where: { id: task.orderId! },
+        select: { status: true },
+      });
+      if (order?.status === 'ACCEPTED' || order?.status === 'COOKING') {
+        await this.notifications?.sendOrderStatus(task.orderId!, 'READY');
+      }
+    }, taskId);
+  }
 
   /** «Забрал»: курьер едет — кроме второго в связке, пока первый в пути */
   async pickedUp(taskIds: string[]) {

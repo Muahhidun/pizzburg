@@ -14,7 +14,12 @@ function setup(orders: Record<string, unknown>[]) {
   const owner: string[] = [];
   const prisma = {
     order: {
-      findMany: async () => orders,
+      findMany: async ({ where }: { where: { OR?: { scheduledAt: null | { lt: Date } }[] } }) =>
+        orders.filter((o) => !where.OR || where.OR.some(({ scheduledAt }) =>
+          scheduledAt === null
+            ? o.scheduledAt == null
+            : o.scheduledAt instanceof Date && o.scheduledAt < scheduledAt.lt,
+        )),
       update: async (a: unknown) => touched.push(a),
     },
   };
@@ -61,4 +66,17 @@ test('наличные, не принят — отменяем как раньш
     ['o2', 'DELIVERED', 'AUTO'],
   ]);
   assert.equal(s.cashier.length, 0);
+});
+
+test('предзаказ не закрывается до трёх часов после выбранного времени', async () => {
+  const now = Date.now();
+  const scheduled = (id: string, hours: number) => order({
+    id,
+    status: 'ACCEPTED',
+    createdAt: new Date(now - 25 * 3_600_000),
+    scheduledAt: new Date(now + hours * 3_600_000),
+  });
+  const s = setup([scheduled('tomorrow', 12), scheduled('due', -2), scheduled('stale', -4)]);
+  await s.svc.closeStale();
+  assert.deepEqual(s.statuses.map(([id, status]) => [id, status]), [['stale', 'DELIVERED']]);
 });

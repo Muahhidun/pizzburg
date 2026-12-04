@@ -9,8 +9,13 @@ test('статус READY учитывает доставку и самовыво
   });
   assert.deepEqual(orderStatusNotification(42, 'READY', 'DELIVERY'), {
     title: 'Заказ №42',
-    body: 'Готов и скоро отправится к вам',
+    body: 'Ваш заказ готов и ждёт курьера',
   });
+});
+
+test('выезд курьера сообщает о статусе без оценки времени', () => {
+  assert.equal(orderStatusNotification(42, 'ON_WAY', 'DELIVERY').body,
+    'Курьер забрал ваш заказ и едет к вам');
 });
 
 test('финальные статусы имеют понятный клиенту текст', () => {
