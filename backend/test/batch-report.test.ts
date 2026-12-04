@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { batchReportText, BatchLeg } from '../src/couriers/courier-alerts.service';
+import { batchReportText, BatchLeg, CourierAlertsService } from '../src/couriers/courier-alerts.service';
 import { tripStats, ReportTask } from '../src/couriers/courier-report.service';
 
 const T = (hhmm: string) => new Date(`2026-11-28T${hhmm}:00+05:00`);
@@ -16,19 +16,39 @@ const leg = (over: Partial<BatchLeg>): BatchLeg => ({
   ...over,
 });
 
-test('связка: одно сообщение — по каждому заказу и вся поездка', () => {
+test('связка на 31 минуту: сообщение содержит оба заказа и всю поездку', () => {
   const text = batchReportText(
     [
       leg({}),
-      leg({ number: 308, batchSeq: 2, orderAt: T('17:45'), deliveredAt: T('18:25') }),
+      leg({ number: 308, batchSeq: 2, orderAt: T('17:45'), deliveredAt: T('18:33') }),
     ],
     'Әбенов Марлен',
   )!;
   assert.match(text, /Связка №305 \+ №308/);
   assert.match(text, /Забрал в 18:02/);
   assert.match(text, /№305 — отдан в 18:14: 12 мин в пути, с оформления 34 мин/);
-  assert.match(text, /№308 — отдан в 18:25: 11 мин после первого, с оформления 40 мин/);
-  assert.match(text, /Вся поездка: 23 мин/);
+  assert.match(text, /№308 — отдан в 18:33: 19 мин после первого, с оформления 48 мин/);
+  assert.match(text, /Вся поездка: 31 мин/);
+});
+
+test('связки на 21 и 30 минут без нулевых этапов не дают отчёта', () => {
+  for (const deliveredAt of [T('18:23'), T('18:32')]) {
+    assert.equal(batchReportText([
+      leg({ orderAt: T('17:08') }),
+      leg({ number: 308, batchSeq: 2, scheduledAt: T('18:40'), deliveredAt }),
+    ], null), null);
+  }
+});
+
+test('нулевое время любого этапа даёт отчёт даже при короткой поездке', () => {
+  const second = { number: 308, batchSeq: 2 };
+  const nearlySimultaneous = new Date(T('18:14').getTime() + 10_000);
+  assert.match(batchReportText([
+    leg({}), leg({ ...second, deliveredAt: nearlySimultaneous }),
+  ], null)!, /0 мин после первого/);
+  assert.match(batchReportText([
+    leg({ deliveredAt: T('18:02') }), leg(second),
+  ], null)!, /0 мин в пути/);
 });
 
 test('связка ещё в пути — сообщения нет', () => {
@@ -38,12 +58,41 @@ test('связка ещё в пути — сообщения нет', () => {
   );
 });
 
-test('второй не доставлен — так и пишем', () => {
+test('в отчёте о долгой связке указываем причину недоставки', () => {
   const text = batchReportText(
-    [leg({}), leg({ number: 308, batchSeq: 2, status: 'FAILED', deliveredAt: null, failedReason: 'не открыли' })],
+    [leg({ deliveredAt: T('18:33') }), leg({ number: 308, batchSeq: 2, status: 'FAILED', deliveredAt: null, failedReason: 'не открыли' })],
     null,
   )!;
   assert.match(text, /№308 — не доставлен: не открыли/);
+});
+
+test('итог связки уходит в обе группы только при отклонении и один раз', async () => {
+  const pair = [leg({}), leg({ number: 308, batchSeq: 2, deliveredAt: T('18:32') })];
+  let recorded = false;
+  const sent: string[] = [];
+  const service = new CourierAlertsService({
+    deliveryTask: {
+      findMany: async () => pair.map((l) => ({
+        ...l, id: String(l.number), tenantId: 'test',
+        order: { number: l.number, createdAt: l.orderAt, scheduledAt: l.scheduledAt },
+      })),
+    },
+    deliveryTaskEvent: {
+      findFirst: async () => recorded ? { id: 'sent' } : null,
+      create: async () => { recorded = true; },
+    },
+  } as never, {
+    notify: async () => sent.push('админы'),
+    notifyCashier: async () => sent.push('кассиры'),
+  } as never);
+
+  await service.batchDone('pair');
+  assert.deepEqual(sent, []);
+  assert.equal(recorded, false);
+  pair[1].deliveredAt = T('18:33');
+  await service.batchDone('pair');
+  await service.batchDone('pair');
+  assert.deepEqual(sent, ['админы', 'кассиры']);
 });
 
 const task = (over: Partial<ReportTask>): ReportTask => ({

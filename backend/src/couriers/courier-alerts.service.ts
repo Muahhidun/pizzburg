@@ -317,9 +317,8 @@ export class CourierAlertsService {
   }
 
   /**
-   * Связка закрыта целиком — один отчёт в группу админов. Кассирам не
-   * шлём: им это засоряет группу. Повтор безопасен — событие на первом
-   * заказе связки.
+   * После закрытия связки сообщаем админам и кассирам об отклонениях.
+   * Повторную отправку гасит событие на первом заказе связки.
    */
   async batchDone(batchId: string | null | undefined) {
     if (!batchId) return;
@@ -355,7 +354,10 @@ export class CourierAlertsService {
       await this.prisma.deliveryTaskEvent.create({
         data: { tenantId: first.tenantId, taskId: first.id, type: 'BATCH_REPORT', actor: 'SYSTEM' },
       });
-      await this.telegram.notify(first.tenantId, text);
+      await Promise.all([
+        this.telegram.notify(first.tenantId, text),
+        this.telegram.notifyCashier(first.tenantId, text),
+      ]);
     } catch (e) {
       this.logger.warn(`Отчёт о связке не ушёл: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -601,10 +603,8 @@ export type BatchLeg = {
 };
 
 /**
- * Одно сообщение на связку, когда она закрыта целиком (Дом, 28.11.2026):
- * по каждому заказу — когда отдан, сколько ехал и сколько прошло с
- * оформления; второй — от «Доставлен» по первому; и вся поездка. По нему
- * видно, выгодно ли возить по два. null — связка ещё в пути.
+ * Отчёт после закрытия связки: хотя бы один этап занял 0 минут либо
+ * вся поездка — больше 30 минут. Сравниваем те же минуты, что в сообщении.
  */
 export function batchReportText(legs: BatchLeg[], courierName: string | null): string | null {
   if (legs.length < 2) return null;
@@ -617,6 +617,7 @@ export function batchReportText(legs: BatchLeg[], courierName: string | null): s
     .filter((d): d is Date => !!d)
     .sort((a, b) => a.getTime() - b.getTime())[0];
   const lines: string[] = [];
+  let hasZeroLeg = false;
   let prev: Date | null = picked ?? null;
   sorted.forEach((l, i) => {
     if (l.status !== 'DELIVERED' || !l.deliveredAt) {
@@ -625,7 +626,9 @@ export function batchReportText(legs: BatchLeg[], courierName: string | null): s
       );
       return;
     }
-    const leg = prev ? `${minutes(prev, l.deliveredAt)} мин ${i === 0 ? 'в пути' : 'после первого'}` : null;
+    const legMinutes = prev ? minutes(prev, l.deliveredAt) : null;
+    if (legMinutes === 0) hasZeroLeg = true;
+    const leg = legMinutes === null ? null : `${legMinutes} мин ${i === 0 ? 'в пути' : 'после первого'}`;
     const since = l.scheduledAt
       ? `предзаказ к ${hm(l.scheduledAt)}`
       : `с оформления ${minutes(l.orderAt, l.deliveredAt)} мин`;
@@ -636,12 +639,14 @@ export function batchReportText(legs: BatchLeg[], courierName: string | null): s
     .map((l) => l.deliveredAt)
     .filter((d): d is Date => !!d)
     .sort((a, b) => b.getTime() - a.getTime())[0];
+  const tripMinutes = picked && lastDone ? minutes(picked, lastDone) : null;
+  if (!hasZeroLeg && (tripMinutes === null || tripMinutes <= 30)) return null;
   const who = courierName ? ` · ${esc(shortName(courierName))}` : '';
   return (
     `🚗 <b>Связка ${sorted.map((l) => `№${l.number}`).join(' + ')}</b>${who}\n` +
     (picked ? `Забрал в ${hm(picked)}\n` : '') +
     lines.join('\n') +
-    (picked && lastDone ? `\n<b>Вся поездка: ${minutes(picked, lastDone)} мин</b>` : '')
+    (tripMinutes === null ? '' : `\n<b>Вся поездка: ${tripMinutes} мин</b>`)
   );
 }
 
