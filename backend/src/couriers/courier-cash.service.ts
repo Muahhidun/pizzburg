@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Courier, Prisma } from '@prisma/client';
+import { AvailabilityService } from '../availability/availability.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { esc, TelegramService } from '../telegram/telegram.service';
 import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
@@ -10,6 +11,8 @@ import { courierSettings } from './courier-settings';
 import { shortName } from './names';
 import { cashStates } from './courier-history';
 import { orderOf } from './task-order';
+import { localDayStartUtc, localYmd } from './delivery-forecast.service';
+import { addDaysYmd } from './forecast';
 
 /**
  * Наличка курьеров и расчёт в конце смены (docs/COURIER_SYSTEM_SPEC.md §8).
@@ -66,6 +69,17 @@ export function handoverLines(rows: HandoverOrder[], amount: number): string {
 }
 
 const tenge = (n: number) => `${n.toLocaleString('ru-RU')} ₸`;
+
+/** Общие отрезки поездки по связке в дороге считаются один раз. */
+export function courierRoadTime(intervals: (readonly [number, number])[]) {
+  let total = 0;
+  let through = 0;
+  for (const [start, end] of [...intervals].sort(([a], [b]) => a - b)) {
+    total += Math.max(end - Math.max(through, start), 0);
+    through = Math.max(through, end);
+  }
+  return total;
+}
 
 type CashOrder = {
   taskId: string;
@@ -166,6 +180,7 @@ export class CourierCashService implements OnModuleInit {
     private readonly telegram: TelegramService,
     private readonly updates: TelegramUpdatesService,
     private readonly assignment: AssignmentService,
+    private readonly availability: AvailabilityService,
   ) {}
 
   onModuleInit() {
@@ -937,6 +952,17 @@ export class CourierCashService implements OnModuleInit {
     if (!done) return false;
     await this.closeCard(tenantId, s.cardChatId, s.cardMessageId, `✅ Рассчитались: ${esc(who)}`);
     await this.assignment.sendToCourier(tenantId, s.courier.telegramUserId, '✅ Расчёт за смену закрыт. Спасибо!');
+    try {
+      const tenant = await this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { settings: true } });
+      const shift = s.shiftId && await this.prisma.courierShift.findUnique({
+        where: { id: s.shiftId },
+        select: { startedAt: true },
+      });
+      const { timezone } = this.availability.localTime(tenant.settings, now);
+      await this.sendDailyReport(tenantId, tenant.settings, localYmd(shift ? shift.startedAt : s.createdAt, timezone), now);
+    } catch (e) {
+      this.logger.error(`Итог дня по курьерам: ${e instanceof Error ? e.message : String(e)}`);
+    }
     return true;
   }
 
@@ -1005,24 +1031,94 @@ export class CourierCashService implements OnModuleInit {
     }
   }
 
-  /** Раз в час проверяем, не пора ли отправить итог дня (час — в настройках) */
-  @Cron('0 0 * * * *')
+  /** Запасной проход на случай, если последний расчёт закрыли до конца работы или Telegram не ответил. */
+  @Cron('0 * * * * *')
   async dailyReportTick(now = new Date()) {
-    try {
-      const tenants = await this.prisma.tenant.findMany({
-        where: { dispatchDevices: { some: { isActive: true } } },
-        select: { id: true, settings: true },
-      });
-      for (const t of tenants) {
-        const cfg = courierSettings(t.settings);
-        if (now.getHours() !== cfg.dailyReportHour) continue;
-        const text = await this.dailyReport(t.id, now, cfg.arrivedWaitNotifyMin);
-        if (!text) continue;
-        await this.telegram.notifyCashier(t.id, text, undefined, { links: false });
-        await this.telegram.notify(t.id, text);
+    const tenants = await this.prisma.tenant.findMany({
+      where: { dispatchDevices: { some: { isActive: true } } },
+      select: { id: true, settings: true },
+    });
+    for (const t of tenants) {
+      try {
+        const { timezone, ymd } = this.availability.localTime(t.settings, now);
+        await this.sendDailyReport(t.id, t.settings, ymd, now);
+        // Последний расчёт или подтверждение сдачи иногда заканчивается после полуночи.
+        if (now.getTime() - localDayStartUtc(ymd, timezone).getTime() < 6 * 3_600_000) {
+          await this.sendDailyReport(t.id, t.settings, addDaysYmd(ymd, -1), now);
+        }
+      } catch (e) {
+        this.logger.error(`Итог дня по курьерам: ${e instanceof Error ? e.message : String(e)}`);
       }
-    } catch (e) {
-      this.logger.error(`Итог дня по курьерам: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  private async sendDailyReport(tenantId: string, settings: unknown, date: string, now: Date) {
+    const { timezone } = this.availability.localTime(settings, now);
+    const cfg = courierSettings(settings);
+    const since = localDayStartUtc(date, timezone);
+    const end = localDayStartUtc(addDaysYmd(date, 1), timezone);
+    const hours = this.availability.hoursOn(settings, new Date(since.getTime() + 12 * 3_600_000));
+    const closing = hours.length
+      ? Math.max(...hours.map(([, to]) => {
+          const [h, m] = to.split(':').map(Number);
+          return h * 60 + m;
+        }))
+      : cfg.dailyReportHour * 60;
+    if (now.getTime() < since.getTime() + closing * 60_000) return;
+
+    const [admin, cashier] = await Promise.all([
+      this.telegram.adminChatId(tenantId),
+      this.telegram.cashierTargetChat(tenantId),
+    ]);
+    const chats = [...new Set([admin, cashier].filter((chat): chat is string => !!chat))];
+    if (chats.length === 0) return;
+    const sent = await this.prisma.courierDayReport.findMany({
+      where: { tenantId, date, chatId: { in: chats } },
+      select: { chatId: true },
+    });
+    const remaining = chats.filter((chatId) => !sent.some((s) => s.chatId === chatId));
+    if (remaining.length === 0) return;
+
+    const shifts = await this.prisma.courierShift.findMany({
+      where: { tenantId, startedAt: { gte: since, lt: end } },
+      select: { id: true, courierId: true, endedAt: true },
+    });
+    if (!shifts.length || shifts.some((shift) => !shift.endedAt)) return;
+    const shiftIds = shifts.map((shift) => shift.id);
+    const courierIds = [...new Set(shifts.map((shift) => shift.courierId))];
+    const during = { gte: since, lt: end };
+    const [unpaid, unresolved, pendingCash] = await Promise.all([
+      this.prisma.courierPayoutLine.count({
+        where: { tenantId, settledAt: null, OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, courierId: { in: courierIds }, createdAt: during }] },
+      }),
+      this.prisma.courierSettlement.count({
+        where: {
+          tenantId,
+          status: 'PENDING',
+          OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, courierId: { in: courierIds }, createdAt: during }],
+        },
+      }),
+      this.prisma.courierCashEntry.count({
+        where: { tenantId, courierId: { in: courierIds }, type: 'HANDED_IN', status: 'PENDING' },
+      }),
+    ]);
+    if (unpaid || unresolved || pendingCash) return;
+
+    const report = await this.dailyReport(tenantId, now, cfg.arrivedWaitNotifyMin, since, end, shiftIds, date);
+    if (!report) return;
+    for (const chatId of remaining) {
+      await this.prisma.$transaction(async (tx) => {
+        const key = { tenantId, date, chatId };
+        const lockKey = `courier-day-report:${tenantId}:${date}:${chatId}`;
+        const [lock] = await tx.$queryRaw<{ locked: boolean }[]>`
+          SELECT pg_try_advisory_xact_lock(hashtext(${lockKey})) AS locked
+        `;
+        if (!lock.locked || await tx.courierDayReport.findUnique({ where: { tenantId_date_chatId: key } })) return;
+        const sent = chatId === admin
+          ? await this.telegram.notify(tenantId, report)
+          : await this.telegram.notifyCashier(tenantId, report, undefined, { links: false, fallbackToOwner: false });
+        if (sent.sent) await tx.courierDayReport.create({ data: key });
+      }, { timeout: 20_000 });
     }
   }
 
@@ -1086,71 +1182,88 @@ export class CourierCashService implements OnModuleInit {
     return closed;
   }
 
-  async dailyReport(tenantId: string, now: Date, minWait: number): Promise<string | null> {
-    const since = new Date(now);
-    since.setHours(0, 0, 0, 0);
-    const couriers = await this.prisma.courier.findMany({
-      where: {
-        tenantId,
-        // Только кто работал сегодня (Дом, 01.12.2026): старые невыплаты
-        // без смены сегодня каждый вечер всплывали строкой «0 дост.,
-        // не выплачено…» у тех, с кем уже рассчитались вне системы
-        OR: [
-          { shifts: { some: { startedAt: { gte: since } } } },
-          { settlements: { some: { createdAt: { gte: since } } } },
-        ],
-      },
-      orderBy: { fullName: 'asc' },
-    });
+  async dailyReport(tenantId: string, now: Date, minWait: number, since: Date, end: Date, shiftIds: string[], date: string) {
+    const during = { gte: since, lt: end };
+    const [couriers, tasks, payouts, settlements, waitSummary] = await Promise.all([
+      this.prisma.courier.findMany({
+        where: { tenantId, shifts: { some: { id: { in: shiftIds } } } },
+        select: { id: true, fullName: true },
+        orderBy: { fullName: 'asc' },
+      }),
+      this.prisma.deliveryTask.findMany({
+        where: {
+          tenantId,
+          kind: { in: ['DELIVERY', 'EXTRA_TRIP'] },
+          OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, deliveredAt: during }],
+          status: { in: ['DELIVERED', 'FAILED'] },
+        },
+        select: {
+          kind: true, status: true, courierId: true, pickedUpAt: true, deliveredAt: true,
+          pickupMethod: true, handoffMethod: true,
+          order: { select: { createdAt: true, scheduledAt: true } },
+        },
+      }),
+      this.prisma.courierPayoutLine.findMany({
+        where: { tenantId, OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, createdAt: during }] },
+        select: { courierId: true, amount: true, settledAt: true },
+      }),
+      this.prisma.courierSettlement.findMany({
+        where: { tenantId, status: 'CONFIRMED', OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, createdAt: during }] },
+        select: { courierId: true, venuePays: true, earned: true },
+      }),
+      this.doorWaitSummary(tenantId, since, now, minWait, shiftIds, end),
+    ]);
     if (couriers.length === 0) return null;
 
-    const rows: string[] = [];
-    let totalDeliveries = 0;
-    for (const c of couriers) {
-      const [today, open, held, settlement] = await Promise.all([
-        this.prisma.courierPayoutLine.count({
-          where: { courierId: c.id, createdAt: { gte: since }, type: { in: ['DELIVERY', 'EXTRA_TRIP'] } },
-        }),
-        this.unsettled(c.id),
-        this.balance(c.id),
-        this.prisma.courierSettlement.findFirst({
-          where: { courierId: c.id, createdAt: { gte: since } },
-          orderBy: { createdAt: 'desc' },
-        }),
-      ]);
-      totalDeliveries += today;
-      const state = settlement
-        ? { PENDING: 'расчёт ждёт кассира', CONFIRMED: 'рассчитались', DISPUTED: 'расчёт не сошёлся' }[settlement.status]
-        : 'смену не закрыл (закроется ночью сама)';
-      const owed = open.earned > 0 || held > 0
-        ? ` · не выплачено ${tenge(open.earned)}, на руках ${tenge(held)}`
-        : '';
-      rows.push(`• <b>${esc(shortName(c.fullName))}</b>: ${today} дост.${owed} — ${state}`);
-    }
-    // Довозы — отдельной строкой: по ним видно, кто ошибается при сборке
-    const [extra, waitSummary] = await Promise.all([
-      this.prisma.deliveryTask.findMany({
-        where: { tenantId, kind: 'EXTRA_TRIP', createdAt: { gte: since }, status: { not: 'CANCELLED' } },
-        select: { extraReason: true, external: true, order: { select: { number: true } } },
-      }),
-      this.doorWaitSummary(tenantId, since, now, minWait),
-    ]);
-    const extraLine = extra.length
-      ? `\n\n↩️ Довозов: ${extra.length}\n` +
-        extra.map((e) => `• №${orderOf(e).number}: ${esc(e.extraReason ?? '')}`).join('\n')
+    const delivered = tasks.filter((t) => t.kind === 'DELIVERY' && t.status === 'DELIVERED');
+    const extras = tasks.filter((t) => t.kind === 'EXTRA_TRIP' && t.status === 'DELIVERED');
+    const failed = tasks.filter((t) => t.status === 'FAILED').length;
+    const withTiming = [...delivered, ...extras].filter((t) =>
+      t.pickupMethod && t.pickupMethod !== 'DISPATCH' && t.handoffMethod !== 'DISPATCH'
+      && t.pickedUpAt && t.deliveredAt && t.deliveredAt >= t.pickedUpAt,
+    );
+    const minutes = (ms: number) => Math.round(ms / 60_000);
+    const rows = couriers.map((c) => {
+      const count = delivered.filter((t) => t.courierId === c.id).length;
+      const extraCount = extras.filter((t) => t.courierId === c.id).length;
+      const earned = payouts.filter((p) => p.courierId === c.id).reduce((sum, p) => sum + p.amount, 0);
+      const paid = settlements.filter((s) => s.courierId === c.id).reduce((sum, s) => sum + s.venuePays, 0);
+      const intervals = withTiming.filter((t) => t.courierId === c.id)
+        .map((t) => [t.pickedUpAt!.getTime(), t.deliveredAt!.getTime()] as const);
+      const road = intervals.length ? `${minutes(courierRoadTime(intervals))} мин в пути` : 'время в пути не отмечено';
+      return `• <b>${esc(shortName(c.fullName))}</b> · ${count} дост.${extraCount ? ` · довозов ${extraCount}` : ''} · ` +
+        `${road} · начислено ${tenge(earned)}, выдано ${tenge(paid)}`;
+    });
+    const timing = (label: string, times: number[]) => times.length > 0
+      ? `\n${label}: в среднем ${minutes(times.reduce((a, b) => a + b, 0) / times.length)} мин, ` +
+        `быстрее всего ${minutes(Math.min(...times))} мин, дольше всего ${minutes(Math.max(...times))} мин (${times.length} заказов)`
       : '';
-    return `📊 <b>Курьеры за день</b> · доставок ${totalDeliveries}\n${rows.join('\n')}${extraLine}${waitSummary}`;
+    const timedDeliveries = withTiming.filter((t) => t.kind === 'DELIVERY');
+    const roadTiming = timing('От «Забрал» до «Доставлен»',
+      timedDeliveries.map((t) => t.deliveredAt!.getTime() - t.pickedUpAt!.getTime()));
+    const orderTiming = timing('От оформления до доставки, обычные заказы',
+      timedDeliveries.filter((t) => t.order && !t.order.scheduledAt && t.order.createdAt <= t.deliveredAt!)
+        .map((t) => t.deliveredAt!.getTime() - t.order!.createdAt.getTime()));
+    const earned = payouts.reduce((sum, p) => sum + p.amount, 0);
+    const due = payouts.filter((p) => !p.settledAt).reduce((sum, p) => sum + p.amount, 0);
+    const paid = settlements.reduce((sum, s) => sum + s.venuePays, 0);
+    const offset = settlements.reduce((sum, s) => sum + settlementOffset(s), 0);
+    return `📊 <b>Курьеры за день · ${date.split('-').reverse().join('.')}</b>\n` +
+      `Курьеров ${couriers.length} · доставок ${delivered.length} · довозов ${extras.length} · не вручено ${failed}\n` +
+      `${rows.join('\n')}\n\nНачислено ${tenge(earned)} · выдано ${tenge(paid)} · осталось выплатить ${tenge(due)}` +
+      `${offset ? ` · зачтено ${tenge(offset)}` : ''}${roadTiming}${orderTiming}${waitSummary}`;
   }
 
   /** Ожидание завершённых доставок по отметкам «Я на месте» и «Доставлен». */
-  private async doorWaitSummary(tenantId: string, since: Date, now: Date, minWait: number) {
+  private async doorWaitSummary(tenantId: string, since: Date, now: Date, minWait: number, shiftIds: string[], end: Date) {
     if (minWait <= 0) return '';
     const tasks = await this.prisma.deliveryTask.findMany({
       where: {
         tenantId,
         status: 'DELIVERED',
         handoffMethod: { in: ['BUTTON', 'CODE', 'NO_CODE'] },
-        deliveredAt: { gte: since, lte: now },
+        OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, deliveredAt: { gte: since, lt: end } }],
+        deliveredAt: { lte: now },
         events: { some: { type: 'ARRIVED' } },
       },
       select: {

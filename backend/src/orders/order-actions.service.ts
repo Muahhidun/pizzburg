@@ -18,6 +18,7 @@ import {
 import { CancelReasonsService } from './cancel-reasons.service';
 import { newOrderMessage, OrdersService } from './orders.service';
 import { ShortageService } from './shortage.service';
+import { OrderFulfillmentService } from './order-fulfillment.service';
 
 /**
  * Кнопки под сообщением о заказе в группе кассиров.
@@ -54,6 +55,7 @@ export class OrderActionsService {
     private readonly orders: OrdersService,
     private readonly shortage: ShortageService,
     private readonly cancelReasons: CancelReasonsService,
+    private readonly fulfillment: OrderFulfillmentService,
   ) {}
 
   async handle(tenantId: string, q: Press, who: string) {
@@ -110,8 +112,12 @@ export class OrderActionsService {
     try {
       switch (step) {
         case 'm':
-          await setKeyboard(menuKeyboard(order.id, accepted));
+          await setKeyboard(menuKeyboard(order.id, accepted, ['ACCEPTED', 'COOKING', 'READY'].includes(order.status)));
           return toast('');
+        case 'f':
+          return toast(await this.fulfillment.start(tenantId, order.id, String(msg.chat.id), String(q.from.id), who));
+        case 'fc':
+          return toast(await this.fulfillment.confirm(tenantId, order.id, arg, String(msg.chat.id), String(q.from.id), msg.message_id, who));
         case 'x':
           await setKeyboard(actionsButton(order.id, accepted));
           return toast('');

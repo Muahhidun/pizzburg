@@ -35,7 +35,7 @@ function setup(message: Record<string, unknown> | null) {
       return { ok: true };
     },
   };
-  const service = new TelegramRepliesService(prisma as never, telegram as never, messages as never);
+  const service = new TelegramRepliesService(prisma as never, telegram as never, messages as never, {} as never, { addressReply: async () => false } as never);
   // Курьерский модуль апдейты не берёт — всё идёт в ответы кассира
   const moduleUpdates = { dispatch: async () => false };
   const controller = new TelegramRepliesController(prisma as never, service, moduleUpdates as never);

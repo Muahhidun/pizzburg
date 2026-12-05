@@ -20,7 +20,7 @@ test('данные всех кнопок укладываются в 64 байт
   const items = Array.from({ length: 40 }, (_, i) => ({ id: `i${i}`, name: `Позиция ${i}`, qty: 1 }));
   const all = [
     ...actionsButton(ID, true),
-    ...menuKeyboard(ID),
+    ...menuKeyboard(ID, true, true),
     ...shortageKeyboard(ID, items, 2 ** 40 - 1),
   ].flat();
   for (const b of all) assert.ok(Buffer.byteLength(b.callback_data) <= 64, b.callback_data);
@@ -71,7 +71,7 @@ function setup(order: Record<string, unknown>) {
     resolve: async () => 'Нет курьеров',
   };
   const svc = new OrderActionsService(
-    prisma as any, telegram as any, orders as any, shortage as any, reasons as any,
+    prisma as any, telegram as any, orders as any, shortage as any, reasons as any, {} as never,
   );
   const press = (data: string, chat = -100) =>
     svc.handle('t', { id: 'q', from: { id: 1 }, data, message: { message_id: 9, chat: { id: chat } } }, 'Айгерим');
@@ -157,7 +157,7 @@ test('ошибку сервиса показываем кассиру окном
         throw Object.assign(new Error('x'), { response: { message: '«Кухня» уже приняла заказ на планшете' } });
       },
     } as any,
-    {} as any,
+    {} as any, {} as never,
   );
   await svc.handle('t', { id: 'q', from: { id: 1 }, data: `o:sy:${ID}:1`, message: { message_id: 9, chat: { id: -100 } } }, 'Айгерим');
   const toast = calls.at(-1)!;
@@ -318,7 +318,7 @@ test('«Принять» не подтвердили за 30 с — кнопки
   const svc = new OrderActionsService(
     { order: { findFirst: async () => sent, findUnique: async () => ({ status }) } } as any,
     { call: async (_t: string, method: string, payload: any) => (calls.push({ method, payload }), { error: null }) } as any,
-    {} as any, {} as any, {} as any,
+    {} as any, {} as any, {} as any, {} as never,
   );
   const press = (data: string) =>
     svc.handle('t', { id: 'q', from: { id: 1 }, data, message: { message_id: 9, chat: { id: -100 } } }, 'Айгерим');

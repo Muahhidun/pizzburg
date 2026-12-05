@@ -18,7 +18,7 @@ export interface CourierSettings {
   cashRemindThreshold: number;
   /// Через сколько минут напомнить о неподтверждённой сдаче
   cashConfirmRemindMin: number;
-  /// Час (по времени сервера), когда в группы уходит итог дня по курьерам
+  /// Местный час подведения итогов, если на день нет расписания заведения
   dailyReportHour: number;
   /// Пауза курьера: длительность и сколько раз за смену
   pauseMin: number;

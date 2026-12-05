@@ -148,10 +148,17 @@ export function historyRows(tasks: HistoryTask[], entries: CashEntry[], onHand: 
   });
 
   const states = cashStates(rows.map((r) => (r.cash ? r.owed : 0)), onHand);
-  return rows.map(({ owed, cash, ...r }, i) => ({
+  const history = rows.map(({ owed, cash, ...r }, i) => ({
     ...r,
     cash: cash ? { ...cash, owed, state: states[i] } : null,
   }));
+  const needsAction = (r: HistoryRow) => Boolean(
+    r.cash && (r.cash.state !== 'HANDED_IN' || r.cash.paidOtherwise?.status === 'PENDING'),
+  );
+  return [
+    ...history.filter(needsAction),
+    ...history.filter((r) => !needsAction(r)),
+  ];
 }
 
 // ─── Сводка смены ────────────────────────────────────────────────

@@ -68,6 +68,17 @@ test('сдал кассиру — старые заказы «сдано», по
   assert.deepEqual(rows.map((r) => r.cash?.state), ['ON_HAND', 'HANDED_IN']);
 });
 
+test('открытая наличка поднимает заказ над более свежим; после сдачи снова по времени', () => {
+  const tasks = [
+    ourTask('online', 3, 'KASPI_ONLINE', 8000, at('17:30')),
+    ourTask('cash', 2, 'CASH', 5000, at('17:15')),
+    ourTask('older', 1, 'CASH', 4000, at('17:00')),
+  ];
+  const entries = [entry('cash', 'COLLECTED', 5000), entry('older', 'COLLECTED', 4000)];
+  assert.deepEqual(historyRows(tasks, entries, 2000).map((r) => r.id), ['cash', 'online', 'older']);
+  assert.deepEqual(historyRows(tasks, entries, 0).map((r) => r.id), ['online', 'cash', 'older']);
+});
+
 test('клиент заплатил картой, подтверждено — сдавать нечего', () => {
   const [row] = historyRows(
     [ourTask('t1', 310, 'CASH', 2940)],

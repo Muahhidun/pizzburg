@@ -138,7 +138,7 @@ const wdPart = (extra: Record<string, unknown> = {}) => ({
   id: 'part-wd', posterAccountId: 'wd', status: 'PENDING', posterOrderId: null,
   posterStatus: null, replacedOrders: [],
   posterAccount: {
-    name: 'WeDrink', kind: 'WDRINK', token: 'wdp_stub', apiUrl: 'http://stub', preorderLeadMin: 15,
+    name: 'WeDrink', kind: 'WDRINK', token: 'wdp_stub', apiUrl: 'http://stub', preorderLeadMin: 30,
   },
   ...extra,
 });
@@ -223,10 +223,12 @@ test('ошибка WDrink помечает часть FAILED, а не теряе
   assert.match(updates[0].data.error, /PRICE_MISMATCH/);
 });
 
-test('предзаказ: касса WDrink увидит его за 15 минут до времени', async () => {
+test('предзаказ: касса WDrink увидит его за 30 минут до времени', async () => {
   const created: any[] = [];
   const wdrink = { createOrder: async (_a: any, body: any) => { created.push(body); return {}; } };
-  const at = new Date(Date.now() + 2 * 60 * 60_000);
-  await dispatchWith(orderWith([wdPart()], { scheduledAt: at }), wdrink);
-  assert.equal(created[0].show_at, new Date(at.getTime() - 15 * 60_000).toISOString());
+  for (const hours of [4, 28]) {
+    const at = new Date(Date.now() + hours * 60 * 60_000);
+    await dispatchWith(orderWith([wdPart()], { scheduledAt: at }), wdrink);
+    assert.equal(created.at(-1).show_at, new Date(at.getTime() - 30 * 60_000).toISOString());
+  }
 });

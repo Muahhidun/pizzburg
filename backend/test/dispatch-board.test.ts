@@ -36,7 +36,8 @@ function fixture(task: any) {
       findFirst: async ({ where }: any) =>
         where.id === task.id && where.venueId === task.venueId ? { ...task } : null,
       updateMany: async ({ where, data }: any) => {
-        if (where.id !== task.id || (where.status && where.status !== task.status)) return { count: 0 };
+        const statusMatch = typeof where.status === 'object' ? where.status.in.includes(task.status) : !where.status || where.status === task.status;
+        if (where.id !== task.id || !statusMatch || (where.kind && where.kind !== task.kind)) return { count: 0 };
         Object.assign(task, data);
         return { count: 1 };
       },

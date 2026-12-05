@@ -89,43 +89,43 @@ export class DispatchBoardService {
 
   async syncVenue(venueId: string, now = new Date()) {
     const since = new Date(now.getTime() - BOARD_HORIZON_MS);
-    const fresh = (
-      await this.prisma.order.findMany({
-        where: {
-          venueId,
-          // Предзаказ, оформленный вчера и раньше, — по времени доставки
-          OR: [
-            { createdAt: { gt: since } },
-            { scheduledAt: { gt: since, lte: new Date(now.getTime() + PREORDER_LEAD_MS) } },
-          ],
-          // Принят на планшете Poster; дальше статусы ставит этот модуль
-          status: { in: ['ACCEPTED', 'COOKING', 'READY', 'ON_WAY'] },
-          deliveryTasks: { none: { kind: { in: ['DELIVERY', 'PICKUP'] } } },
-        },
-        select: {
-          id: true,
-          tenantId: true,
-          type: true,
-          paymentMethod: true,
-          total: true,
-          createdAt: true,
-          scheduledAt: true,
-        },
-      })
-    ).filter((o) => releaseAt(o.createdAt, o.scheduledAt) <= now);
-    if (fresh.length > 0) {
-      await this.prisma.deliveryTask.createMany({
-        data: fresh.map((o) => ({
-          tenantId: o.tenantId,
-          venueId,
-          orderId: o.id,
-          kind: o.type === 'PICKUP' ? 'PICKUP' : 'DELIVERY',
-          cashToCollect: o.type === 'DELIVERY' && o.paymentMethod === 'CASH' ? o.total : 0,
-          needsTerminal: o.type === 'DELIVERY' && o.paymentMethod === 'CARD_ON_DELIVERY',
-        })),
-        // Частичный уникальный индекс «одна основная плитка на заказ»
-        // гасит гонку двух экземпляров крона
-        skipDuplicates: true,
+    const eligible = {
+      venueId,
+      // Предзаказ, оформленный вчера и раньше, — по времени доставки.
+      OR: [
+        { createdAt: { gt: since } },
+        { scheduledAt: { gt: since, lte: new Date(now.getTime() + PREORDER_LEAD_MS) } },
+      ],
+      status: { in: ['ACCEPTED', 'COOKING', 'READY', 'ON_WAY'] },
+      deliveryTasks: { none: { kind: { in: ['DELIVERY', 'PICKUP'] } } },
+    } satisfies Prisma.OrderWhereInput;
+    const candidates = await this.prisma.order.findMany({
+      where: eligible,
+      select: { id: true, createdAt: true, scheduledAt: true },
+    });
+    const ids = candidates.filter((o) => releaseAt(o.createdAt, o.scheduledAt) <= now).map((o) => o.id);
+    let created = 0;
+    if (ids.length > 0) {
+      created = await this.prisma.$transaction(async (tx) => {
+        // Читаем тип после блокировки, если одновременно его меняют из Telegram.
+        await tx.$queryRaw`SELECT id FROM "Order" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`;
+        const fresh = await tx.order.findMany({
+          where: { ...eligible, id: { in: ids } },
+          select: { id: true, tenantId: true, type: true, paymentMethod: true, total: true, status: true },
+        });
+        const result = await tx.deliveryTask.createMany({
+          data: fresh.map((o) => ({
+            tenantId: o.tenantId,
+            venueId,
+            orderId: o.id,
+            kind: o.type,
+            ...(o.status === 'READY' ? { status: 'READY', readyAt: now } : {}),
+            cashToCollect: o.type === 'DELIVERY' && o.paymentMethod === 'CASH' ? o.total : 0,
+            needsTerminal: o.type === 'DELIVERY' && o.paymentMethod === 'CARD_ON_DELIVERY',
+          })),
+          skipDuplicates: true,
+        });
+        return result.count;
       });
     }
 
@@ -144,7 +144,7 @@ export class DispatchBoardService {
       });
       await this.event(t.tenantId, t.id, 'CANCELLED', 'SYSTEM');
     }
-    return { created: fresh.length, cancelled: cancelled.length };
+    return { created, cancelled: cancelled.length };
   }
 
   // ─── Доска ─────────────────────────────────────────────────────
@@ -359,7 +359,7 @@ export class DispatchBoardService {
       throw new BadRequestException('Заказ уже не в колонке «Новый»');
     }
     const changed = await this.prisma.deliveryTask.updateMany({
-      where: { id: taskId, status: 'NEW' },
+      where: { id: taskId, status: 'NEW', kind: task.kind },
       data: { status: 'READY', readyAt: new Date() },
     });
     if (changed.count > 0) {
@@ -410,7 +410,7 @@ export class DispatchBoardService {
       throw new BadRequestException('Курьер уже забрал заказ — вернуть в «Новый» нельзя');
     }
     const changed = await this.prisma.deliveryTask.updateMany({
-      where: { id: taskId, status: 'READY' },
+      where: { id: taskId, status: 'READY', kind: task.kind },
       data: { status: 'NEW', readyAt: null },
     });
     if (changed.count > 0) {
@@ -480,7 +480,7 @@ export class DispatchBoardService {
     await this.prisma.$transaction(async (tx) => {
       const others = await this.assertCourierHasRoom(tx, shift.courierId, taskId);
       const changed = await tx.deliveryTask.updateMany({
-        where: { id: taskId, status: before.status, courierId: before.courierId },
+        where: { id: taskId, status: before.status, courierId: before.courierId, kind: task.kind },
         data: {
           status: 'PICKED_UP',
           courierId: shift.courierId,
@@ -717,10 +717,11 @@ export class DispatchBoardService {
       throw new BadRequestException('Заказ уже закрыт');
     }
     const now = new Date();
-    await this.prisma.deliveryTask.update({
-      where: { id: taskId },
+    const changed = await this.prisma.deliveryTask.updateMany({
+      where: { id: taskId, kind: 'PICKUP', status: { in: ['NEW', 'READY'] } },
       data: { status: 'HANDED_OVER', readyAt: task.readyAt ?? now, deliveredAt: now },
     });
+    if (!changed.count) throw new BadRequestException('Заказ только что изменился, обновите экран');
     await this.event(device.tenantId, taskId, 'HANDED_OVER', `DEVICE:${device.id}`);
     return { status: 'HANDED_OVER' as const };
   }

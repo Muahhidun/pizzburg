@@ -413,7 +413,7 @@ test('автозакрытие: закрывает открытые смены, 
   const sent: string[] = [];
   const assignment: any = { sendToCourier: async (_t: string, _c: string, text: string) => sent.push(text) };
   const updates: any = { register: () => undefined };
-  const cash = new CourierCashService(prisma, {} as any, updates, assignment);
+  const cash = new CourierCashService(prisma, {} as any, updates, assignment, {} as never);
   const settled: string[] = [];
   (cash as any).createSettlement = async (_t: string, c: any, _s: string, by: string) => {
     settled.push(`${c.id}:${by}`);

@@ -26,7 +26,7 @@ function world(openShifts = 0) {
   };
   prisma.$transaction = async (fn: any) => fn(prisma);
   const assignment: any = { sendToCourier: async (_t: string, _c: string, text: string) => sent.push(text) };
-  const service = new CourierCashService(prisma, {} as any, { register: () => undefined } as any, assignment);
+  const service = new CourierCashService(prisma, {} as any, { register: () => undefined } as any, assignment, {} as never);
   return { service, lines, cash, sent };
 }
 

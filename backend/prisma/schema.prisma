@@ -51,6 +51,7 @@ model Tenant {
   courierPayoutLines     CourierPayoutLine[]
   dispatchDevices        DispatchDevice[]
   courierSettlements     CourierSettlement[]
+  courierDayReports      CourierDayReport[]
   deliveryVolumes        DeliveryVolume[]
   cashiers               Cashier[]
   courierScheduleEntries CourierScheduleEntry[]
@@ -117,7 +118,7 @@ model PosterAccount {
   kind            String  @default("POSTER")
   apiUrl          String?
   /// Предзаказ: за сколько минут до времени показать заказ на кассе WDrink
-  preorderLeadMin Int     @default(15)
+  preorderLeadMin Int     @default(30)
 
   categories Category[]
   products   Product[]
@@ -791,6 +792,7 @@ model Order {
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
+  fulfillmentChanges OrderFulfillmentChange[]
   items             OrderItem[]
   dispatches        OrderDispatch[]
   loyaltyTxns       LoyaltyTransaction[]
@@ -896,6 +898,25 @@ model WoltDriveWebhookEvent {
 
 /// Одна попытка оплаты. Повтор после истечения ссылки создаёт новую
 /// запись, поэтому история не затирается и деньги можно сверить с Kaspi.
+model OrderFulfillmentChange {
+  id               String    @id @default(cuid())
+  orderId          String
+  order            Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromType         OrderType
+  deliveryFee      Int
+  total            Int
+  address          Json?
+  chatId           String
+  userId           String
+  promptMessageId  Int?
+  confirmMessageId Int?
+  expiresAt        DateTime
+
+  @@index([chatId, promptMessageId, userId])
+  @@index([orderId])
+  @@index([expiresAt])
+}
+
 model PaymentAttempt {
   id                       String               @id @default(cuid())
   tenantId                 String
@@ -1622,6 +1643,17 @@ model CourierSettlement {
 
   @@index([courierId, status])
   @@index([tenantId, createdAt])
+}
+
+/// Подтверждение отправки итога по каждой группе.
+model CourierDayReport {
+  tenantId String
+  tenant   Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  date     String
+  chatId   String
+  sentAt   DateTime @default(now())
+
+  @@id([tenantId, date, chatId])
 }
 
 enum CourierPayoutType {

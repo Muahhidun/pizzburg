@@ -18,6 +18,7 @@ import { esc, TelegramService } from '../telegram/telegram.service';
 import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
 import { OrderMessagesService, QUICK_REPLIES } from './order-messages.service';
 import { OrderActionsService } from './order-actions.service';
+import { OrderFulfillmentService } from './order-fulfillment.service';
 
 /**
  * Секрет вебхука выводим из токена бота, а не храним отдельно: его
@@ -79,6 +80,7 @@ export class TelegramRepliesService {
     private readonly telegram: TelegramService,
     private readonly messages: OrderMessagesService,
     private readonly actions: OrderActionsService,
+    private readonly fulfillment: OrderFulfillmentService,
   ) {}
 
   async handle(tenantId: string, update: TgUpdate) {
@@ -154,6 +156,7 @@ export class TelegramRepliesService {
     if (!repliedTo || !m.text?.trim()) return;
 
     const chatId = String(m.chat.id);
+    if (m.from && await this.fulfillment.addressReply(tenantId, chatId, String(m.from.id), repliedTo, m.text)) return;
     // Ответом считаем и ответ на подсказку «Свой ответ», и прямой
     // ответ на сам вопрос клиента — кассир сделает так или иначе.
     const message = await this.prisma.orderMessage.findFirst({

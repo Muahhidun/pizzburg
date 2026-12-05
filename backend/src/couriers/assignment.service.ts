@@ -113,7 +113,7 @@ export class AssignmentService {
             data: { state: 'ASSIGNED' },
           });
           const t = await tx.deliveryTask.updateMany({
-            where: { id: task.id, status: 'READY', courierId: null },
+            where: { id: task.id, status: 'READY', courierId: null, kind: task.kind },
             data: {
               status: 'ASSIGNED',
               courierId: shift.courierId,
@@ -273,7 +273,7 @@ export class AssignmentService {
           data: { batchId, batchSeq: firstGoesFirst ? 1 : 2 },
         });
         const b = await tx.deliveryTask.updateMany({
-          where: { id: second.id, status: 'READY', courierId: null },
+          where: { id: second.id, status: 'READY', courierId: null, kind: 'DELIVERY' },
           data: {
             status: 'ASSIGNED',
             courierId,

@@ -287,9 +287,14 @@ test('наш предзаказ со вчера: плитка за час до �
     { id: 'now', tenantId: 't', type: 'PICKUP', paymentMethod: 'CASH', total: 2000, createdAt: new Date(2026, 10, 25, 12, 50), scheduledAt: null },
   ];
   const prisma: any = {
-    order: { findMany: async () => orders },
+    order: { findMany: async ({ where }: any) => where.id ? orders.filter((o) => where.id.in.includes(o.id)) : orders },
+    $transaction: async (run: any) => run(prisma),
+    $queryRaw: async () => [],
     deliveryTask: {
-      createMany: async ({ data }: any) => created.push(...data),
+      createMany: async ({ data }: any) => {
+        created.push(...data);
+        return { count: data.length };
+      },
       findMany: async () => [],
     },
   };

@@ -1,4 +1,4 @@
-import { HandoffMethod, Prisma } from '@prisma/client';
+import { DeliveryTaskKind, HandoffMethod, Prisma } from '@prisma/client';
 
 /**
  * «Доставлен»: оплата поездки курьеру и наличные на нём. Общая часть для
@@ -11,7 +11,7 @@ export async function completeDelivery(
   tx: Prisma.TransactionClient,
   p: {
     tenantId: string;
-    task: { id: string; kind: string; cashToCollect: number; orderId?: string | null };
+    task: { id: string; kind: DeliveryTaskKind; cashToCollect: number; orderId?: string | null };
     courierId: string;
     shiftId: string | null;
     /** Из каких статусов можно закрыть */
@@ -25,7 +25,7 @@ export async function completeDelivery(
   },
 ): Promise<boolean> {
   const changed = await tx.deliveryTask.updateMany({
-    where: { id: p.task.id, status: { in: p.from }, courierId: p.currentCourierId },
+    where: { id: p.task.id, status: { in: p.from }, courierId: p.currentCourierId, kind: p.task.kind },
     data: {
       status: 'DELIVERED',
       deliveredAt: p.now,

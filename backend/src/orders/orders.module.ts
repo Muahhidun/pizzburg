@@ -20,6 +20,7 @@ import {
 } from './telegram-replies.controller';
 import { ReviewsService } from './reviews.service';
 import { OrderActionsService } from './order-actions.service';
+import { OrderFulfillmentService } from './order-fulfillment.service';
 import { AuthModule } from '../auth/auth.module';
 import { LoyaltyModule } from '../loyalty/loyalty.module';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -48,6 +49,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     ReviewsService,
     TelegramRepliesService,
     OrderActionsService,
+    OrderFulfillmentService,
     TelegramWebhookBootstrap,
   ],
   exports: [

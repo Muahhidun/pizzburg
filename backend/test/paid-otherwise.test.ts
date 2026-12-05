@@ -52,7 +52,7 @@ function world() {
     call: async (_t: string, method: string, body: any) => (calls.push({ method, body }), { result: { message_id: 7 } }),
   };
   const assignment: any = { sendToCourier: async (_t: string, chat: string, text: string) => sent.push(`${chat}: ${text}`) };
-  const service = new CourierCashService(prisma, telegram, { register: () => undefined } as any, assignment);
+  const service = new CourierCashService(prisma, telegram, { register: () => undefined } as any, assignment, {} as never);
   return { service, entries, calls, sent, events, task, courier };
 }
 
