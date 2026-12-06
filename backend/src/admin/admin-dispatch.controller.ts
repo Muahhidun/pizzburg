@@ -16,6 +16,7 @@ import {
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Max, Min } from 'class-validator';
 import { CourierReportService } from '../couriers/courier-report.service';
 import { DeliveryForecastService } from '../couriers/delivery-forecast.service';
+import { CourierRatingService } from '../couriers/courier-rating.service';
 import { CourierRosterService } from '../couriers/courier-roster.service';
 import { CourierScheduleService } from '../couriers/courier-schedule.service';
 import { DispatchBoardService } from '../couriers/dispatch-board.service';
@@ -142,7 +143,17 @@ class DecisionDto {
 @UseGuards(AdminGuard)
 @AdminRoles(StaffRole.OWNER, StaffRole.CASHIER)
 export class AdminCouriersController {
-  constructor(private readonly roster: CourierRosterService) {}
+  constructor(
+    private readonly roster: CourierRosterService,
+    private readonly ratings: CourierRatingService,
+  ) {}
+
+  /** Рейтинг скорости с числом поездок — для премий (только владелец) */
+  @Get('rating')
+  @AdminRoles(StaffRole.OWNER)
+  rating(@AdminActor() actor: AdminActorValue, @Query('week') week?: string) {
+    return this.ratings.rating(actor.tenantId, week === 'last' ? -1 : 0);
+  }
 
   @Get('today')
   today(@AdminActor() actor: AdminActorValue) {

@@ -342,7 +342,7 @@ export class AssignmentService {
   }
 
   /** Точка раздачи: свои координаты или дом из справочника по адресу */
-  private async venuePoint(
+  async venuePoint(
     tenantSlug: string,
     venue: { address: string; lat: number | null; lng: number | null },
   ): Promise<Point | null> {

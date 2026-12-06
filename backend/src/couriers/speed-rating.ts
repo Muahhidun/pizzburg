@@ -1,0 +1,78 @@
+/**
+ * Рейтинг скорости курьеров (Дом, 06.12.2026).
+ *
+ * Голое «среднее время доставки» нечестно: кому достались дальние адреса,
+ * у того время больше, хоть он и едет быстро. Поэтому у каждого заказа есть
+ * норма — сколько обычно едут на такое расстояние (медиана по всем
+ * курьерам за 4 недели, полосами по полкилометра). Рейтинг — на сколько
+ * процентов курьер в сумме быстрее нормы: сумма норм / сумма факта − 1.
+ *
+ * Считаются только одиночные поездки с отметками курьера: «Забрал» сканом
+ * или вручную и «Доставлен» им самим. В связке второе время включает
+ * первый адрес, а отметки раздачи не говорят, сколько ехал курьер.
+ */
+
+export type SpeedTrip = { courierId: string; km: number; minutes: number };
+
+/** Полоса расстояния: по 0,5 км, всё дальше 6 км — одна полоса */
+export const bandOf = (km: number) => Math.min(Math.floor(Math.max(km, 0) / 0.5), 12);
+
+/** Явные ошибки отметок в норму и рейтинг не берём */
+export const plausible = (t: { minutes: number }) => t.minutes >= 2 && t.minutes <= 90;
+
+function median(xs: number[]) {
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+/**
+ * Норма по расстоянию. Полоса, где поездок меньше `minSamples`, берёт
+ * формулу: `base` минут на подъезд и отметку плюс `perKm` на километр.
+ */
+export function buildNorm(
+  history: { km: number; minutes: number }[],
+  opts: { minSamples?: number; base?: number; perKm?: number } = {},
+): (km: number) => number {
+  const { minSamples = 8, base = 4, perKm = 2.5 } = opts;
+  const bands = new Map<number, number[]>();
+  for (const t of history.filter(plausible)) {
+    const b = bandOf(t.km);
+    bands.set(b, [...(bands.get(b) ?? []), t.minutes]);
+  }
+  const byBand = new Map<number, number>();
+  for (const [b, xs] of bands) if (xs.length >= minSamples) byBand.set(b, median(xs));
+  return (km) => byBand.get(bandOf(km)) ?? base + perKm * km;
+}
+
+export type SpeedRow = { courierId: string; trips: number; percent: number; place: number | null };
+
+/**
+ * Места: у кого меньше `minTrips` поездок за неделю, тот без места —
+ * по двум-трём заказам скорость случайна.
+ */
+export function rankSpeed(trips: SpeedTrip[], norm: (km: number) => number, minTrips = 8): SpeedRow[] {
+  const by = new Map<string, { expected: number; actual: number; trips: number }>();
+  for (const t of trips.filter(plausible)) {
+    const r = by.get(t.courierId) ?? { expected: 0, actual: 0, trips: 0 };
+    r.expected += norm(t.km);
+    r.actual += t.minutes;
+    r.trips++;
+    by.set(t.courierId, r);
+  }
+  const rows = [...by].map(([courierId, r]) => ({
+    courierId,
+    trips: r.trips,
+    percent: Math.round((r.expected / r.actual - 1) * 100),
+    place: null as number | null,
+  }));
+  const ranked = rows.filter((r) => r.trips >= minTrips).sort((a, b) => b.percent - a.percent || b.trips - a.trips);
+  ranked.forEach((r, i) => (r.place = i + 1));
+  return [...ranked, ...rows.filter((r) => r.trips < minTrips).sort((a, b) => b.trips - a.trips)];
+}
+
+/** «+12% к норме» / «−5% к норме» / «точно по норме» */
+export function percentText(p: number) {
+  if (p === 0) return 'точно по норме';
+  return p > 0 ? `на ${p}% быстрее нормы` : `на ${-p}% медленнее нормы`;
+}

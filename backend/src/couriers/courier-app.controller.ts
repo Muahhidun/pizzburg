@@ -26,6 +26,7 @@ import {
 import { CourierActor, CourierActorValue, CourierAuthGuard } from './courier-auth.guard';
 import { CourierAppService } from './courier-app.service';
 import { CourierScheduleService } from './courier-schedule.service';
+import { CourierRatingService } from './courier-rating.service';
 
 class QrDto {
   @IsString() @Length(10, 200) qr: string;
@@ -71,7 +72,14 @@ export class CourierAppController {
   constructor(
     private readonly app: CourierAppService,
     private readonly schedules: CourierScheduleService,
+    private readonly ratings: CourierRatingService,
   ) {}
+
+  /** Рейтинг скорости: эта неделя и итог прошлой (Дом, 06.12.2026) */
+  @Get('rating')
+  rating(@CourierActor() actor: CourierActorValue) {
+    return this.ratings.forCourier(actor);
+  }
 
   @Get('me')
   me(@CourierActor() actor: CourierActorValue) {
