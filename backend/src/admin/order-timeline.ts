@@ -123,6 +123,9 @@ export function buildOrderTimeline(
         case 'PAYMENT_CHANGED':
           title = 'Изменён способ оплаты';
           break;
+        case 'READY_OUT_OF_ORDER':
+          title = '🔀 «Готов» нажат не по очереди';
+          break;
         case 'BATCH_ORDER_WARN':
           title = `${courier} закрыл заказы связки разом`;
           break;

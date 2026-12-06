@@ -13,7 +13,7 @@ import { courierSettings, queueOrderBy } from './courier-settings';
 import { DispatchDeviceValue, hashDeviceToken } from './dispatch-device.guard';
 import { createQrToken } from './dispatch-qr';
 import { shortName } from './names';
-import { externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
+import { deadlineAt, externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
 import { formatAddress } from './courier-app.service';
 import { completeDelivery } from './delivery-completion';
 import { CourierAlertsService } from './courier-alerts.service';
@@ -50,6 +50,8 @@ type Modifier = { name?: string };
 /** Сколько заказов одновременно может быть у курьера */
 const MAX_ORDERS_PER_COURIER = 2;
 const CB_EXTRA_CANCEL = 'xtrip:cancel:';
+/** «Готов» не по очереди: старый заказ раньше по сроку на столько минут */
+const READY_OUT_OF_ORDER_MIN = 15;
 /** Сколько после «Забрал» первого курьер ещё у раздачи и может взять второй */
 const SAME_TRIP_MS = 10 * 60_000;
 
@@ -377,9 +379,57 @@ export class DispatchBoardService implements OnModuleInit {
       await this.event(device.tenantId, taskId, 'READY', `DEVICE:${device.id}`);
       if (task.kind === 'PICKUP') await this.pickupReady(task.orderId, true);
       if (task.kind === 'DELIVERY' && task.orderId) void this.notices?.ready(taskId);
+      if (task.kind === 'DELIVERY') await this.checkReadyOrder(device, taskId).catch((e) =>
+        this.logger.warn(`Проверка порядка «Готов»: ${e instanceof Error ? e.message : e}`),
+      );
       await this.assignment.assignVenue(device.venueId);
     }
     return { status: 'READY' as const };
+  }
+
+  /**
+   * «Готов» не по очереди (Дом, 06.12.2026): более новый заказ отмечен
+   * готовым, а заказ, который по сроку раньше на 15 минут и больше, ещё в
+   * «Новом». Админам — чтобы видеть, кухня готовит не по порядку или
+   * раздача придерживает заказ под «своего» курьера. Один раз на заказ.
+   */
+  private async checkReadyOrder(device: DispatchDeviceValue, taskId: string) {
+    const ORDER_TIMES = { select: { number: true, createdAt: true, scheduledAt: true } } as const;
+    const [task, tenant] = await Promise.all([
+      this.prisma.deliveryTask.findUnique({ where: { id: taskId }, include: { order: ORDER_TIMES } }),
+      this.prisma.tenant.findUnique({ where: { id: device.tenantId }, select: { settings: true } }),
+    ]);
+    if (!task) return;
+    const target = courierSettings(tenant?.settings).deliveryTargetMin;
+    const mine = deadlineAt(task, target);
+    const older = (
+      await this.prisma.deliveryTask.findMany({
+        where: { venueId: device.venueId, kind: 'DELIVERY', status: 'NEW', id: { not: taskId } },
+        include: { order: ORDER_TIMES },
+      })
+    )
+      .map((t) => ({ t, ahead: Math.round((mine - deadlineAt(t, target)) / 60_000) }))
+      .filter((x) => x.ahead >= READY_OUT_OF_ORDER_MIN)
+      .sort((a, b) => b.ahead - a.ahead);
+    if (older.length === 0) return;
+    const already = await this.prisma.deliveryTaskEvent.findFirst({
+      where: { taskId, type: 'READY_OUT_OF_ORDER' },
+      select: { id: true },
+    });
+    if (already) return;
+    await this.event(device.tenantId, taskId, 'READY_OUT_OF_ORDER', `DEVICE:${device.id}`, {
+      older: older.map((x) => ({ id: x.t.id, ahead: x.ahead })),
+    });
+    const list = older
+      .slice(0, 3)
+      .map((x) => `№${orderOf(x.t).number} (раньше на ${x.ahead} мин)`)
+      .join(', ');
+    await this.telegram.notify(
+      device.tenantId,
+      `🔀 <b>№${orderOf(task).number} отмечен «Готов» не по очереди</b>\n` +
+        `Ещё не готовы заказы, которые раньше по сроку: ${list}.\n` +
+        'Либо кухня готовит не по порядку, либо раздача придерживает заказ.',
+    );
   }
 
   /**

@@ -132,3 +132,33 @@ test('планшет другой точки не видит и не трога�
   await assert.rejects(() => f.service.markReady(stranger, 'k1'), NotFoundException);
   assert.equal(f.task.status, 'NEW');
 });
+
+test('«Готов» не по очереди: старый заказ на 15+ мин ещё «Новый» — админам сообщение (Дом, 06.12.2026)', async () => {
+  const at = (m: number) => new Date(T0 + m * 60_000);
+  const mine = { id: 'k9', venueId: 'v1', kind: 'DELIVERY', status: 'NEW', readyAt: null, order: { number: 902, createdAt: at(30), scheduledAt: null } };
+  const older = { id: 'k1', venueId: 'v1', kind: 'DELIVERY', status: 'NEW', order: { number: 880, createdAt: at(8), scheduledAt: null } };
+  const near = { id: 'k2', venueId: 'v1', kind: 'DELIVERY', status: 'NEW', order: { number: 899, createdAt: at(25), scheduledAt: null } };
+  const events: any[] = [];
+  const sent: string[] = [];
+  const prisma: any = {
+    deliveryTask: {
+      findFirst: async () => ({ ...mine }),
+      findUnique: async () => mine,
+      findMany: async () => [older, near],
+      updateMany: async ({ data }: any) => (Object.assign(mine, data), { count: 1 }),
+    },
+    tenant: { findUnique: async () => ({ settings: {} }) },
+    deliveryTaskEvent: {
+      create: async ({ data }: any) => events.push(data),
+      findFirst: async ({ where }: any) => events.find((e) => e.type === where.type) ?? null,
+    },
+  };
+  const telegram: any = { notify: async (_t: string, text: string) => (sent.push(text), { sent: true }) };
+  const service = new DispatchBoardService(prisma, { assignVenue: async () => 0 } as any, telegram);
+  await service.markReady({ id: 'd1', tenantId: 't1', venueId: 'v1', name: '' } as any, 'k9');
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /№902 отмечен «Готов» не по очереди/);
+  assert.match(sent[0], /№880 \(раньше на 22 мин\)/);
+  assert.doesNotMatch(sent[0], /№899/);
+  assert.ok(events.some((e) => e.type === 'READY_OUT_OF_ORDER'));
+});
