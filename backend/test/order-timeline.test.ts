@@ -6,7 +6,7 @@ test('хронология заказа: от оформления до «Дос
   const t = (m: number) => new Date(Date.UTC(2026, 11, 5, 12, m));
   const items = buildOrderTimeline(
     {
-      createdAt: t(0), scheduledAt: null, paidAt: t(1), paymentMethod: 'KASPI_ONLINE',
+      createdAt: t(0), scheduledAt: null, paidAt: t(1), acceptedAt: t(4), paymentMethod: 'KASPI_ONLINE',
       cancelledAt: null, cancelledBy: null, cancelledByName: null, cancelReason: null,
       dispatches: [{ sentAt: t(2), posterAccount: { name: 'PizzBurg' } }],
       deliveryTasks: [{
@@ -23,9 +23,9 @@ test('хронология заказа: от оформления до «Дос
     'Asia/Almaty',
   );
   assert.deepEqual(items.map((i) => i.title), [
-    'Оформлен', 'Оплачен онлайн', 'Ушёл в кассу: PizzBurg', 'Кухня/раздача: «Готов»',
+    'Оформлен', 'Оплачен онлайн', 'Ушёл в кассу: PizzBurg', 'Принят кассой', 'Кухня/раздача: «Готов»',
     'Назначен курьеру Александр Силуянов', 'Александр Силуянов забрал', 'Доставлен (Александр Силуянов)',
   ]);
-  assert.match(items[5].note!, /скан QR · \+25 мин от оформления/);
-  assert.match(items[6].note!, /\+39 мин/);
+  assert.match(items[6].note!, /скан QR · \+25 мин от оформления/);
+  assert.match(items[7].note!, /\+39 мин/);
 });

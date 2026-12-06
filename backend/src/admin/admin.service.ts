@@ -628,6 +628,7 @@ export class AdminService {
         createdAt: true,
         scheduledAt: true,
         paidAt: true,
+        acceptedAt: true,
         paymentMethod: true,
         cancelledAt: true,
         cancelledBy: true,

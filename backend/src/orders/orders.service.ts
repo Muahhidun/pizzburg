@@ -1612,6 +1612,8 @@ export class OrdersService {
       where: { id: order.id },
       data: {
         status: next,
+        // Когда касса приняла — для хронологии заказа в админке (06.12.2026)
+        ...(next === "ACCEPTED" && !order.acceptedAt ? { acceptedAt: new Date() } : {}),
         ...(next === "CANCELLED" && !order.cancelledBy && options?.cancelledBy
           ? { cancelledBy: options.cancelledBy }
           : {}),

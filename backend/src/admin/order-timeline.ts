@@ -10,6 +10,8 @@ type TimelineOrder = {
   createdAt: Date;
   scheduledAt: Date | null;
   paidAt: Date | null;
+  /** Когда касса приняла; у заказов до 06.12.2026 пусто */
+  acceptedAt?: Date | null;
   paymentMethod: string;
   cancelledAt: Date | null;
   cancelledBy: string | null;
@@ -56,6 +58,7 @@ export function buildOrderTimeline(
   for (const d of order.dispatches) {
     if (d.sentAt) out.push({ at: d.sentAt, title: `Ушёл в кассу${d.posterAccount ? `: ${d.posterAccount.name}` : ''}` });
   }
+  if (order.acceptedAt) out.push({ at: order.acceptedAt, title: 'Принят кассой' });
 
   for (const t of order.deliveryTasks) {
     const extra = t.kind === 'EXTRA_TRIP';

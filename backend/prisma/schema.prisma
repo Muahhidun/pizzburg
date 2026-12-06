@@ -735,6 +735,8 @@ model Order {
   paymentStatus      PaymentStatus @default(NOT_REQUIRED)
   /// Время подтверждения онлайн-оплаты. Для оплаты при получении пусто.
   paidAt             DateTime?
+  /// Когда касса приняла заказ (статус ACCEPTED) — для хронологии в админке
+  acceptedAt         DateTime?
   /// Точный конец клиентского окна отмены.
   ///
   /// Для обычного заказа совпадает с createdAt + настройка. Для Kaspi
