@@ -162,3 +162,23 @@ test('«Готов» не по очереди: старый заказ на 15+ 
   assert.doesNotMatch(sent[0], /№899/);
   assert.ok(events.some((e) => e.type === 'READY_OUT_OF_ORDER'));
 });
+
+test('история на планшете: время готов/забрал/отдан и курьер, без адресов (Дом, 06.12.2026)', async () => {
+  const at = (m: number) => new Date(T0 + m * 60_000);
+  const prisma: any = {
+    tenant: { findUnique: async () => ({ settings: {} }) },
+    deliveryTask: {
+      findMany: async () => [{
+        id: 'k1', kind: 'DELIVERY', status: 'DELIVERED', readyAt: at(20), pickedUpAt: at(22), deliveredAt: at(35),
+        extraReason: null, external: null, courier: { fullName: 'Силуянов Александр Максимович' },
+        order: { number: 540, createdAt: at(0), scheduledAt: null, address: { street: 'Ауэзова', house: '83' } },
+      }],
+    },
+  };
+  const service = new DispatchBoardService(prisma, {} as any, {} as any);
+  const [row] = await service.history({ id: 'd', tenantId: 't', venueId: 'v', name: '' } as any, at(60));
+  assert.equal(row.number, '540');
+  assert.equal(row.courier, 'Александр С.');
+  assert.equal(row.pickedUpAt, at(22).toISOString());
+  assert.ok(!JSON.stringify(row).includes('Ауэзова'));
+});

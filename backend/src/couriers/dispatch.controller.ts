@@ -49,6 +49,12 @@ export class DispatchController {
     return this.board.board(device);
   }
 
+  /** История заказов за сегодня — кнопка «История» на планшете */
+  @Get('history')
+  history(@DispatchDevice() device: DispatchDeviceValue) {
+    return this.board.history(device);
+  }
+
   @Post('tasks/:id/ready')
   @HttpCode(200)
   ready(@DispatchDevice() device: DispatchDeviceValue, @Param('id') id: string) {

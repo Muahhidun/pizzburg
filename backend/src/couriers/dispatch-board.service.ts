@@ -13,6 +13,7 @@ import { courierSettings, queueOrderBy } from './courier-settings';
 import { DispatchDeviceValue, hashDeviceToken } from './dispatch-device.guard';
 import { createQrToken } from './dispatch-qr';
 import { shortName } from './names';
+import { localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { deadlineAt, externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
 import { completeDelivery } from './delivery-completion';
 import { CourierAlertsService } from './courier-alerts.service';
@@ -159,6 +160,49 @@ export class DispatchBoardService implements OnModuleInit {
   }
 
   // ─── Доска ─────────────────────────────────────────────────────
+
+  /**
+   * «История» на планшете (Дом, 06.12.2026): заказы за сегодня — когда
+   * готов, когда и кто забрал, когда отдан. Без адресов и телефонов.
+   */
+  async history(device: DispatchDeviceValue, now = new Date()) {
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: device.tenantId }, select: { settings: true } });
+    const timezone = ((tenant?.settings as any)?.timezone as string) ?? 'Asia/Almaty';
+    const since = localDayStartUtc(localYmd(now, timezone), timezone);
+    const tasks = await this.prisma.deliveryTask.findMany({
+      where: { venueId: device.venueId, OR: [{ createdAt: { gte: since } }, { readyAt: { gte: since } }] },
+      orderBy: { createdAt: 'desc' },
+      take: 300,
+      select: {
+        id: true,
+        kind: true,
+        status: true,
+        readyAt: true,
+        pickedUpAt: true,
+        deliveredAt: true,
+        extraReason: true,
+        external: true,
+        courier: { select: { fullName: true } },
+        order: { select: { number: true, createdAt: true, scheduledAt: true } },
+      },
+    });
+    return tasks.map((t) => {
+      const o = orderOf(t);
+      return {
+        id: t.id,
+        number: o.number,
+        kind: t.kind,
+        status: t.status,
+        orderedAt: o.createdAt.toISOString(),
+        scheduledAt: o.scheduledAt?.toISOString() ?? null,
+        readyAt: t.readyAt?.toISOString() ?? null,
+        pickedUpAt: t.pickedUpAt?.toISOString() ?? null,
+        deliveredAt: t.deliveredAt?.toISOString() ?? null,
+        courier: t.courier ? shortName(t.courier.fullName) : null,
+        extraReason: t.extraReason,
+      };
+    });
+  }
 
   async board(device: DispatchDeviceValue, now = new Date()) {
     const since = new Date(now.getTime() - BOARD_HORIZON_MS);

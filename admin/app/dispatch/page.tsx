@@ -149,6 +149,7 @@ export default function DispatchPage() {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [extraOpen, setExtraOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [courierOpen, setCourierOpen] = useState<string | null>(null);
   // Большая карточка заказа: долгое нажатие на плитку
   const [taskOpen, setTaskOpen] = useState<string | null>(null);
@@ -398,6 +399,12 @@ export default function DispatchPage() {
           </span>
         )}
         <button
+          onClick={() => setHistoryOpen(true)}
+          className="shrink-0 rounded-xl bg-neutral-100 px-3 py-2 text-base font-semibold text-neutral-700"
+        >
+          История
+        </button>
+        <button
           onClick={() => setExtraOpen(true)}
           className="shrink-0 rounded-xl bg-amber-500 px-3 py-2 text-base font-semibold text-white"
         >
@@ -570,6 +577,8 @@ export default function DispatchPage() {
       {extraOpen && (
         <ExtraTripDialog onClose={() => setExtraOpen(false)} onCreate={createExtraTrip} />
       )}
+
+      {historyOpen && token && <HistoryDialog token={token} onClose={() => setHistoryOpen(false)} />}
 
       {(undo || error) && (
         <div className="fixed inset-x-0 bottom-4 flex justify-center px-4">
@@ -1234,6 +1243,108 @@ function ExtraTripDialog({
             Создать довоз
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+type HistoryRow = {
+  id: string;
+  number: string;
+  kind: string;
+  status: string;
+  orderedAt: string;
+  scheduledAt: string | null;
+  readyAt: string | null;
+  pickedUpAt: string | null;
+  deliveredAt: string | null;
+  courier: string | null;
+  extraReason: string | null;
+};
+
+const HISTORY_STATUS: Record<string, string> = {
+  NEW: 'новый',
+  READY: 'готов',
+  ASSIGNED: 'назначен',
+  PICKED_UP: 'в пути',
+  DELIVERED: 'доставлен',
+  HANDED_OVER: 'выдан',
+  FAILED: 'не доставлен',
+  CANCELLED: 'отменён',
+};
+
+/**
+ * История за сегодня (Дом, 06.12.2026): номер, когда готов, когда и кто
+ * забрал, когда отдан. Без адресов — их на планшете нет совсем.
+ */
+function HistoryDialog({ token, onClose }: { token: string; onClose: () => void }) {
+  const [rows, setRows] = useState<HistoryRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  useEffect(() => {
+    call<HistoryRow[]>('/dispatch/history', token)
+      .then(setRows)
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  }, [token]);
+  const t = (iso: string | null) => (iso ? clock(iso) : '—');
+  const shown = (rows ?? []).filter((r) => !query || r.number.includes(query));
+
+  return (
+    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/40" onClick={onClose}>
+      <div className="flex max-h-[90vh] w-[760px] flex-col rounded-2xl bg-white p-5" onClick={(e) => e.stopPropagation()}>
+        <div className="mb-3 flex items-center gap-3">
+          <h2 className="text-2xl font-bold">История за сегодня</h2>
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value.replace(/\D/g, ''))}
+            inputMode="numeric"
+            placeholder="№ заказа"
+            className="ml-auto w-36 rounded-xl border border-black/10 px-3 py-2 text-lg"
+          />
+          <button onClick={onClose} className="rounded-xl bg-neutral-100 px-4 py-2 text-lg font-semibold">
+            Закрыть
+          </button>
+        </div>
+        {error && <p className="text-red-600">{error}</p>}
+        {!rows && !error && <p className="text-neutral-500">Загрузка…</p>}
+        {rows && (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <table className="w-full text-left text-lg">
+              <thead className="sticky top-0 bg-white text-sm text-neutral-500">
+                <tr>
+                  <th className="py-1">№</th>
+                  <th>Оформлен</th>
+                  <th>Готов</th>
+                  <th>Забрал</th>
+                  <th>Курьер</th>
+                  <th>Отдан</th>
+                  <th>Статус</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((r) => (
+                  <tr key={r.id} className="border-t border-black/5">
+                    <td className="py-1.5 font-semibold">
+                      {r.number}
+                      {r.kind === 'PICKUP' && <span className="ml-1 text-sm text-violet-600">самовывоз</span>}
+                      {r.kind === 'EXTRA_TRIP' && <span className="ml-1 text-sm text-amber-600">довоз</span>}
+                    </td>
+                    <td className="tabular-nums">
+                      {t(r.orderedAt)}
+                      {r.scheduledAt && <span className="block text-sm text-neutral-500">к {t(r.scheduledAt)}</span>}
+                    </td>
+                    <td className="tabular-nums">{t(r.readyAt)}</td>
+                    <td className="tabular-nums">{t(r.pickedUpAt)}</td>
+                    <td>{r.courier ?? '—'}</td>
+                    <td className="tabular-nums">{t(r.deliveredAt)}</td>
+                    <td className="text-base text-neutral-600">{HISTORY_STATUS[r.status] ?? r.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {shown.length === 0 && <p className="mt-3 text-neutral-500">Заказов нет</p>}
+          </div>
+        )}
       </div>
     </div>
   );
