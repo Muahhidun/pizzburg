@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { esc, TelegramService } from '../telegram/telegram.service';
 import { Cron } from '@nestjs/schedule';
 import { DeliveryTaskStatus, Prisma } from '@prisma/client';
@@ -20,6 +20,8 @@ import { CourierAlertsService } from './courier-alerts.service';
 import { CustomerNoticesService } from './customer-notices.service';
 import { paymentLine } from './assignment.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
+import { TgCallbackQuery, TgUpdate } from '../telegram/telegram.types';
 
 /**
  * Планшет раздачи (docs/COURIER_SYSTEM_SPEC.md §4).
@@ -47,11 +49,12 @@ type Modifier = { name?: string };
 
 /** Сколько заказов одновременно может быть у курьера */
 const MAX_ORDERS_PER_COURIER = 2;
+const CB_EXTRA_CANCEL = 'xtrip:cancel:';
 /** Сколько после «Забрал» первого курьер ещё у раздачи и может взять второй */
 const SAME_TRIP_MS = 10 * 60_000;
 
 @Injectable()
-export class DispatchBoardService {
+export class DispatchBoardService implements OnModuleInit {
   private readonly logger = new Logger(DispatchBoardService.name);
 
   constructor(
@@ -63,7 +66,12 @@ export class DispatchBoardService {
     private readonly notifications?: NotificationsService,
     private readonly alerts?: CourierAlertsService,
     private readonly notices?: CustomerNoticesService,
+    private readonly updates?: TelegramUpdatesService,
   ) {}
+
+  onModuleInit() {
+    this.updates?.register((tenantId, update) => this.onTelegram(tenantId, update));
+  }
 
   // ─── Задачи из заказов ─────────────────────────────────────────
 
@@ -329,7 +337,8 @@ export class DispatchBoardService {
             : paymentLine({ ...raw, changeFrom: o.changeFrom, total: o.total }),
           // Отменить на планшете можно только заказ старого приложения:
           // наш отменяется через кассу — это касается клиента и оплаты
-          cancellable: raw.source === 'POSTER' && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
+          cancellable:
+            (raw.source === 'POSTER' || raw.kind === 'EXTRA_TRIP') && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
           // Ручные статусы — когда у планшета пропадала связь
           canMarkPickedUp: raw.kind !== 'PICKUP' && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
           canMarkDelivered: raw.kind !== 'PICKUP' && ACTIVE.includes(raw.status),
@@ -431,7 +440,9 @@ export class DispatchBoardService {
   async cancelTask(device: DispatchDeviceValue, taskId: string) {
     const task = await this.ownTask(device, taskId);
     if (task.status === 'CANCELLED') return { status: task.status };
-    if (task.source !== 'POSTER') {
+    // Довоз — внутреннее дело раздачи: ошибочный отменяют здесь же
+    // (Дом, 06.12.2026), иначе он висел «Новым» и слал тревоги
+    if (task.source !== 'POSTER' && task.kind !== 'EXTRA_TRIP') {
       throw new BadRequestException(
         'Наш заказ отменяется через кассу: в Telegram «Действия» → «Отменить». Плитка уйдёт сама',
       );
@@ -786,12 +797,72 @@ export class DispatchBoardService {
       },
     });
     await this.event(device.tenantId, task.id, 'EXTRA_TRIP_CREATED', `DEVICE:${device.id}`, { reason });
-    // Руководству — для разбора, кто ошибся; кассе не нужно, раздача и так знает
-    await this.telegram.notify(
+    const text = `↩️ <b>Довоз к №${number}</b>: ${esc(reason.trim())}`;
+    // Руководству — для разбора, кто ошибся
+    await this.telegram.notify(device.tenantId, text);
+    // Кассирам — карточкой, как заказ (Дом, 06.12.2026): ошибочный довоз
+    // отменяют кнопкой, а не ждут, пока он уйдёт курьеру
+    await this.telegram.notifyCashier(
       device.tenantId,
-      `↩️ <b>Довоз к №${number}</b>: ${esc(reason.trim())}`,
+      `${text}\nДовоз появился на планшете раздачи. Создан по ошибке — отмените.`,
+      [[{ text: '✖ Отменить довоз', callback_data: `${CB_EXTRA_CANCEL}${task.id}` }]],
+      { links: false, fallbackToOwner: false },
     );
     return { id: task.id };
+  }
+
+  /** Отмена довоза — с планшета или из группы кассиров */
+  async cancelExtraTrip(tenantId: string, taskId: string, actor: string) {
+    const task = await this.prisma.deliveryTask.findFirst({
+      where: { id: taskId, tenantId, kind: 'EXTRA_TRIP' },
+      select: { id: true, status: true },
+    });
+    if (!task) throw new NotFoundException('Довоз не найден');
+    if (task.status === 'CANCELLED') return { status: 'CANCELLED' as const };
+    if (task.status === 'PICKED_UP') throw new BadRequestException('Курьер уже везёт довоз — отменить нельзя');
+    if (!['NEW', 'READY', 'ASSIGNED'].includes(task.status)) throw new BadRequestException('Довоз уже закрыт');
+    if (task.status === 'ASSIGNED') {
+      if (await this.assignment.unassign(taskId, 'CANCELLED', actor)) return { status: 'CANCELLED' as const };
+      throw new BadRequestException('Довоз только что изменился, попробуйте ещё раз');
+    }
+    const changed = await this.prisma.deliveryTask.updateMany({
+      where: { id: taskId, status: { in: ['NEW', 'READY'] } },
+      data: { status: 'CANCELLED' },
+    });
+    if (changed.count === 0) throw new BadRequestException('Довоз только что изменился, попробуйте ещё раз');
+    await this.event(tenantId, taskId, 'CANCELLED', actor);
+    return { status: 'CANCELLED' as const };
+  }
+
+  private async onTelegram(tenantId: string, update: TgUpdate): Promise<boolean> {
+    const cb = update.callback_query;
+    if (!cb?.data?.startsWith(CB_EXTRA_CANCEL)) return false;
+    await this.onExtraCancel(tenantId, cb);
+    return true;
+  }
+
+  private async onExtraCancel(tenantId: string, cb: TgCallbackQuery) {
+    const answer = (text: string, alert = false) =>
+      this.telegram.call(tenantId, 'answerCallbackQuery', { callback_query_id: cb.id, text, show_alert: alert });
+    const staff = await this.telegram.staffChatIds(tenantId);
+    if (!staff.includes(String(cb.message?.chat.id ?? ''))) return answer('Нет доступа');
+    const who = [cb.from.first_name, cb.from.last_name].filter(Boolean).join(' ') || 'кассир';
+    try {
+      await this.cancelExtraTrip(tenantId, cb.data!.slice(CB_EXTRA_CANCEL.length), `CASHIER:${who}`);
+      await answer('Довоз отменён');
+      if (cb.message) {
+        const html = (cb.message as any).text ? esc((cb.message as any).text as string) : '↩️ Довоз';
+        await this.telegram.call(tenantId, 'editMessageText', {
+          chat_id: cb.message.chat.id,
+          message_id: cb.message.message_id,
+          parse_mode: 'HTML',
+          text: `${html}\n\n✖ Отменён: ${esc(who)}`,
+        });
+      }
+    } catch (e) {
+      const text = (e as any)?.response?.message ?? (e as Error)?.message ?? String(e);
+      await answer(String(text), true);
+    }
   }
 
   // ─── Курьер у раздачи ──────────────────────────────────────────

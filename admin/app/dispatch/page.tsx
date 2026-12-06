@@ -986,11 +986,12 @@ function TaskDialog({
           {d?.cancellable && (
             <button
               onClick={() => {
-                if (confirm(`Отменить заказ №${task.number}? Он исчезнет с планшета.`)) onAction('cancel');
+                const what = task.kind === 'EXTRA_TRIP' ? `довоз к №${task.number}` : `заказ №${task.number}`;
+                if (confirm(`Отменить ${what}? Он исчезнет с планшета.`)) onAction('cancel');
               }}
               className="rounded-xl bg-red-50 py-3 text-lg font-semibold text-red-700"
             >
-              Отменить заказ
+              {task.kind === 'EXTRA_TRIP' ? 'Отменить довоз' : 'Отменить заказ'}
             </button>
           )}
           {!task.external && active && task.kind !== 'EXTRA_TRIP' && (

@@ -305,3 +305,16 @@ test('наш предзаказ со вчера: плитка за час до �
   assert.equal(created[0].cashToCollect, 5000);
   assert.equal(created[1].kind, 'PICKUP');
 });
+
+test('ошибочный довоз отменяется на планшете и кнопкой в группе (Дом, 06.12.2026)', async () => {
+  const task = { id: 'x', venueId: 'v', tenantId: 't', source: 'APP', kind: 'EXTRA_TRIP', status: 'NEW' };
+  const b = board(task);
+  assert.deepEqual(await b.service.cancelTask(b.device as any, 'x'), { status: 'CANCELLED' });
+  assert.equal(task.status, 'CANCELLED');
+  const again = { id: 'y', venueId: 'v', tenantId: 't', source: 'APP', kind: 'EXTRA_TRIP', status: 'READY' };
+  assert.deepEqual(await board(again).service.cancelExtraTrip('t', 'y', 'CASHIER:Айгерим'), { status: 'CANCELLED' });
+  await assert.rejects(
+    board({ ...again, status: 'PICKED_UP' }).service.cancelExtraTrip('t', 'y', 'CASHIER:Айгерим'),
+    /уже везёт довоз/,
+  );
+});
