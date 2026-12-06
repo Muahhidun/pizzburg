@@ -8,7 +8,7 @@ import { localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { addDaysYmd } from './forecast';
 import { distanceKm, Point } from './batching';
 import { shortName } from './names';
-import { buildNorm, percentText, rankSpeed, SpeedRow, SpeedTrip } from './speed-rating';
+import { buildNorm, indexText, rankSpeed, SpeedRow, SpeedTrip } from './speed-rating';
 import { orderOf } from './task-order';
 
 const DEFAULT_TIMEZONE = 'Asia/Almaty';
@@ -150,14 +150,15 @@ export class CourierRatingService {
         if (ranked.length === 0) continue;
         const top = ranked
           .slice(0, 5)
-          .map((x) => `${medal(x.place!)} ${esc(x.name)} — ${percentText(x.percent)}`)
+          .map((x) => `${medal(x.place!)} ${esc(x.name)} — ${indexText(x.percent)}`)
           .join('\n');
         // Админам — вся таблица с числом поездок: по ней решают премии
         await this.telegram.notify(
           tenantId,
           `🏁 <b>Рейтинг скорости · ${r.week.label}</b>\n` +
-            ranked.map((x) => `${medal(x.place!)} ${esc(x.name)} — ${percentText(x.percent)} · ${x.trips} поездок`).join('\n') +
-            `\n\nБез места (меньше ${MIN_TRIPS} одиночных поездок): ${r.rows.length - ranked.length}`,
+            ranked.map((x) => `${medal(x.place!)} ${esc(x.name)} — ${indexText(x.percent)} · ${x.trips} поездок`).join('\n') +
+            `\n\nИндекс 100 — средняя скорость всех курьеров на таких расстояниях, выше — быстрее.` +
+            `\nБез места (меньше ${MIN_TRIPS} одиночных поездок): ${r.rows.length - ranked.length}`,
         );
         const couriers = await this.prisma.courier.findMany({
           where: { id: { in: r.rows.map((x) => x.courierId) }, status: 'ACTIVE' },
@@ -166,7 +167,7 @@ export class CourierRatingService {
         for (const c of couriers) {
           const mine = r.rows.find((x) => x.courierId === c.id)!;
           const you = mine.place
-            ? `Вы — ${mine.place} место: ${percentText(mine.percent)}.`
+            ? `Вы — ${mine.place} место, ${indexText(mine.percent)}.`
             : `Вам не хватило ${MIN_TRIPS - mine.trips} поездок до места в рейтинге.`;
           await this.assignment
             .sendToCourier(tenantId, c.telegramUserId, `🏁 <b>Итоги недели по скорости · ${r.week.label}</b>\n${top}\n\n${you}`)

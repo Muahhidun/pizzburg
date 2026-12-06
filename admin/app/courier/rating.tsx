@@ -20,7 +20,8 @@ type Request = <T>(path: string, body?: unknown) => Promise<T>;
 
 const SEEN_KEY = 'pizzburg_rating_seen';
 const medal = (p: number | null) => (p === 1 ? '🥇' : p === 2 ? '🥈' : p === 3 ? '🥉' : `${p}.`);
-const pct = (p: number) => (p === 0 ? 'по норме' : p > 0 ? `+${p}% быстрее` : `${p}% медленнее`);
+/** Индекс скорости: 100 — как все на таких расстояниях, выше — быстрее */
+const idx = (p: number) => `${100 + p}`;
 
 export function SpeedRating({ request }: { request: Request }) {
   const [data, setData] = useState<Rating | null>(null);
@@ -78,8 +79,9 @@ export function SpeedRating({ request }: { request: Request }) {
             </div>
             <WeekTable week={week} minTrips={data.minTrips} />
             <p className="mt-3 text-xs opacity-60">
-              Норма — сколько обычно едут на такое расстояние от раздачи до клиента. Процент показывает, насколько
-              вы быстрее или медленнее нормы. Считаются поездки с одним заказом, нужно не меньше {data.minTrips} за неделю.
+              Индекс скорости: 100 — так в среднем едут все курьеры на такие же расстояния от раздачи до клиента, выше —
+              быстрее. Дальние адреса не мешают: сравнение по расстоянию. Считаются поездки с одним заказом, нужно не
+              меньше {data.minTrips} за неделю.
             </p>
           </div>
         )}
@@ -124,14 +126,14 @@ function WeekTable({ week, minTrips }: { week: WeekView; minTrips: number }) {
                 {medal(r.place)} {r.name}
                 {r.me ? ' (вы)' : ''}
               </span>
-              <span className={r.percent >= 0 ? 'text-emerald-600' : 'text-amber-600'}>{pct(r.percent)}</span>
+              <span className="font-semibold tabular-nums">{idx(r.percent)}</span>
             </li>
           ))}
         </ol>
       )}
       <div className="mt-2 text-sm">
         {week.me.place
-          ? `Вы — ${week.me.place} место (${pct(week.me.percent ?? 0)}), поездок: ${week.me.trips}`
+          ? `Вы — ${week.me.place} место, индекс ${idx(week.me.percent ?? 0)}, поездок: ${week.me.trips}`
           : week.me.trips > 0
             ? `До места в рейтинге не хватает ${week.me.needed} поездок (сейчас ${week.me.trips})`
             : 'На этой неделе у вас ещё нет поездок в рейтинге'}

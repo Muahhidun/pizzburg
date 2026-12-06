@@ -3,9 +3,11 @@
  *
  * Голое «среднее время доставки» нечестно: кому достались дальние адреса,
  * у того время больше, хоть он и едет быстро. Поэтому у каждого заказа есть
- * норма — сколько обычно едут на такое расстояние (медиана по всем
- * курьерам за 4 недели, полосами по полкилометра). Рейтинг — на сколько
- * процентов курьер в сумме быстрее нормы: сумма норм / сумма факта − 1.
+ * норма — сколько в среднем едут на такое расстояние (среднее по всем
+ * курьерам за 4 недели, полосами по полкилометра). Рейтинг — индекс
+ * скорости: 100 — как все, 114 — на 14% быстрее. Норма — среднее, а не
+ * медиана (Дом, 06.12.2026): с медианой долгие поездки тянули почти всех
+ * ниже нормы, а курьеру неприятно видеть минус, когда он едет как все.
  *
  * Считаются только одиночные поездки с отметками курьера: «Забрал» сканом
  * или вручную и «Доставлен» им самим. В связке второе время включает
@@ -19,12 +21,6 @@ export const bandOf = (km: number) => Math.min(Math.floor(Math.max(km, 0) / 0.5)
 
 /** Явные ошибки отметок в норму и рейтинг не берём */
 export const plausible = (t: { minutes: number }) => t.minutes >= 2 && t.minutes <= 90;
-
-function median(xs: number[]) {
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-}
 
 /**
  * Норма по расстоянию. Полоса, где поездок меньше `minSamples`, берёт
@@ -41,7 +37,7 @@ export function buildNorm(
     bands.set(b, [...(bands.get(b) ?? []), t.minutes]);
   }
   const byBand = new Map<number, number>();
-  for (const [b, xs] of bands) if (xs.length >= minSamples) byBand.set(b, median(xs));
+  for (const [b, xs] of bands) if (xs.length >= minSamples) byBand.set(b, xs.reduce((a, x) => a + x, 0) / xs.length);
   return (km) => byBand.get(bandOf(km)) ?? base + perKm * km;
 }
 
@@ -71,8 +67,6 @@ export function rankSpeed(trips: SpeedTrip[], norm: (km: number) => number, minT
   return [...ranked, ...rows.filter((r) => r.trips < minTrips).sort((a, b) => b.trips - a.trips)];
 }
 
-/** «+12% к норме» / «−5% к норме» / «точно по норме» */
-export function percentText(p: number) {
-  if (p === 0) return 'точно по норме';
-  return p > 0 ? `на ${p}% быстрее нормы` : `на ${-p}% медленнее нормы`;
-}
+/** Индекс скорости: 100 — как все на таких расстояниях, 114 — на 14% быстрее */
+export const speedIndex = (percent: number) => 100 + percent;
+export const indexText = (percent: number) => `индекс ${speedIndex(percent)}`;
