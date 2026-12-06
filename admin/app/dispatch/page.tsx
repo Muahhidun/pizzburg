@@ -908,7 +908,7 @@ function TaskDialog({
 
           {d && (
             <dl className="mt-4 space-y-1.5 border-t border-black/10 pt-3 text-lg">
-              {!pickup && (
+              {!pickup && d.address && (
                 <div>
                   <dt className="text-sm text-neutral-500">Адрес</dt>
                   <dd>

@@ -14,7 +14,6 @@ import { DispatchDeviceValue, hashDeviceToken } from './dispatch-device.guard';
 import { createQrToken } from './dispatch-qr';
 import { shortName } from './names';
 import { deadlineAt, externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
-import { formatAddress } from './courier-app.service';
 import { completeDelivery } from './delivery-completion';
 import { CourierAlertsService } from './courier-alerts.service';
 import { CustomerNoticesService } from './customer-notices.service';
@@ -328,11 +327,15 @@ export class DispatchBoardService implements OnModuleInit {
                 accepted: raw.order.dispatches.every((d) => d.posterStatus === 'ACCEPTED'),
               },
         // Для большой карточки по долгому нажатию: раздача уточняет детали
+        // Адреса и контактов доставки на планшете нет (Дом, 06.12.2026):
+        // раздача не должна выбирать, кому какой заказ отдать, — адрес
+        // курьер видит в своём приложении, когда заказ уже его. Самовывоз —
+        // с именем и телефоном: по ним выдают заказ
         details: {
-          address: o.address ? formatAddress(o.address as Parameters<typeof formatAddress>[0]) : null,
-          addressComment: (o.address as { comment?: string } | null)?.comment || null,
-          phone: o.phone,
-          customerName: o.customerName,
+          address: null,
+          addressComment: null,
+          phone: raw.kind === 'PICKUP' ? o.phone : null,
+          customerName: raw.kind === 'PICKUP' ? o.customerName : null,
           comment: o.comment || null,
           payment: ext
             ? externalPaymentLine(ext)
