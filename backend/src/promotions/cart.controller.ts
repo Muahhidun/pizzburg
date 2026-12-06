@@ -169,6 +169,12 @@ export class CartController {
         preorderEnabled: availability.preorder.enabled,
         payments: availability.payments,
         cancelWindowMinutes: availability.cancellation.customerWindowMinutes,
+        // Высокая загрузка: плашка у кнопки «Заказать» в оформлении. Раньше
+        // эти поля сюда не попадали, и клиент её не видел (Дом, 06.12.2026)
+        rushExtraMinutes: availability.rushExtraMinutes,
+        rushUntil: availability.rushUntil,
+        rushNotice: availability.rushNotice,
+        rushNoticeKk: availability.rushNoticeKk,
       },
     };
   }

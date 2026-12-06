@@ -5,9 +5,9 @@ import { LoyaltyService } from '../src/loyalty/loyalty.service';
 import { AvailabilityService } from '../src/availability/availability.service';
 
 /** Акция или баллы — выбирает клиент (Дом, 29.11.2026) */
-function controller() {
+function controller(settings: any = {}) {
   const prisma: any = {
-    tenant: { findUnique: async () => ({ id: 't', slug: 'pizzburg', settings: {} }) },
+    tenant: { findUnique: async () => ({ id: 't', slug: 'pizzburg', settings }) },
     product: {
       findMany: async () => [
         { id: 'p1', name: 'Пепперони', price: 3150, priceOverride: null, isActive: true },
@@ -44,4 +44,12 @@ test('«баллы вместо акции» — без подарка, балл
   assert.equal(r.gifts.length, 0);
   assert.equal(r.loyalty.pointsAllowed, true);
   assert.deepEqual(r.skippedPromotions, ['2+1']);
+});
+
+test('высокая загрузка доходит до оформления (Дом, 06.12.2026)', async () => {
+  const until = new Date(Date.now() + 20 * 60_000).toISOString();
+  const r: any = await controller({ rush: { extraMinutes: 20, until } }).preview('pizzburg', { items: [{ productId: 'p1', qty: 1 }] } as any);
+  assert.equal(r.availability.rushExtraMinutes, 20);
+  assert.match(r.availability.rushNotice, /15–20 минут позже/);
+  assert.ok(r.availability.rushNoticeKk);
 });
