@@ -12,8 +12,8 @@ import { buildNorm, indexText, rankSpeed, SpeedRow, SpeedTrip } from './speed-ra
 import { orderOf } from './task-order';
 
 const DEFAULT_TIMEZONE = 'Asia/Almaty';
-/** Место в рейтинге — от 10 одиночных поездок за неделю и минимум в 2 разных дня */
-const MIN_TRIPS = 10;
+/** Место в рейтинге — от 6 одиночных поездок за неделю и минимум в 2 разных дня (Дом, 06.12.2026) */
+const MIN_TRIPS = 6;
 const MIN_DAYS = 2;
 const NORM_DAYS = 28;
 const CACHE_MS = 10 * 60_000;
