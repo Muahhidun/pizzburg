@@ -14,7 +14,8 @@
  * первый адрес, а отметки раздачи не говорят, сколько ехал курьер.
  */
 
-export type SpeedTrip = { courierId: string; km: number; minutes: number };
+/** day — день по времени заведения (ГГГГ-ММ-ДД): место только тем, кто ездил минимум в 2 разных дня */
+export type SpeedTrip = { courierId: string; km: number; minutes: number; day?: string };
 
 /** Полоса расстояния: по 0,5 км, всё дальше 6 км — одна полоса */
 export const bandOf = (km: number) => Math.min(Math.floor(Math.max(km, 0) / 0.5), 12);
@@ -41,30 +42,39 @@ export function buildNorm(
   return (km) => byBand.get(bandOf(km)) ?? base + perKm * km;
 }
 
-export type SpeedRow = { courierId: string; trips: number; percent: number; place: number | null };
+export type SpeedRow = { courierId: string; trips: number; days: number; percent: number; place: number | null };
 
 /**
- * Места: у кого меньше `minTrips` поездок за неделю, тот без места —
- * по двум-трём заказам скорость случайна.
+ * Места — только тем, у кого за неделю не меньше `minTrips` поездок и они
+ * были минимум в `minDays` разных дня (Дом, 06.12.2026): по одному дню или
+ * нескольким заказам скорость случайна.
  */
-export function rankSpeed(trips: SpeedTrip[], norm: (km: number) => number, minTrips = 8): SpeedRow[] {
-  const by = new Map<string, { expected: number; actual: number; trips: number }>();
+export function rankSpeed(
+  trips: SpeedTrip[],
+  norm: (km: number) => number,
+  opts: { minTrips?: number; minDays?: number } = {},
+): SpeedRow[] {
+  const { minTrips = 10, minDays = 2 } = opts;
+  const by = new Map<string, { expected: number; actual: number; trips: number; days: Set<string> }>();
   for (const t of trips.filter(plausible)) {
-    const r = by.get(t.courierId) ?? { expected: 0, actual: 0, trips: 0 };
+    const r = by.get(t.courierId) ?? { expected: 0, actual: 0, trips: 0, days: new Set<string>() };
     r.expected += norm(t.km);
     r.actual += t.minutes;
     r.trips++;
+    if (t.day) r.days.add(t.day);
     by.set(t.courierId, r);
   }
-  const rows = [...by].map(([courierId, r]) => ({
+  const rows: SpeedRow[] = [...by].map(([courierId, r]) => ({
     courierId,
     trips: r.trips,
+    days: r.days.size,
     percent: Math.round((r.expected / r.actual - 1) * 100),
-    place: null as number | null,
+    place: null,
   }));
-  const ranked = rows.filter((r) => r.trips >= minTrips).sort((a, b) => b.percent - a.percent || b.trips - a.trips);
+  const counts = (r: SpeedRow) => r.trips >= minTrips && r.days >= minDays;
+  const ranked = rows.filter(counts).sort((a, b) => b.percent - a.percent || b.trips - a.trips);
   ranked.forEach((r, i) => (r.place = i + 1));
-  return [...ranked, ...rows.filter((r) => r.trips < minTrips).sort((a, b) => b.trips - a.trips)];
+  return [...ranked, ...rows.filter((r) => !counts(r)).sort((a, b) => b.trips - a.trips)];
 }
 
 /** Индекс скорости: 100 — как все на таких расстояниях, 114 — на 14% быстрее */

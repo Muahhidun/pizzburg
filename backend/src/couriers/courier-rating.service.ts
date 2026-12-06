@@ -12,8 +12,9 @@ import { buildNorm, indexText, rankSpeed, SpeedRow, SpeedTrip } from './speed-ra
 import { orderOf } from './task-order';
 
 const DEFAULT_TIMEZONE = 'Asia/Almaty';
-/** Сколько одиночных поездок за неделю нужно, чтобы получить место */
-const MIN_TRIPS = 8;
+/** Место в рейтинге — от 10 одиночных поездок за неделю и минимум в 2 разных дня */
+const MIN_TRIPS = 10;
+const MIN_DAYS = 2;
 const NORM_DAYS = 28;
 const CACHE_MS = 10 * 60_000;
 
@@ -51,7 +52,7 @@ export class CourierRatingService {
   }
 
   /** Одиночные поездки с отметками курьера и расстоянием от раздачи */
-  private async trips(tenantId: string, slug: string, from: Date, to: Date): Promise<SpeedTrip[]> {
+  private async trips(tenantId: string, slug: string, from: Date, to: Date, timezone: string): Promise<SpeedTrip[]> {
     const tasks = await this.prisma.deliveryTask.findMany({
       where: {
         tenantId,
@@ -85,6 +86,7 @@ export class CourierRatingService {
         courierId: t.courierId!,
         km: distanceKm(venue, point),
         minutes: (t.deliveredAt!.getTime() - t.pickedUpAt!.getTime()) / 60_000,
+        day: localYmd(t.deliveredAt!, timezone),
       });
     }
     return out;
@@ -100,10 +102,10 @@ export class CourierRatingService {
 
     const slug = tenant?.slug ?? '';
     const [history, current] = await Promise.all([
-      this.trips(tenantId, slug, new Date(week.to.getTime() - NORM_DAYS * 86_400_000), week.to),
-      this.trips(tenantId, slug, week.from, week.to),
+      this.trips(tenantId, slug, new Date(week.to.getTime() - NORM_DAYS * 86_400_000), week.to, timezone),
+      this.trips(tenantId, slug, week.from, week.to, timezone),
     ]);
-    const rows = rankSpeed(current, buildNorm(history), MIN_TRIPS);
+    const rows = rankSpeed(current, buildNorm(history), { minTrips: MIN_TRIPS, minDays: MIN_DAYS });
     const couriers = await this.prisma.courier.findMany({
       where: { id: { in: rows.map((r) => r.courierId) } },
       select: { id: true, fullName: true },
@@ -131,12 +133,19 @@ export class CourierRatingService {
           me: x.courierId === actor.courier.id,
         })),
         me: mine
-          ? { place: mine.place, percent: mine.percent, trips: mine.trips, needed: Math.max(0, MIN_TRIPS - mine.trips) }
-          : { place: null, percent: null, trips: 0, needed: MIN_TRIPS },
+          ? {
+              place: mine.place,
+              percent: mine.percent,
+              trips: mine.trips,
+              days: mine.days,
+              needed: Math.max(0, MIN_TRIPS - mine.trips),
+              neededDays: Math.max(0, MIN_DAYS - mine.days),
+            }
+          : { place: null, percent: null, trips: 0, days: 0, needed: MIN_TRIPS, neededDays: MIN_DAYS },
       };
     };
     const [current, last] = await Promise.all([this.rating(actor.tenantId, 0), this.rating(actor.tenantId, -1)]);
-    return { minTrips: MIN_TRIPS, current: view(current), last: view(last) };
+    return { minTrips: MIN_TRIPS, minDays: MIN_DAYS, current: view(current), last: view(last) };
   }
 
   /** Понедельник 10:00 по Экибастузу — итог прошлой недели */
@@ -158,7 +167,7 @@ export class CourierRatingService {
           `🏁 <b>Рейтинг скорости · ${r.week.label}</b>\n` +
             ranked.map((x) => `${medal(x.place!)} ${esc(x.name)} — ${indexText(x.percent)} · ${x.trips} поездок`).join('\n') +
             `\n\nИндекс 100 — средняя скорость всех курьеров на таких расстояниях, выше — быстрее.` +
-            `\nБез места (меньше ${MIN_TRIPS} одиночных поездок): ${r.rows.length - ranked.length}`,
+            `\nБез места (меньше ${MIN_TRIPS} одиночных поездок или меньше ${MIN_DAYS} дней): ${r.rows.length - ranked.length}`,
         );
         const couriers = await this.prisma.courier.findMany({
           where: { id: { in: r.rows.map((x) => x.courierId) }, status: 'ACTIVE' },
@@ -168,7 +177,7 @@ export class CourierRatingService {
           const mine = r.rows.find((x) => x.courierId === c.id)!;
           const you = mine.place
             ? `Вы — ${mine.place} место, ${indexText(mine.percent)}.`
-            : `Вам не хватило ${MIN_TRIPS - mine.trips} поездок до места в рейтинге.`;
+            : `В рейтинг попадают от ${MIN_TRIPS} поездок минимум за ${MIN_DAYS} дня — у вас ${mine.trips} за ${mine.days} дн.`;
           await this.assignment
             .sendToCourier(tenantId, c.telegramUserId, `🏁 <b>Итоги недели по скорости · ${r.week.label}</b>\n${top}\n\n${you}`)
             .catch(() => undefined);

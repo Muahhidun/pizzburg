@@ -13,9 +13,9 @@ type WeekView = {
   label: string;
   key: string;
   top: Row[];
-  me: { place: number | null; percent: number | null; trips: number; needed: number };
+  me: { place: number | null; percent: number | null; trips: number; days: number; needed: number; neededDays: number };
 };
-type Rating = { minTrips: number; current: WeekView; last: WeekView };
+type Rating = { minTrips: number; minDays: number; current: WeekView; last: WeekView };
 type Request = <T>(path: string, body?: unknown) => Promise<T>;
 
 const SEEN_KEY = 'pizzburg_rating_seen';
@@ -80,8 +80,8 @@ export function SpeedRating({ request }: { request: Request }) {
             <WeekTable week={week} minTrips={data.minTrips} />
             <p className="mt-3 text-xs opacity-60">
               Индекс скорости: 100 — так в среднем едут все курьеры на такие же расстояния от раздачи до клиента, выше —
-              быстрее. Дальние адреса не мешают: сравнение по расстоянию. Считаются поездки с одним заказом, нужно не
-              меньше {data.minTrips} за неделю.
+              быстрее. Дальние адреса не мешают: сравнение по расстоянию. Считаются поездки с одним заказом; место —
+              от {data.minTrips} поездок минимум за {data.minDays} дня недели.
             </p>
           </div>
         )}
@@ -135,7 +135,12 @@ function WeekTable({ week, minTrips }: { week: WeekView; minTrips: number }) {
         {week.me.place
           ? `Вы — ${week.me.place} место, индекс ${idx(week.me.percent ?? 0)}, поездок: ${week.me.trips}`
           : week.me.trips > 0
-            ? `До места в рейтинге не хватает ${week.me.needed} поездок (сейчас ${week.me.trips})`
+            ? `До места в рейтинге: ${[
+                week.me.needed ? `ещё ${week.me.needed} поездок` : '',
+                week.me.neededDays ? `ещё ${week.me.neededDays} дн. работы` : '',
+              ]
+                .filter(Boolean)
+                .join(' и ')} (сейчас ${week.me.trips} за ${week.me.days} дн.)`
             : 'На этой неделе у вас ещё нет поездок в рейтинге'}
       </div>
     </div>
