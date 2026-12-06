@@ -144,7 +144,11 @@ test('«Готов» не по очереди: старый заказ на 15+ 
     deliveryTask: {
       findFirst: async () => ({ ...mine }),
       findUnique: async () => mine,
-      findMany: async () => [older, near],
+      // Как в базе: в выборку попадают только плитки последних 12 часов
+      findMany: async ({ where }: any) => {
+        assert.ok(where.createdAt?.gt instanceof Date, 'старые зависшие плитки не берём');
+        return [older, near];
+      },
       updateMany: async ({ data }: any) => (Object.assign(mine, data), { count: 1 }),
     },
     tenant: { findUnique: async () => ({ settings: {} }) },

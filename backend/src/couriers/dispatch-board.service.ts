@@ -451,7 +451,15 @@ export class DispatchBoardService implements OnModuleInit {
     const mine = deadlineAt(task, target);
     const older = (
       await this.prisma.deliveryTask.findMany({
-        where: { venueId: device.venueId, kind: 'DELIVERY', status: 'NEW', id: { not: taskId } },
+        // Только те, что на доске (последние 12 часов): старые зависшие
+        // плитки 13-дневной давности давали «раньше на 18892 мин»
+        where: {
+          venueId: device.venueId,
+          kind: 'DELIVERY',
+          status: 'NEW',
+          id: { not: taskId },
+          createdAt: { gt: new Date(Date.now() - BOARD_HORIZON_MS) },
+        },
         include: { order: ORDER_TIMES },
       })
     )
