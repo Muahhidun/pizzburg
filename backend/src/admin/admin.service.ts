@@ -45,6 +45,7 @@ import { OrderStatus } from '@prisma/client';
 import { GeoService } from '../geo/geo.service';
 import { streetKey } from '../geo/address-search';
 import { PaymentsService } from '../payments/payments.service';
+import { buildOrderTimeline } from './order-timeline';
 
 /**
  * Период отчёта из строк «ГГГГ-ММ-ДД».
@@ -616,6 +617,40 @@ export class AdminService {
         : { mode: refundMode },
       actorName,
     );
+  }
+
+  /** Хронология заказа: оформлен → касса → «Готов» → курьер → доставлен */
+  async orderTimeline(id: string) {
+    const tenant = await this.tenant();
+    const order = await this.prisma.order.findFirst({
+      where: { id, tenantId: tenant.id },
+      select: {
+        createdAt: true,
+        scheduledAt: true,
+        paidAt: true,
+        paymentMethod: true,
+        cancelledAt: true,
+        cancelledBy: true,
+        cancelledByName: true,
+        cancelReason: true,
+        dispatches: { select: { sentAt: true, posterAccount: { select: { name: true } } } },
+        deliveryTasks: {
+          select: {
+            kind: true,
+            extraReason: true,
+            events: { select: { type: true, at: true, actor: true, courierId: true, meta: true }, orderBy: { at: 'asc' } },
+          },
+        },
+      },
+    });
+    if (!order) throw new NotFoundException('Заказ не найден');
+    const ids = [...new Set(order.deliveryTasks.flatMap((t) => t.events.map((e) => e.courierId)).filter((x): x is string => !!x))];
+    const couriers = ids.length
+      ? await this.prisma.courier.findMany({ where: { id: { in: ids } }, select: { id: true, fullName: true } })
+      : [];
+    const names = new Map(couriers.map((c) => [c.id, c.fullName.split(/\s+/).slice(0, 2).reverse().join(' ')]));
+    const timeZone = ((tenant as any).settings?.timezone as string) ?? 'Asia/Almaty';
+    return buildOrderTimeline(order, names, timeZone);
   }
 
   async orderPayment(id: string) {

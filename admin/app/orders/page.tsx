@@ -233,6 +233,7 @@ function OrderDetails({ order, onRefresh }: { order: AdminOrder; onRefresh: () =
 
   return (
     <div className="border-t border-black/5 px-4 pb-4 pt-3 text-sm dark:border-white/10">
+      <OrderTimeline orderId={order.id} />
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
           <h3 className="mb-1.5 font-medium">Состав</h3>
@@ -704,6 +705,42 @@ function CancelDialog({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+type TimelineEntry = { at: string; title: string; note?: string };
+
+/** Хронология заказа: кто и во сколько (Дом, 06.12.2026) */
+function OrderTimeline({ orderId }: { orderId: string }) {
+  const [items, setItems] = useState<TimelineEntry[] | null>(null);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open || items) return;
+    api.get<TimelineEntry[]>(`/admin/orders/${orderId}/timeline`).then(setItems).catch(() => setItems([]));
+  }, [open, items, orderId]);
+  return (
+    <div className="mb-3">
+      <button onClick={() => setOpen(!open)} className="text-sm font-medium text-sky-700 dark:text-sky-400">
+        {open ? '▾' : '▸'} Хронология заказа
+      </button>
+      {open && (
+        <ol className="mt-2 space-y-1 border-l border-black/10 pl-3 dark:border-white/15">
+          {items === null && <li className="text-neutral-500">Загрузка…</li>}
+          {items?.length === 0 && <li className="text-neutral-500">Событий нет</li>}
+          {items?.map((e, i) => (
+            <li key={i} className="flex gap-3">
+              <span className="w-12 shrink-0 tabular-nums text-neutral-500">
+                {new Date(e.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
+              </span>
+              <span>
+                {e.title}
+                {e.note && <span className="text-neutral-500"> · {e.note}</span>}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   );
 }

@@ -235,6 +235,13 @@ export class AdminController {
     return result;
   }
 
+  /** Хронология заказа (Дом, 06.12.2026) */
+  @Get('orders/:id/timeline')
+  @AdminRoles(StaffRole.OWNER, StaffRole.CASHIER)
+  orderTimeline(@Param('id') id: string) {
+    return this.admin.orderTimeline(id);
+  }
+
   /** Техническая карточка оплаты и всех попыток возврата. */
   @Get('orders/:id/payment')
   orderPayment(@Param('id') id: string) {
