@@ -39,24 +39,25 @@ test('старые расчёты с зачётом закрываются ка�
   assert.ok(!isSeparate({ earned: 10_400, courierPays: 0, venuePays: 2102 }));
 });
 
-test('сводка курьеров включает длительное ожидание после отметки у клиента', async () => {
-  const now = new Date('2026-12-04T18:00:00Z');
-  const waits = [3, 5, 12].map((minutes) => ({
-    order: { number: 100 + minutes },
-    deliveredAt: now,
-    courier: { fullName: 'Иванов Иван' },
-    events: [{ at: new Date(now.getTime() - minutes * 60_000) }],
-  }));
+test('итог по курьерам: среднее на доставку, коротко про деньги, «дольше часа» (Дом, 06.12.2026)', async () => {
+  const at = (h: number, m: number) => new Date(Date.UTC(2026, 11, 5, h, m));
+  const task = (pick: [number, number], done: [number, number], ordered: [number, number]) => ({
+    kind: 'DELIVERY', status: 'DELIVERED', courierId: 'c', pickupMethod: 'SCAN', handoffMethod: 'BUTTON',
+    pickedUpAt: at(...pick), deliveredAt: at(...done), order: { createdAt: at(...ordered), scheduledAt: null },
+  });
   const service = new CourierCashService({
-    courier: { findMany: async () => [{ id: 'c', fullName: 'Иванов Иван' }] },
-    courierPayoutLine: { findMany: async () => [] },
-    courierSettlement: { findMany: async () => [] },
-    deliveryTask: { findMany: async ({ where }: any) => where.events ? waits : [] },
+    courier: { findMany: async () => [{ id: 'c', fullName: 'Абдуллаев Ростислав' }] },
+    courierPayoutLine: { findMany: async () => [{ courierId: 'c', amount: 1600, settledAt: new Date() }] },
+    courierSettlement: { findMany: async () => [{ courierId: 'c', venuePays: 1600, earned: 1600 }] },
+    // 10 и 30 мин в пути; от оформления 40 и 70 мин
+    deliveryTask: { findMany: async () => [task([10, 0], [10, 10], [9, 30]), task([11, 0], [11, 30], [10, 20])] },
   } as never, {} as never, {} as never, {} as never, {} as never);
-  const summary = await service.dailyReport('t', now, 5, new Date('2026-12-04T00:00:00+05:00'), new Date('2026-12-05T00:00:00+05:00'), ['s1'], '2026-12-04');
-  assert.match(summary!, /Ожидание клиента от 5 мин · случаев 2/);
-  assert.match(summary!, /№112: 12 мин[^\n]*\n• №105: 5 мин/);
-  assert.doesNotMatch(summary!, /№103/);
+  const text = plain((await service.dailyReport('t', at(0, 0), at(23, 0), ['s1'], '2026-12-05'))!);
+  assert.match(text, /Ростислав А\.<\/b> · 2 дост\. · ~20 мин на доставку · оплачено 1 600 ₸/);
+  assert.match(text, /Курьерам: начислено 1 600 ₸, выдано 1 600 ₸/);
+  assert.doesNotMatch(text, /осталось выплатить/);
+  assert.match(text, /дольше часа: 1/);
+  assert.doesNotMatch(text, /Ожидание клиента/);
 });
 
 test('при связке общее время в пути учитывается один раз', () => {

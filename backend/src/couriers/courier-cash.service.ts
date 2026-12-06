@@ -1066,11 +1066,9 @@ export class CourierCashService implements OnModuleInit {
       : cfg.dailyReportHour * 60;
     if (now.getTime() < since.getTime() + closing * 60_000) return;
 
-    const [admin, cashier] = await Promise.all([
-      this.telegram.adminChatId(tenantId),
-      this.telegram.cashierTargetChat(tenantId),
-    ]);
-    const chats = [...new Set([admin, cashier].filter((chat): chat is string => !!chat))];
+    // Только админам (Дом, 06.12.2026): кассирам аналитика по курьерам ни к чему
+    const admin = await this.telegram.adminChatId(tenantId);
+    const chats = admin ? [admin] : [];
     if (chats.length === 0) return;
     const sent = await this.prisma.courierDayReport.findMany({
       where: { tenantId, date, chatId: { in: chats } },
@@ -1104,7 +1102,7 @@ export class CourierCashService implements OnModuleInit {
     ]);
     if (unpaid || unresolved || pendingCash) return;
 
-    const report = await this.dailyReport(tenantId, now, cfg.arrivedWaitNotifyMin, since, end, shiftIds, date);
+    const report = await this.dailyReport(tenantId, since, end, shiftIds, date);
     if (!report) return;
     for (const chatId of remaining) {
       await this.prisma.$transaction(async (tx) => {
@@ -1114,9 +1112,7 @@ export class CourierCashService implements OnModuleInit {
           SELECT pg_try_advisory_xact_lock(hashtext(${lockKey})) AS locked
         `;
         if (!lock.locked || await tx.courierDayReport.findUnique({ where: { tenantId_date_chatId: key } })) return;
-        const sent = chatId === admin
-          ? await this.telegram.notify(tenantId, report)
-          : await this.telegram.notifyCashier(tenantId, report, undefined, { links: false, fallbackToOwner: false });
+        const sent = await this.telegram.notify(tenantId, report);
         if (sent.sent) await tx.courierDayReport.create({ data: key });
       }, { timeout: 20_000 });
     }
@@ -1182,9 +1178,9 @@ export class CourierCashService implements OnModuleInit {
     return closed;
   }
 
-  async dailyReport(tenantId: string, now: Date, minWait: number, since: Date, end: Date, shiftIds: string[], date: string) {
+  async dailyReport(tenantId: string, since: Date, end: Date, shiftIds: string[], date: string) {
     const during = { gte: since, lt: end };
-    const [couriers, tasks, payouts, settlements, waitSummary] = await Promise.all([
+    const [couriers, tasks, payouts, settlements] = await Promise.all([
       this.prisma.courier.findMany({
         where: { tenantId, shifts: { some: { id: { in: shiftIds } } } },
         select: { id: true, fullName: true },
@@ -1211,7 +1207,6 @@ export class CourierCashService implements OnModuleInit {
         where: { tenantId, status: 'CONFIRMED', OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, createdAt: during }] },
         select: { courierId: true, venuePays: true, earned: true },
       }),
-      this.doorWaitSummary(tenantId, since, now, minWait, shiftIds, end),
     ]);
     if (couriers.length === 0) return null;
 
@@ -1230,63 +1225,37 @@ export class CourierCashService implements OnModuleInit {
       const paid = settlements.filter((s) => s.courierId === c.id).reduce((sum, s) => sum + s.venuePays, 0);
       const intervals = withTiming.filter((t) => t.courierId === c.id)
         .map((t) => [t.pickedUpAt!.getTime(), t.deliveredAt!.getTime()] as const);
-      const road = intervals.length ? `${minutes(courierRoadTime(intervals))} мин в пути` : 'время в пути не отмечено';
-      return `• <b>${esc(shortName(c.fullName))}</b> · ${count} дост.${extraCount ? ` · довозов ${extraCount}` : ''} · ` +
-        `${road} · начислено ${tenge(earned)}, выдано ${tenge(paid)}`;
+      // В среднем на одну доставку (Дом, 06.12.2026): «120 мин в пути» на
+      // 5 заказов приходилось делить в уме. Связки считаются одной дорогой
+      const perOrder = intervals.length
+        ? `~${minutes(courierRoadTime(intervals) / intervals.length)} мин на доставку`
+        : 'время не отмечено';
+      const money = earned === paid ? `оплачено ${tenge(paid)}` : `начислено ${tenge(earned)}, выдано ${tenge(paid)}`;
+      return `• <b>${esc(shortName(c.fullName))}</b> · ${count} дост.${extraCount ? ` + ${extraCount} довоз.` : ''} · ` +
+        `${perOrder} · ${money}`;
     });
-    const timing = (label: string, times: number[]) => times.length > 0
-      ? `\n${label}: в среднем ${minutes(times.reduce((a, b) => a + b, 0) / times.length)} мин, ` +
-        `быстрее всего ${minutes(Math.min(...times))} мин, дольше всего ${minutes(Math.max(...times))} мин (${times.length} заказов)`
-      : '';
+    const timing = (label: string, times: number[], overHour = false) => {
+      if (times.length === 0) return '';
+      const late = overHour ? times.filter((t) => t > 60 * 60_000).length : 0;
+      return `\n${label}: в среднем ${minutes(times.reduce((a, b) => a + b, 0) / times.length)} мин, ` +
+        `быстрее ${minutes(Math.min(...times))}, дольше ${minutes(Math.max(...times))} мин (${times.length} заказов)` +
+        (overHour ? ` · дольше часа: ${late}` : '');
+    };
     const timedDeliveries = withTiming.filter((t) => t.kind === 'DELIVERY');
     const roadTiming = timing('От «Забрал» до «Доставлен»',
       timedDeliveries.map((t) => t.deliveredAt!.getTime() - t.pickedUpAt!.getTime()));
-    const orderTiming = timing('От оформления до доставки, обычные заказы',
+    const orderTiming = timing('От оформления до доставки (без предзаказов)',
       timedDeliveries.filter((t) => t.order && !t.order.scheduledAt && t.order.createdAt <= t.deliveredAt!)
-        .map((t) => t.deliveredAt!.getTime() - t.order!.createdAt.getTime()));
+        .map((t) => t.deliveredAt!.getTime() - t.order!.createdAt.getTime()), true);
     const earned = payouts.reduce((sum, p) => sum + p.amount, 0);
     const due = payouts.filter((p) => !p.settledAt).reduce((sum, p) => sum + p.amount, 0);
     const paid = settlements.reduce((sum, s) => sum + s.venuePays, 0);
     const offset = settlements.reduce((sum, s) => sum + settlementOffset(s), 0);
     return `📊 <b>Курьеры за день · ${date.split('-').reverse().join('.')}</b>\n` +
       `Курьеров ${couriers.length} · доставок ${delivered.length} · довозов ${extras.length} · не вручено ${failed}\n` +
-      `${rows.join('\n')}\n\nНачислено ${tenge(earned)} · выдано ${tenge(paid)} · осталось выплатить ${tenge(due)}` +
-      `${offset ? ` · зачтено ${tenge(offset)}` : ''}${roadTiming}${orderTiming}${waitSummary}`;
-  }
-
-  /** Ожидание завершённых доставок по отметкам «Я на месте» и «Доставлен». */
-  private async doorWaitSummary(tenantId: string, since: Date, now: Date, minWait: number, shiftIds: string[], end: Date) {
-    if (minWait <= 0) return '';
-    const tasks = await this.prisma.deliveryTask.findMany({
-      where: {
-        tenantId,
-        status: 'DELIVERED',
-        handoffMethod: { in: ['BUTTON', 'CODE', 'NO_CODE'] },
-        OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, deliveredAt: { gte: since, lt: end } }],
-        deliveredAt: { lte: now },
-        events: { some: { type: 'ARRIVED' } },
-      },
-      select: {
-        deliveredAt: true,
-        order: { select: { number: true } },
-        external: true,
-        courier: { select: { fullName: true } },
-        events: { where: { type: 'ARRIVED' }, select: { at: true }, orderBy: { at: 'asc' }, take: 1 },
-      },
-    });
-    const waits = tasks.flatMap((task) => {
-      const arrivedAt = task.events[0]?.at;
-      if (!arrivedAt || !task.deliveredAt) return [];
-      const minutes = Math.round((task.deliveredAt.getTime() - arrivedAt.getTime()) / 60_000);
-      return minutes >= minWait ? [{ task, minutes }] : [];
-    }).sort((a, b) => b.minutes - a.minutes);
-    if (waits.length === 0) return '';
-    const rows = waits.slice(0, 10).map(({ task, minutes }) => {
-      const courier = task.courier ? ` · ${esc(shortName(task.courier.fullName))}` : '';
-      return `• №${esc(orderOf(task).number)}: ${minutes} мин${courier}`;
-    });
-    const rest = waits.length > rows.length ? `\nЕщё случаев: ${waits.length - rows.length}` : '';
-    return `\n\n⏳ <b>Ожидание клиента от ${minWait} мин · случаев ${waits.length}</b>\n${rows.join('\n')}${rest}`;
+      `${rows.join('\n')}\n\nКурьерам: начислено ${tenge(earned)}, выдано ${tenge(paid)}` +
+      `${due ? ` · осталось выплатить ${tenge(due)}` : ''}${offset ? ` · зачтено ${tenge(offset)}` : ''}` +
+      `${roadTiming}${orderTiming}`;
   }
 
   // ─── Вспомогательное ───────────────────────────────────────────
