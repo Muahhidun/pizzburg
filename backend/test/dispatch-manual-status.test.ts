@@ -55,7 +55,11 @@ function world(taskOver: Record<string, unknown> = {}, others: any[] = [], first
         Object.assign(task, data);
         return { count: 1 };
       },
-      count: async ({ where }: any) => (match(task, where) ? 1 : 0),
+      // Сколько заказов в поездке (связке): из others с тем же batchId
+      count: async ({ where }: any) =>
+        where.batchId
+          ? others.filter((o) => o.batchId === where.batchId).length + (others.some((o) => o.batchId === where.batchId && o.batchSeq === 2) ? 1 : 0)
+          : match(task, where) ? 1 : 0,
     },
     courierShift: {
       findFirst: async ({ where }: any) => shifts.find((s) => s.id === where.id) ?? null,
@@ -202,4 +206,18 @@ test('«Забрал» вторым, но по срокам новый выго�
   const w = world({}, [first], 'k');
   await w.service.markPickedUp(w.device, 'k', 's1');
   assert.match(w.sent[0], /сначала №\S+, потом №100/);
+});
+
+// Дом, 06.12.2026: связки по 3–4 заказа — «Забрал» нажимали по одному,
+// пока курьер был в пути
+test('«Забрал» к заказу, который курьер везёт больше 10 минут, — нельзя', async () => {
+  const w = world({}, [carried('a', '100', { pickedUpAt: new Date(Date.now() - 25 * 60_000) })]);
+  await assert.rejects(w.service.markPickedUp(w.device, 'k', 's1'), /забрал №100 25 мин назад и уже в пути/);
+  assert.equal(w.task.status, 'NEW');
+});
+
+test('«Забрал» третьим в поездку, где уже была связка из двух, — нельзя', async () => {
+  // №100 — второй в связке b1, первый уже доставлен
+  const w = world({}, [carried('a', '100', { batchId: 'b1', batchSeq: 2, pickedUpAt: new Date() })]);
+  await assert.rejects(w.service.markPickedUp(w.device, 'k', 's1'), /уже два заказа/);
 });

@@ -47,6 +47,8 @@ type Modifier = { name?: string };
 
 /** Сколько заказов одновременно может быть у курьера */
 const MAX_ORDERS_PER_COURIER = 2;
+/** Сколько после «Забрал» первого курьер ещё у раздачи и может взять второй */
+const SAME_TRIP_MS = 10 * 60_000;
 
 @Injectable()
 export class DispatchBoardService {
@@ -479,6 +481,7 @@ export class DispatchBoardService {
     let batchOf: string | null = null;
     await this.prisma.$transaction(async (tx) => {
       const others = await this.assertCourierHasRoom(tx, shift.courierId, taskId);
+      await this.assertSameTrip(tx, others, now);
       const changed = await tx.deliveryTask.updateMany({
         where: { id: taskId, status: before.status, courierId: before.courierId, kind: task.kind },
         data: {
@@ -632,6 +635,38 @@ export class DispatchBoardService {
     await this.notices?.closed(taskId);
     if (carrying) await this.alerts?.batchDone(task.batchId);
     return { status: 'DELIVERED' as const };
+  }
+
+  /**
+   * Второй заказ — только в ту же поездку (Дом, 06.12.2026). Раздача
+   * обходила лимит в два заказа: курьер увозил 3–4 сразу, а «Забрал» на
+   * лишние нажимали по одному, как только он отмечал «Доставлен» по
+   * предыдущему. Теперь к заказу в пути можно добавить второй, только пока
+   * курьер у раздачи (забрал первый не раньше чем `SAME_TRIP_MS` назад) и
+   * только если поездка ещё не связка из двух.
+   */
+  private async assertSameTrip(
+    tx: Prisma.TransactionClient,
+    others: { status: string; batchId: string | null; pickedUpAt?: Date | null; order?: { number: number } | null; external?: unknown }[],
+    now: Date,
+  ) {
+    const carrying = others.find((o) => o.status === 'PICKED_UP');
+    if (!carrying) return;
+    const n = `№${orderOf(carrying).number}`;
+    if (carrying.batchId) {
+      const inTrip = await tx.deliveryTask.count({ where: { batchId: carrying.batchId, status: { not: 'CANCELLED' } } });
+      if (inTrip >= MAX_ORDERS_PER_COURIER) {
+        throw new BadRequestException(
+          `В этой поездке у курьера уже два заказа (с ${n}). Новый он заберёт, когда вернётся к раздаче.`,
+        );
+      }
+    }
+    if (carrying.pickedUpAt && now.getTime() - carrying.pickedUpAt.getTime() > SAME_TRIP_MS) {
+      const ago = Math.round((now.getTime() - carrying.pickedUpAt.getTime()) / 60_000);
+      throw new BadRequestException(
+        `Курьер забрал ${n} ${ago} мин назад и уже в пути. Новый заказ — когда он вернётся и отсканирует QR.`,
+      );
+    }
   }
 
   /**
