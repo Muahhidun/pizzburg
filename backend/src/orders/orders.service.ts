@@ -1048,19 +1048,12 @@ export class OrdersService {
             // пропускали предзаказ в конце строки, а кухне время важнее
             // всего — заказ на 19:30 сейчас готовить не надо.
             comment,
+            // Адрес в Poster не отправляем (Дом, 07.12.2026): бланк доставки
+            // печатает его всегда, а чек уходит с пакетом. Курьер видит адрес
+            // в своём приложении. Заглушка — чтобы Poster принял доставку.
             client_address:
               order.type === "DELIVERY" && addr
-                ? {
-                    address1: `${addr.street}, ${addr.house}`,
-                    address2: [
-                      addr.entrance && `подъезд ${addr.entrance}`,
-                      addr.floor && `этаж ${addr.floor}`,
-                      addr.flat && `кв. ${addr.flat}`,
-                    ]
-                      .filter(Boolean)
-                      .join(", "),
-                    comment: addr.comment,
-                  }
+                ? { address1: "Адрес — в приложении курьера" }
                 : undefined,
             products: mergePosterProducts(items.map((it) => {
               const selected = (it.modifiers as any[]) ?? [];
