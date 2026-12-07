@@ -63,7 +63,8 @@ export class CourierRatingService {
         pickedUpAt: { not: null },
         deliveredAt: { gte: from, lt: to },
         pickupMethod: { in: ['SCAN', 'MANUAL'] },
-        NOT: { handoffMethod: 'DISPATCH' },
+        // Раздача закрыла за курьера или «Не получается отметить» — время не его
+        NOT: [{ handoffMethod: 'DISPATCH' }, { flags: { has: 'UNVERIFIED_HANDOFF' } }],
       },
       select: {
         courierId: true,

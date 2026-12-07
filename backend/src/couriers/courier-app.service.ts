@@ -614,7 +614,22 @@ export class CourierAppService implements OnModuleInit {
 
   // ─── «Доставлен» и «Не удалось» ────────────────────────────────
 
-  async delivered(actor: CourierActorValue, taskId: string, lat?: number, lng?: number) {
+  /**
+   * «Доставлен» (Дом, 07.12.2026: курьеры закрывали заказ сразу после скана
+   * QR). Первые `deliverAfterMin` минут после «Забрал» — нельзя. Дальше —
+   * только у адреса клиента: геолокация в пределах `arrivedRadiusM` или уже
+   * проверенное «Я на месте». У адреса без координат проверить нечем —
+   * засчитываем. Если GPS не работает или клиент встретил не у дома —
+   * `unverified`: заказ закрывается, админам уходит уведомление, поездка
+   * не идёт в рейтинг скорости.
+   */
+  async delivered(
+    actor: CourierActorValue,
+    taskId: string,
+    lat?: number,
+    lng?: number,
+    unverified = false,
+  ) {
     const task = await this.ownTask(actor, taskId);
     if (task.status === 'DELIVERED') return this.me(actor);
     if (task.status !== 'PICKED_UP') throw new BadRequestException('Сначала отметьте «Забрал»');
@@ -622,6 +637,45 @@ export class CourierAppService implements OnModuleInit {
 
     const cfg = courierSettings(actor.tenantSettings);
     const now = new Date();
+    const wait = deliverWaitMin(task.pickedUpAt, now, cfg.deliverAfterMin);
+    if (wait > 0) {
+      await this.event(actor, taskId, 'DELIVER_TOO_EARLY', { waitMin: wait });
+      throw new BadRequestException(
+        `Рано: «Доставлен» можно отметить через ${wait} мин. Отмечайте, когда отдадите заказ клиенту.`,
+      );
+    }
+
+    let distanceM: number | null = null;
+    if (!unverified) {
+      const arrived = await this.prisma.deliveryTaskEvent.findFirst({
+        where: { taskId, type: 'ARRIVED' },
+        select: { meta: true },
+      });
+      const arrivedChecked = (arrived?.meta as { verified?: boolean } | null)?.verified === true;
+      if (!arrivedChecked) {
+        if (lat == null || lng == null) {
+          await this.event(actor, taskId, 'DELIVER_REJECTED', { noGeo: true });
+          throw new BadRequestException(
+            'Не видим, где вы. Разрешите Telegram доступ к геолокации и отметьте ещё раз.',
+          );
+        }
+        const full = await this.prisma.deliveryTask.findUnique({
+          where: { id: taskId },
+          include: { order: { select: { number: true, address: true } } },
+        });
+        const addr = await this.withCoords(actor.tenantSlug, orderOf(full ?? task).address);
+        const check = arrivalCheck({ lat, lng }, addr, cfg.arrivedRadiusM);
+        if (!check.ok) {
+          await this.event(actor, taskId, 'DELIVER_REJECTED', { lat, lng, distanceM: check.distanceM });
+          throw new BadRequestException(
+            `Вы в ${check.distanceM} м от адреса клиента. Отметьте «Доставлен», когда отдадите заказ.`,
+          );
+        }
+      }
+    } else if (lat != null && lng != null) {
+      const addr = await this.withCoords(actor.tenantSlug, orderOf(task).address);
+      distanceM = arrivalCheck({ lat, lng }, addr, cfg.arrivedRadiusM).distanceM;
+    }
     const done = await this.prisma.$transaction((tx) =>
       completeDelivery(tx, {
         tenantId: actor.tenantId,
@@ -633,16 +687,52 @@ export class CourierAppService implements OnModuleInit {
         deliveryPay: cfg.deliveryPay,
         now,
         handoffMethod: 'BUTTON',
-        data: { handoffLat: lat ?? null, handoffLng: lng ?? null },
+        data: {
+          handoffLat: lat ?? null,
+          handoffLng: lng ?? null,
+          ...(unverified ? { flags: { push: UNVERIFIED_HANDOFF } } : {}),
+        },
       }),
     );
     if (!done) return this.me(actor);
     await this.afterTrip(actor, task.shiftId, now);
-    await this.event(actor, taskId, 'DELIVERED', lat != null ? { lat, lng } : undefined);
+    await this.event(actor, taskId, 'DELIVERED', {
+      ...(lat != null ? { lat, lng } : {}),
+      ...(unverified ? { unverified: true, distanceM } : {}),
+    });
+    if (unverified) await this.reportUnverified(actor, task, now, distanceM, lat != null);
     await this.warnBatchOrder(actor, task, now, cfg.batchOrderWarnMin);
     await this.notices?.closed(taskId);
     await this.alerts?.batchDone(task.batchId);
     return this.me(actor);
+  }
+
+  /** «Не получается отметить» — админам, чтобы разобрались */
+  private async reportUnverified(
+    actor: CourierActorValue,
+    task: { id: string; pickedUpAt: Date | null; order?: { number: number } | null; external?: unknown },
+    now: Date,
+    distanceM: number | null,
+    hadGeo: boolean,
+  ) {
+    try {
+      const chat = await this.telegram.adminChatId(actor.tenantId);
+      if (!chat) return;
+      const { error } = await this.telegram.call(actor.tenantId, 'sendMessage', {
+        chat_id: chat,
+        parse_mode: 'HTML',
+        text: unverifiedText({
+          number: orderOf(task).number,
+          courier: actor.courier.fullName,
+          minutes: task.pickedUpAt ? Math.round((now.getTime() - task.pickedUpAt.getTime()) / 60_000) : null,
+          distanceM,
+          hadGeo,
+        }),
+      });
+      if (error) this.logger.warn(`Уведомление о «Доставлен» без проверки не ушло: ${error}`);
+    } catch (e) {
+      this.logger.warn(`«Доставлен» без проверки: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /**
@@ -1122,6 +1212,36 @@ export function arrivalCheck(
   }
   const distanceM = Math.round(distanceKm(at, { lat: addr.lat, lng: addr.lng }) * 1000);
   return { ok: distanceM <= radiusM, verified: true, distanceM };
+}
+
+/** Пометка задачи: «Доставлен» без проверки места */
+export const UNVERIFIED_HANDOFF = 'UNVERIFIED_HANDOFF';
+
+/** Сколько ещё минут ждать до «Доставлен»; 0 — уже можно */
+export function deliverWaitMin(pickedUpAt: Date | null, now: Date, afterMin: number): number {
+  if (!pickedUpAt || afterMin <= 0) return 0;
+  const left = afterMin * 60_000 - (now.getTime() - pickedUpAt.getTime());
+  return left > 0 ? Math.ceil(left / 60_000) : 0;
+}
+
+export function unverifiedText(p: {
+  number: string | number;
+  courier: string;
+  minutes: number | null;
+  distanceM: number | null;
+  hadGeo: boolean;
+}): string {
+  const where = !p.hadGeo
+    ? 'геолокации нет'
+    : p.distanceM == null
+      ? 'у адреса нет точки на карте'
+      : `был в ${p.distanceM} м от адреса`;
+  return (
+    `⚠️ <b>№${p.number}: «Доставлен» без проверки места</b>\n` +
+    `Курьер ${esc(p.courier)} нажал «Не получается отметить»` +
+    (p.minutes != null ? ` через ${p.minutes} мин после «Забрал»` : '') +
+    `, ${where}.\nПроверьте, получил ли клиент заказ.`
+  );
 }
 
 /** Сколько минут между «Доставлен» первого и второго, если это подозрительно быстро */

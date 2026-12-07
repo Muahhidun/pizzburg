@@ -55,6 +55,8 @@ class CallResponseDto {
 class DeliveredDto {
   @IsOptional() @IsNumber() @Min(-90) @Max(90) lat?: number;
   @IsOptional() @IsNumber() @Min(-180) @Max(180) lng?: number;
+  /** «Не получается отметить»: закрыть без проверки места, админам — уведомление */
+  @IsOptional() @IsBoolean() unverified?: boolean;
 }
 
 class PaidOtherwiseDto {
@@ -124,7 +126,7 @@ export class CourierAppController {
     @Param('id') id: string,
     @Body() dto: DeliveredDto,
   ) {
-    return this.app.delivered(actor, id, dto.lat, dto.lng);
+    return this.app.delivered(actor, id, dto.lat, dto.lng, dto.unverified === true);
   }
 
   /** «Я на месте»: геолокация сверяется с адресом клиента */

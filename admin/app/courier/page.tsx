@@ -180,6 +180,8 @@ export default function CourierPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [failFor, setFailFor] = useState<Task | null>(null);
+  // «Доставлен» не прошёл по месту — показываем запасную кнопку
+  const [cantMarkFor, setCantMarkFor] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   // Галочки комплектации по заказам: живут только на экране, на сервер
   // уходят вместе с «Поехали»
@@ -361,15 +363,36 @@ export default function CourierPage() {
     );
   }
 
-  function delivered(task: Task) {
-    // Геолокация — дополнительная проверка, без неё «Доставлен» тоже проходит
-    const send = (lat?: number, lng?: number) =>
-      act(`/tasks/${task.id}/delivered`, lat !== undefined ? { lat, lng } : {});
+  function delivered(task: Task, unverified = false) {
+    // Сервер пускает «Доставлен» только у адреса клиента и не раньше 4 минут
+    // после «Забрал» (Дом, 07.12.2026). Не прошло по месту — даём запасную
+    // кнопку «Не получается отметить», о ней узнают админы.
+    const send = async (lat?: number, lng?: number) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const next = await request<Me>(`/tasks/${task.id}/delivered`, {
+          ...(lat !== undefined ? { lat, lng } : {}),
+          ...(unverified ? { unverified: true } : {}),
+        });
+        setMe(next);
+        setCantMarkFor(null);
+        tg()?.HapticFeedback?.notificationOccurred('success');
+      } catch (e: any) {
+        const msg: string = e?.message ?? String(e);
+        setError(msg);
+        if (/от адреса|где вы/.test(msg)) setCantMarkFor(task.id);
+        tg()?.HapticFeedback?.notificationOccurred('error');
+      } finally {
+        setBusy(false);
+      }
+    };
     if (!navigator.geolocation) return send();
+    setBusy(true);
     navigator.geolocation.getCurrentPosition(
       (p) => send(p.coords.latitude, p.coords.longitude),
       () => send(),
-      { timeout: 4000, maximumAge: 60_000 },
+      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 15_000 },
     );
   }
 
@@ -517,6 +540,22 @@ export default function CourierPage() {
           <div className="mt-3">
             <SlideButton label="Заказ доставлен" disabled={busy} onComplete={() => delivered(t)} />
           </div>
+          {cantMarkFor === t.id && (
+            <button
+              disabled={busy}
+              className="btn-secondary mt-2 w-full"
+              onClick={() => {
+                if (
+                  confirm(
+                    `Не получается отметить №${t.number}? Заказ закроется без проверки места, админы получат уведомление и проверят.`,
+                  )
+                )
+                  delivered(t, true);
+              }}
+            >
+              Не получается отметить
+            </button>
+          )}
           {!t.arrivedAt && !t.askOnWay && (
             <button disabled={busy} onClick={() => arrived(t)} className="btn-link mt-2 block">
               📍 Приехал, а клиент не выходит — «Я на месте»

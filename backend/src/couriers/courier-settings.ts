@@ -58,6 +58,8 @@ export interface CourierSettings {
   posterImportWindowMin: number;
   /// «Я на месте»: на каком расстоянии от адреса засчитываем, м
   arrivedRadiusM: number;
+  /// «Доставлен» не раньше стольких минут после «Забрал» (0 — без запрета)
+  deliverAfterMin: number;
   /// Ждал клиента дольше стольких минут — сообщение админам (0 — не слать)
   arrivedWaitNotifyMin: number;
   /// За сколько минут до тревоги «долго в пути» спросить курьера «вы на месте?»
@@ -118,6 +120,8 @@ export const COURIER_DEFAULTS: CourierSettings = {
   // Дом, 28.11.2026: телефон у многоэтажек ошибается на десятки метров, а
   // точка адреса — середина дома, не подъезд
   arrivedRadiusM: 150,
+  // Дом, 07.12.2026: курьеры жали «Доставлен» сразу после скана QR
+  deliverAfterMin: 4,
   arrivedWaitNotifyMin: 5,
   // Дом, 28.11.2026: «Я на месте» — запасная кнопка, не обязательный шаг.
   // На 18-й минуте бот сам спрашивает: ещё везёте, на месте или отдали
@@ -165,6 +169,7 @@ export function courierSettings(tenantSettings: unknown): CourierSettings {
         : num(raw.shiftAutoCloseHour, COURIER_DEFAULTS.shiftAutoCloseHour),
     posterImportWindowMin: num(raw.posterImportWindowMin, COURIER_DEFAULTS.posterImportWindowMin),
     arrivedRadiusM: num(raw.arrivedRadiusM, COURIER_DEFAULTS.arrivedRadiusM),
+    deliverAfterMin: num(raw.deliverAfterMin, COURIER_DEFAULTS.deliverAfterMin),
     arrivedWaitNotifyMin: num(raw.arrivedWaitNotifyMin, COURIER_DEFAULTS.arrivedWaitNotifyMin),
     askBeforeAlertMin: num(raw.askBeforeAlertMin, COURIER_DEFAULTS.askBeforeAlertMin),
     askAgainOnWayMin: num(raw.askAgainOnWayMin, COURIER_DEFAULTS.askAgainOnWayMin),
