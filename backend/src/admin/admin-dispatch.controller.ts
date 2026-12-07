@@ -16,6 +16,7 @@ import {
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Max, Min } from 'class-validator';
 import { CourierReportService } from '../couriers/courier-report.service';
 import { DeliveryForecastService } from '../couriers/delivery-forecast.service';
+import { CourierLiveService } from '../couriers/courier-live.service';
 import { CourierRatingService } from '../couriers/courier-rating.service';
 import { CourierRosterService } from '../couriers/courier-roster.service';
 import { CourierScheduleService } from '../couriers/courier-schedule.service';
@@ -146,7 +147,29 @@ export class AdminCouriersController {
   constructor(
     private readonly roster: CourierRosterService,
     private readonly ratings: CourierRatingService,
+    private readonly live: CourierLiveService,
   ) {}
+
+  /** Проба трансляции геопозиции: включить курьеру (только владелец) */
+  @Post(':id/live-pilot')
+  @AdminRoles(StaffRole.OWNER)
+  livePilot(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: { on?: boolean }) {
+    return this.live.setPilot(actor.tenantId, id, dto?.on !== false);
+  }
+
+  /** Точки трансляции курьера с `from` по `to` (ISO) — для разбора пробы */
+  @Get(':id/live')
+  @AdminRoles(StaffRole.OWNER)
+  livePoints(
+    @AdminActor() actor: AdminActorValue,
+    @Param('id') id: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const end = to ? new Date(to) : new Date();
+    const start = from ? new Date(from) : new Date(end.getTime() - 24 * 60 * 60_000);
+    return this.live.points(actor.tenantId, id, start, end);
+  }
 
   /** Рейтинг скорости с числом поездок — для премий (только владелец) */
   @Get('rating')

@@ -20,6 +20,7 @@ import { CustomerNoticesService } from './customer-notices.service';
 import { DeliveryForecastService } from './delivery-forecast.service';
 import { CourierRosterService } from './courier-roster.service';
 import { CourierScheduleService } from './courier-schedule.service';
+import { CourierLiveService } from './courier-live.service';
 import { CourierRatingService } from './courier-rating.service';
 /**
  * Курьерский модуль (docs/COURIER_SYSTEM_SPEC.md, DECISIONS §14).
@@ -41,12 +42,14 @@ import { CourierRatingService } from './courier-rating.service';
     CourierRosterService,
     CourierScheduleService,
     CourierRatingService,
+    CourierLiveService,
     PosterImportService,
     CourierRegistrationService,
     DispatchBoardService,
     DispatchDeviceGuard,
   ],
   exports: [
+    CourierLiveService,
     CourierRatingService,
     CourierRegistrationService,
     DispatchBoardService,

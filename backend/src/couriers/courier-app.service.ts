@@ -19,6 +19,7 @@ import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-comple
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
 import { shortName } from './names';
 import { distanceKm } from './batching';
+import { LIVE_EVENT, livePilot, liveStatus } from './courier-live.service';
 import { externalOf, externalPaymentLine, orderOf, telNumber } from './task-order';
 
 /**
@@ -250,6 +251,17 @@ export class CourierAppService implements OnModuleInit {
         : null,
       pauseMin: cfg.pauseMin,
       pickupTimeoutMin: cfg.pickupTimeoutMin,
+      // Проба трансляции геопозиции — только курьерам из списка
+      live: livePilot(actor.tenantSettings).includes(courier.id)
+        ? liveStatus(
+            await this.prisma.deliveryTaskEvent.findFirst({
+              where: { courierId: courier.id, type: LIVE_EVENT },
+              orderBy: { at: 'desc' },
+              select: { at: true, meta: true },
+            }),
+            new Date(),
+          )
+        : null,
       queue: buildQueue(venueShifts, courier.id, new Date(), cfg.queueScheduledFirst),
       tasks: await Promise.all(tasks.map(async (t) => {
         // Адрес и телефон — только после «Забрал»: до этого курьер видит

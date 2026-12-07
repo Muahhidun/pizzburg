@@ -76,6 +76,8 @@ interface Me {
     pausesLeft: number;
   } | null;
   pickupTimeoutMin: number;
+  /** Проба трансляции геопозиции — только у курьеров из списка */
+  live?: { on: boolean; lastAt: string | null; startedAt: string | null } | null;
   pauseMin: number;
   tasks: Task[];
   queue?: Queue;
@@ -890,6 +892,29 @@ export default function CourierPage() {
           }
           onHandIn={() => act('/cash/hand-in')}
         />
+      )}
+
+      {me.live && (
+        <Card tone={me.live.on ? undefined : 'warn'}>
+          {me.live.on ? (
+            <div className="text-sm">
+              📡 Трансляция геопозиции идёт
+              {me.live.lastAt &&
+                ` · последняя точка ${Math.max(0, Math.floor((nowMs - new Date(me.live.lastAt).getTime()) / 60_000))} мин назад`}
+            </div>
+          ) : (
+            <>
+              <div className="font-semibold">📡 Включите трансляцию геопозиции</div>
+              <div className="mt-1 text-sm">
+                В чате с ботом: 📎 → Геопозиция → «Транслировать геопозицию» → «Пока не выключу». Это проба: держите
+                включённой всю смену.
+              </div>
+              <button className="btn-secondary mt-2 w-full" onClick={() => tg()?.close()}>
+                Перейти в чат с ботом
+              </button>
+            </>
+          )}
+        </Card>
       )}
 
       {me.courier.status === 'ACTIVE' && <MySchedule request={request} />}

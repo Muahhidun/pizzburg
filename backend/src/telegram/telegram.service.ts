@@ -310,7 +310,8 @@ export class TelegramService {
     return this.call(tenantId, 'setWebhook', {
       url,
       secret_token: secret,
-      allowed_updates: ['callback_query', 'message'],
+      // edited_message — трансляция геопозиции курьера (каждая новая точка)
+      allowed_updates: ['callback_query', 'message', 'edited_message'],
       drop_pending_updates: false,
     });
   }
