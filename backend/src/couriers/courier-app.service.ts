@@ -123,15 +123,12 @@ export class CourierAppService implements OnModuleInit {
       await close(`⏳ Вы ответили: ещё жду клиента (${hm(now)})`);
       return answer('Хорошо. Когда отдадите, протяните «Заказ доставлен»');
     }
-    try {
-      await this.delivered(actor, task.id);
-    } catch (e) {
-      const text = (e as any)?.response?.message ?? (e as Error)?.message ?? String(e);
-      return answer(String(text), true);
-    }
-    this.logger.log(`№${n} отмечен доставленным из чата курьера ${courier.id}`);
-    await close(`✅ Отмечено: №${n} доставлен (${hm(now)})`);
-    return answer(`№${n} доставлен`);
+    // «Уже отдал» из старых сообщений: из чата геолокацию не передать,
+    // а «Доставлен» без неё не засчитывается (Дом, 07.12.2026)
+    return answer(
+      `Отметьте №${n} в приложении: нажмите «Открыть» и протяните «Заказ доставлен».`,
+      true,
+    );
   }
 
   // ─── Экран курьера ─────────────────────────────────────────────
@@ -646,6 +643,7 @@ export class CourierAppService implements OnModuleInit {
     }
 
     let distanceM: number | null = null;
+    let atVenue = false;
     if (!unverified) {
       const arrived = await this.prisma.deliveryTaskEvent.findFirst({
         where: { taskId, type: 'ARRIVED' },
@@ -675,6 +673,13 @@ export class CourierAppService implements OnModuleInit {
     } else if (lat != null && lng != null) {
       const addr = await this.withCoords(actor.tenantSlug, orderOf(task).address);
       distanceM = arrivalCheck({ lat, lng }, addr, cfg.arrivedRadiusM).distanceM;
+      // Отметил уже вернувшись к раздаче — значит, забыл у клиента
+      const venue = await this.prisma.venue.findUnique({
+        where: { id: task.venueId },
+        select: { address: true, lat: true, lng: true },
+      });
+      const vp = venue ? await this.assignment.venuePoint(actor.tenantSlug, venue) : null;
+      atVenue = !!vp && distanceKm({ lat, lng }, vp) * 1000 <= AT_VENUE_M;
     }
     const done = await this.prisma.$transaction((tx) =>
       completeDelivery(tx, {
@@ -700,7 +705,7 @@ export class CourierAppService implements OnModuleInit {
       ...(lat != null ? { lat, lng } : {}),
       ...(unverified ? { unverified: true, distanceM } : {}),
     });
-    if (unverified) await this.reportUnverified(actor, task, now, distanceM, lat != null);
+    if (unverified) await this.reportUnverified(actor, task, now, distanceM, lat != null, atVenue);
     await this.warnBatchOrder(actor, task, now, cfg.batchOrderWarnMin);
     await this.notices?.closed(taskId);
     await this.alerts?.batchDone(task.batchId);
@@ -714,6 +719,7 @@ export class CourierAppService implements OnModuleInit {
     now: Date,
     distanceM: number | null,
     hadGeo: boolean,
+    atVenue: boolean,
   ) {
     try {
       const chat = await this.telegram.adminChatId(actor.tenantId);
@@ -727,6 +733,7 @@ export class CourierAppService implements OnModuleInit {
           minutes: task.pickedUpAt ? Math.round((now.getTime() - task.pickedUpAt.getTime()) / 60_000) : null,
           distanceM,
           hadGeo,
+          atVenue,
         }),
       });
       if (error) this.logger.warn(`Уведомление о «Доставлен» без проверки не ушло: ${error}`);
@@ -1217,6 +1224,9 @@ export function arrivalCheck(
 /** Пометка задачи: «Доставлен» без проверки места */
 export const UNVERIFIED_HANDOFF = 'UNVERIFIED_HANDOFF';
 
+/** Ближе стольких метров к раздаче — курьер уже вернулся */
+const AT_VENUE_M = 300;
+
 /** Сколько ещё минут ждать до «Доставлен»; 0 — уже можно */
 export function deliverWaitMin(pickedUpAt: Date | null, now: Date, afterMin: number): number {
   if (!pickedUpAt || afterMin <= 0) return 0;
@@ -1230,12 +1240,15 @@ export function unverifiedText(p: {
   minutes: number | null;
   distanceM: number | null;
   hadGeo: boolean;
+  atVenue?: boolean;
 }): string {
   const where = !p.hadGeo
     ? 'геолокации нет'
-    : p.distanceM == null
-      ? 'у адреса нет точки на карте'
-      : `был в ${p.distanceM} м от адреса`;
+    : p.atVenue
+      ? 'отметил уже у раздачи — похоже, забыл отметить у клиента'
+      : p.distanceM == null
+        ? 'у адреса нет точки на карте'
+        : `был в ${p.distanceM} м от адреса`;
   return (
     `⚠️ <b>№${p.number}: «Доставлен» без проверки места</b>\n` +
     `Курьер ${esc(p.courier)} нажал «Не получается отметить»` +

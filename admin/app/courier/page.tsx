@@ -268,6 +268,19 @@ export default function CourierPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me]);
 
+  // «✅ Уже отдал — отметить» в чате открывает приложение с ?deliver=<заказ>:
+  // «Доставлен» с геолокацией (из чата её не передать)
+  const deliverTried = useRef(false);
+  useEffect(() => {
+    if (!me || deliverTried.current) return;
+    const id = new URLSearchParams(window.location.search).get('deliver');
+    if (!id) return;
+    deliverTried.current = true;
+    const task = me.tasks.find((x) => x.id === id && x.status === 'PICKED_UP');
+    if (task && confirm(`№${task.number} уже у клиента? Отметим доставленным.`)) delivered(task);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me]);
+
   useEffect(() => {
     const q = me?.queue;
     if (!q) return;

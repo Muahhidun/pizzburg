@@ -27,3 +27,9 @@ test('уведомление админам о «Доставлен» без п�
     /у адреса нет точки на карте/,
   );
 });
+
+test('отметил уже у раздачи — админам «похоже, забыл»', () => {
+  const t = unverifiedText({ number: 7, courier: 'А', minutes: 25, distanceM: 2100, hadGeo: true, atVenue: true });
+  assert.match(t, /у раздачи — похоже, забыл отметить у клиента/);
+  assert.match(t, /через 25 мин/);
+});

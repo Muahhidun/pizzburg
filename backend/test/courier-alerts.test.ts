@@ -198,6 +198,7 @@ test('долго в пути: курьеру приходит напоминан
   const prisma: any = {
     dispatchDevice: { findMany: async () => [{ venueId: 'v', tenantId: 't', tenant: { settings: {} } }] },
     courierShift: { findMany: async () => [] },
+    tenant: { findUnique: async () => ({ slug: 'pizzburg' }) },
     deliveryTask: {
       findMany: async () => [
         {
@@ -320,11 +321,14 @@ test('напоминание: «Ещё везу» — пометка курье�
   assert.match(edit.text, /🚗 Вы ответили: ещё везу/);
 });
 
-test('напоминание: «Уже отдал» — заказ доставлен из чата', async () => {
+test('напоминание: «Уже отдал» из старого сообщения — отправляем в приложение', async () => {
+  // Из чата геолокацию не передать, а «Доставлен» без неё не засчитывается
   const w = reminderWorld();
   await w.press('dv:d:k');
-  assert.deepEqual(w.delivered, ['k']);
-  assert.match(w.calls.find((c) => c.method === 'editMessageText').text, /✅ Отмечено: №1492 доставлен/);
+  assert.equal(w.delivered.length, 0);
+  const answer = w.calls.find((c) => c.method === 'answerCallbackQuery');
+  assert.match(answer.text, /Отметьте №1492 в приложении/);
+  assert.equal(answer.show_alert, true);
   // Уже доставлен в приложении — ничего не делаем
   const done = reminderWorld('DELIVERED');
   await done.press('dv:d:k');

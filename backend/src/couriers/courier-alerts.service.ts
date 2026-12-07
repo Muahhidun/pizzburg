@@ -7,6 +7,7 @@ import { AssignmentService, courierAppUrl } from './assignment.service';
 import { COURIER_DEFAULTS, CourierSettings, courierSettings } from './courier-settings';
 import { shortName } from './names';
 import { orderOf } from './task-order';
+import { distanceKm } from './batching';
 
 /**
  * Тревоги (docs/COURIER_SYSTEM_SPEC.md §11).
@@ -287,6 +288,18 @@ export class CourierAlertsService {
     if (error) this.logger.warn(`Тревога в Телеграме не обновилась: ${error}`);
   }
 
+  /** Через сколько минут после «Забрал» спросить «вы уже у клиента?» по расстоянию */
+  private async earlyAskMin(raw: { tenant: { slug: string }; venue: { address: string; lat: number | null; lng: number | null } | null; order?: unknown; external?: unknown }) {
+    if (!this.assignment || !raw.venue) return null;
+    try {
+      const from = await this.assignment.venuePoint(raw.tenant.slug, raw.venue);
+      const to = await this.assignment.pointOf(raw.tenant.slug, orderOf(raw as any).address);
+      return from && to ? earlyAskAt(distanceKm(from, to)) : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Вопросы курьеру в чат (`courierAsk`): «где вы?» перед тревогой и
    * «ещё ждёте клиента?» после «Я на месте». Ждёт клиента вдвое дольше
@@ -304,6 +317,7 @@ export class CourierAlertsService {
         order: { select: { number: true, createdAt: true, scheduledAt: true } },
         courier: { select: { fullName: true, telegramUserId: true } },
         tenant: { select: { slug: true, settings: true } },
+        venue: { select: { address: true, lat: true, lng: true } },
       },
     });
     let sent = 0;
@@ -323,7 +337,7 @@ export class CourierAlertsService {
         order: { number: view.number, createdAt: view.createdAt, scheduledAt: view.scheduledAt },
         prevDoneAt: await this.prevDoneAt(raw),
       };
-      const ask = courierAsk(t, events, cfg, now);
+      const ask = courierAsk(t, events, cfg, now, await this.earlyAskMin(raw));
       if (!ask) continue;
       await this.prisma.deliveryTaskEvent.create({
         data: { tenantId: raw.tenantId, taskId: raw.id, type: `ASK_${ask}`, actor: 'SYSTEM' },
@@ -341,7 +355,7 @@ export class CourierAlertsService {
           [
             [{ text: '🚗 Ещё везу', callback_data: `dv:w:${raw.id}` }],
             ...(url ? [[{ text: '📍 Я на месте, жду клиента', web_app: { url: `${url}&arrive=${raw.id}` } }]] : []),
-            [{ text: '✅ Уже отдал клиенту', callback_data: `dv:d:${raw.id}` }],
+            deliverRow(url, raw.id),
           ],
         );
       } else {
@@ -356,7 +370,7 @@ export class CourierAlertsService {
           raw.tenant.slug,
           [
             [{ text: '⏳ Ещё жду', callback_data: `dv:x:${raw.id}` }],
-            [{ text: '✅ Уже отдал клиенту', callback_data: `dv:d:${raw.id}` }],
+            deliverRow(url, raw.id),
           ],
         );
         // Клиент долго не выходит — решают кассиры (Дом, 28.11.2026):
@@ -454,6 +468,8 @@ export class CourierAlertsService {
   ) {
     if (!t.courier?.telegramUserId || !this.assignment) return;
     try {
+      const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true } });
+      const url = tenant ? courierAppUrl(tenant.slug) : null;
       // Нет ответа — значит, ещё везёт (Дом, 26.11.2026)
       await this.assignment.sendToCourier(
         tenantId,
@@ -463,7 +479,7 @@ export class CourierAlertsService {
         undefined,
         [
           [{ text: '🚗 Ещё везу', callback_data: `dv:w:${taskId}` }],
-          [{ text: '✅ Уже отдал клиенту', callback_data: `dv:d:${taskId}` }],
+          deliverRow(url, taskId),
         ],
       );
     } catch (e) {
@@ -716,6 +732,8 @@ export function courierAsk(
   events: AskEvent[],
   cfg: Pick<CourierSettings, 'alertOnWayMin' | 'alertOnWaySecondMin' | 'askBeforeAlertMin' | 'askAgainOnWayMin' | 'askWaitingMin'>,
   now = new Date(),
+  /** Спросить раньше — по расстоянию (`earlyAskAt`); только одиночный заказ или первый в связке */
+  earlyMin: number | null = null,
 ): CourierAsk | null {
   if (task.kind === 'PICKUP' || task.status !== 'PICKED_UP') return null;
   const last = (type: string) =>
@@ -739,7 +757,27 @@ export function courierAsk(
     if (mins(still) < cfg.askAgainOnWayMin || askedSince('ASK_WHERE', still)) return null;
     return 'WHERE';
   }
-  const at = Math.max(0, onWayLimit(task, cfg) - cfg.askBeforeAlertMin);
+  const late = onWayLimit(task, cfg) - cfg.askBeforeAlertMin;
+  const at = Math.max(0, earlyMin != null && !isFollowing(task) ? Math.min(late, earlyMin) : late);
   if (mins(since) < at || askedSince('ASK_WHERE', since)) return null;
   return 'WHERE';
+}
+
+/**
+ * «Уже отдал» в чате открывает приложение (Дом, 07.12.2026): «Доставлен»
+ * засчитывается только с геолокацией у адреса, а из чата её не передать.
+ */
+export function deliverRow(url: string | null, taskId: string) {
+  return url
+    ? [{ text: '✅ Уже отдал — отметить', web_app: { url: `${url}&deliver=${taskId}` } }]
+    : [{ text: '✅ Уже отдал клиенту', callback_data: `dv:d:${taskId}` }];
+}
+
+/**
+ * Когда спросить «вы уже у клиента?» (Дом, 07.12.2026): курьеры забывают
+ * «Доставлен», а на 18-й минуте они уже у раздачи. Обычная поездка — около
+ * 4 мин + 2,5 мин на км (норма рейтинга), спрашиваем через 3 мин после неё.
+ */
+export function earlyAskAt(km: number): number {
+  return Math.ceil(4 + 2.5 * km + 3);
 }

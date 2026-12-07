@@ -67,3 +67,24 @@ test('закрытый заказ и самовывоз — не спрашив�
   assert.equal(ask(task({ status: 'DELIVERED' })), null);
   assert.equal(ask(task({ kind: 'PICKUP' })), null);
 });
+
+test('раньше по расстоянию (Дом, 07.12.2026): 1,5 км — через 11 мин, не позже 18-й', async () => {
+  const { earlyAskAt } = await import('../src/couriers/courier-alerts.service');
+  assert.equal(earlyAskAt(1.5), 11);
+  assert.equal(earlyAskAt(0), 7);
+  const early = (t: any) => courierAsk(t, [], COURIER_DEFAULTS, NOW, earlyAskAt(1.5));
+  assert.equal(early(task({ pickedUpAt: ago(10) })), null);
+  assert.equal(early(task({ pickedUpAt: ago(11) })), 'WHERE');
+  // далеко — не позже прежней 18-й минуты
+  assert.equal(courierAsk(task(), [], COURIER_DEFAULTS, NOW, earlyAskAt(10)), 'WHERE');
+  // второй в связке — как раньше, по своему порогу
+  assert.equal(early(task({ pickedUpAt: ago(11), batchSeq: 2, prevDoneAt: ago(11) })), null);
+});
+
+test('«Уже отдал» в чате открывает приложение', async () => {
+  const { deliverRow } = await import('../src/couriers/courier-alerts.service');
+  assert.deepEqual(deliverRow('https://a/courier?t=x', 'T1'), [
+    { text: '✅ Уже отдал — отметить', web_app: { url: 'https://a/courier?t=x&deliver=T1' } },
+  ]);
+  assert.deepEqual(deliverRow(null, 'T1'), [{ text: '✅ Уже отдал клиенту', callback_data: 'dv:d:T1' }]);
+});
