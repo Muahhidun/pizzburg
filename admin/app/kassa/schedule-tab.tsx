@@ -27,6 +27,10 @@ type Entry = {
   /** Накануне: YES — выйдет, NO — отказался */
   dayAnswer: 'YES' | 'NO' | null;
   asked: boolean;
+  /** Сегодня: на смене с…, был на смене с…, не пришёл */
+  onShiftSince?: string | null;
+  workedSince?: string | null;
+  noShow?: boolean;
 };
 type Response = {
   id: string;
@@ -36,6 +40,8 @@ type Response = {
   startHour: number | null;
   endHour: number | null;
   status: 'PENDING' | 'ACCEPTED' | 'REJECTED';
+  /** Уже в графике на эти часы — принимать не нужно */
+  inSchedule?: boolean;
 };
 type Call = { id: string; startHour: number; endHour: number; needed: number; createdBy: string; createdAt: string; responses: Response[] };
 type Day = { date: string; label: string; expectedTotal: number; hours: Hour[]; entries: Entry[]; calls: Call[] };
@@ -57,6 +63,7 @@ const STATUS: Record<Entry['status'], { text: string; cls: string }> = {
 };
 
 const h2 = (h: number) => `${h}:00`;
+const hm = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 
 export function ScheduleTab() {
   const [week, setWeek] = useState<Week | null>(null);
@@ -184,10 +191,20 @@ function DayRow({
                     <div className="font-medium">
                       {e.isCore && '⭐ '}
                       {e.name}
-                      {e.dayAnswer === 'YES' && <span className="ml-2 text-xs text-emerald-600">✓ подтвердил выход</span>}
-                      {e.dayAnswer === 'NO' && <span className="ml-2 text-xs text-rose-600">✖ отказался накануне</span>}
-                      {e.status === 'CONFIRMED' && e.asked && !e.dayAnswer && (
-                        <span className="ml-2 text-xs text-amber-600">? не ответил на «выходите?»</span>
+                      {e.onShiftSince ? (
+                        <span className="ml-2 text-xs text-emerald-600">● на смене с {hm(e.onShiftSince)}</span>
+                      ) : e.workedSince ? (
+                        <span className="ml-2 text-xs text-neutral-500">был на смене с {hm(e.workedSince)}</span>
+                      ) : e.noShow ? (
+                        <span className="ml-2 text-xs font-medium text-rose-600">✖ не пришёл</span>
+                      ) : (
+                        <>
+                          {e.dayAnswer === 'YES' && <span className="ml-2 text-xs text-emerald-600">✓ подтвердил выход</span>}
+                          {e.dayAnswer === 'NO' && <span className="ml-2 text-xs text-rose-600">✖ отказался накануне</span>}
+                          {e.status === 'CONFIRMED' && e.asked && !e.dayAnswer && (
+                            <span className="ml-2 text-xs text-amber-600">? не ответил на «выходите?»</span>
+                          )}
+                        </>
                       )}
                     </div>
                     <div className="text-xs text-neutral-500">
@@ -320,6 +337,20 @@ function CallForm({
         <button
           disabled={busy || to - from < 2}
           onClick={async () => {
+            // Тот же вызов уже ушёл недавно — не дублируем по ошибке
+            const recent = day.calls.find(
+              (c) =>
+                c.startHour < to &&
+                c.endHour > from &&
+                Date.now() - new Date(c.createdAt).getTime() < 2 * 60 * 60_000,
+            );
+            if (
+              recent &&
+              !confirm(
+                `Вызов на ${h2(recent.startHour)}–${h2(recent.endHour)} уже отправлен в ${hm(recent.createdAt)}. Отправить ещё раз?`,
+              )
+            )
+              return;
             await act('/admin/schedule/calls', { date: day.date, startHour: from, endHour: to, needed: need });
             setShow(false);
           }}
@@ -359,7 +390,9 @@ function CallBlock({ call, busy, act }: { call: Call; busy: boolean; act: (path:
             <span className="flex-1">
               <b>{r.name}</b> — может {h2(r.startHour ?? call.startHour)}–{h2(r.endHour ?? call.endHour)}
             </span>
-            {r.status === 'PENDING' ? (
+            {r.status === 'PENDING' && r.inSchedule ? (
+              <span className="text-xs text-neutral-500">уже в графике</span>
+            ) : r.status === 'PENDING' ? (
               <>
                 <Small primary disabled={busy} onClick={() => act(`/admin/schedule/responses/${r.id}/decision`, { accept: true })}>
                   Принять

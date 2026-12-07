@@ -52,11 +52,81 @@ export function parseTemplate(raw: unknown): WeekTemplate {
 }
 
 export const weekdayKey = (ymd: string) => WEEKDAY_KEYS[new Date(`${ymd}T00:00:00Z`).getUTCDay()];
+
+/**
+ * Смены по кругу (Дом, 07.12.2026): «2 через 2» и подобные — дни недели
+ * у такого курьера каждую неделю сдвигаются. `from` — первый рабочий день.
+ */
+export type CycleTemplate = { from: string; on: number; off: number; start: number; end: number };
+
+export function parseCycle(raw: unknown): CycleTemplate | null {
+  const c = (raw as any)?.cycle;
+  if (!c || typeof c !== 'object') return null;
+  const from = String(c.from ?? '');
+  const [on, off, start, end] = [c.on, c.off, c.start, c.end].map(Number);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return null;
+  if (![on, off].every((n) => Number.isInteger(n) && n >= 1 && n <= 14)) return null;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > 24 || end - start < 2) return null;
+  return { from, on, off, start, end };
+}
+
+const daysBetween = (a: string, b: string) =>
+  Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86_400_000);
+
+/** Часы основного курьера на дату по его шаблону: смены по кругу или дни недели */
+export function templateHours(raw: unknown, ymd: string): [number, number] | null {
+  const cycle = parseCycle(raw);
+  if (cycle) {
+    const period = cycle.on + cycle.off;
+    const k = ((daysBetween(cycle.from, ymd) % period) + period) % period;
+    return k < cycle.on ? [cycle.start, cycle.end] : null;
+  }
+  return parseTemplate(raw)[weekdayKey(ymd)] ?? null;
+}
 const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
 
 export const dayLabel = (ymd: string) =>
   `${WD[new Date(`${ymd}T00:00:00Z`).getUTCDay()]} ${ymd.slice(8, 10)}.${ymd.slice(5, 7)}`;
 export const hoursLabel = (start: number, end: number) => `${start}:00–${end}:00`;
+
+/** Через сколько минут после начала записи курьер без смены — «не пришёл» */
+export const NO_SHOW_MIN = 30;
+
+/**
+ * Пришёл ли курьер из графика (Дом, 07.12.2026): «на смене с 11:01»,
+ * «был с 11:01» или «не пришёл» — через `NO_SHOW_MIN` после начала его часов.
+ */
+export function attendance(
+  e: { courierId: string; date: string; startHour: number; status: string; dayAnswer: string | null },
+  shifts: { courierId: string; startedAt: Date; endedAt: Date | null }[],
+  today: string,
+  dayStart: Date,
+  now: Date,
+): { onShiftSince: string | null; workedSince: string | null; noShow: boolean } {
+  if (e.date !== today) return { onShiftSince: null, workedSince: null, noShow: false };
+  const mine = shifts.filter((s) => s.courierId === e.courierId);
+  const open = mine.find((s) => !s.endedAt);
+  const first = mine[0];
+  const startAt = dayStart.getTime() + e.startHour * 3_600_000;
+  return {
+    onShiftSince: open ? open.startedAt.toISOString() : null,
+    workedSince: !open && first ? first.startedAt.toISOString() : null,
+    noShow:
+      !first &&
+      e.status === 'CONFIRMED' &&
+      e.dayAnswer !== 'NO' &&
+      now.getTime() >= startAt + NO_SHOW_MIN * 60_000,
+  };
+}
+
+export function noShowText(name: string, phone: string | null, startHour: number, confirmed: boolean): string {
+  const late = `${startHour}:${String(NO_SHOW_MIN).padStart(2, '0')}`;
+  return (
+    `⚠️ <b>${esc(name)} ещё не на смене</b>\n` +
+    `В графике с ${startHour}:00${confirmed ? ' (вчера подтвердил выход)' : ''}, а к ${late} не отметился у раздачи.` +
+    (phone ? `\nТелефон: ${esc(phone)}` : '')
+  );
+}
 
 type EntryLike = { courierId: string; startHour: number; endHour: number; status: string };
 
@@ -266,9 +336,17 @@ export class CourierScheduleService implements OnModuleInit {
   // ─── Касса ───────────────────────────────────────────────────────
 
   /** Неделя для кассира: по часам нужно / записались / в запасе, записи, вызовы */
-  async week(tenantId: string) {
+  async week(tenantId: string, now = new Date()) {
     const f = await this.forecast.forecast(tenantId, HORIZON_DAYS);
     const dates = f.days.map((d) => d.date);
+    const { timezone } = await this.tz(tenantId);
+    const dayStart = localDayStartUtc(f.today, timezone);
+    // Кто сегодня выходил на смену: «на смене с 11:01» вместо «не ответил»
+    const shifts = await this.prisma.courierShift.findMany({
+      where: { tenantId, startedAt: { gte: dayStart } },
+      select: { courierId: true, startedAt: true, endedAt: true },
+      orderBy: { startedAt: 'asc' },
+    });
     const [entries, calls] = await Promise.all([
       this.prisma.courierScheduleEntry.findMany({
         where: { tenantId, date: { in: dates } },
@@ -318,6 +396,7 @@ export class CourierScheduleService implements OnModuleInit {
             /// Накануне: YES — выйдет, NO — отказался, null — не спрашивали или молчит
             dayAnswer: e.dayAnswer,
             asked: !!e.askedAt,
+            ...attendance(e, shifts, f.today, dayStart, now),
           })),
           calls: calls
             .filter((c) => c.date === d.date)
@@ -330,6 +409,14 @@ export class CourierScheduleService implements OnModuleInit {
               createdAt: c.createdAt.toISOString(),
               responses: c.responses.map((r) => ({
                 id: r.id,
+                // Уже в графике на эти часы (принят по другому вызову) — кнопки не нужны
+                inSchedule: mine.some(
+                  (e) =>
+                    e.courierId === r.courierId &&
+                    ACTIVE.includes(e.status) &&
+                    e.startHour <= (r.startHour ?? c.startHour) &&
+                    e.endHour >= (r.endHour ?? c.endHour),
+                ),
                 name: r.courier.fullName,
                 phone: r.courier.phone,
                 answer: r.answer,
@@ -537,13 +624,29 @@ export class CourierScheduleService implements OnModuleInit {
   async setCore(tenantId: string, courierId: string, isCore: boolean, template: unknown) {
     const courier = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId } });
     if (!courier) throw new NotFoundException('Курьер не найден');
-    const week = parseTemplate(template);
+    const cycle = parseCycle(template);
+    const saved = cycle ? { cycle } : parseTemplate(template);
     await this.prisma.courier.update({
       where: { id: courierId },
-      data: { isCore, weeklyTemplate: isCore ? (week as Prisma.InputJsonValue) : Prisma.DbNull },
+      data: { isCore, weeklyTemplate: isCore ? (saved as Prisma.InputJsonValue) : Prisma.DbNull },
+    });
+    // Прежний шаблон расставил дни на неделю вперёд — убираем их с завтрашнего
+    // дня, если курьер ещё не отвечал и кассир их не менял, и ставим заново
+    const { timezone } = await this.tz(tenantId);
+    const today = localYmd(new Date(), timezone);
+    const removed = await this.prisma.courierScheduleEntry.deleteMany({
+      where: {
+        courierId,
+        date: { gt: today },
+        source: 'TEMPLATE',
+        status: 'CONFIRMED',
+        decidedBy: 'обычная неделя',
+        dayAnswer: null,
+        askedAt: null,
+      },
     });
     const added = isCore ? await this.applyTemplates(tenantId, courierId) : 0;
-    return { ok: true, added };
+    return { ok: true, added, removed: removed.count };
   }
 
   /**
@@ -559,10 +662,9 @@ export class CourierScheduleService implements OnModuleInit {
     });
     let added = 0;
     for (const c of couriers) {
-      const week = parseTemplate(c.weeklyTemplate);
       for (let i = 0; i < HORIZON_DAYS; i++) {
         const date = addDaysYmd(today, i);
-        const day = week[weekdayKey(date)];
+        const day = templateHours(c.weeklyTemplate, date);
         if (!day) continue;
         const open = this.openHours(settings, timezone, date);
         if (!open.length) continue;
@@ -593,6 +695,59 @@ export class CourierScheduleService implements OnModuleInit {
         this.logger.warn(`Обычная неделя не поставилась: ${e instanceof Error ? e.message : e}`);
       }
     }
+  }
+
+  // ─── Не пришёл ───────────────────────────────────────────────────
+
+  /**
+   * Курьер в графике, а через полчаса после начала его часов так и не
+   * отметился — сообщение админам, один раз на запись (Дом, 07.12.2026).
+   */
+  @Cron('0 */5 * * * *')
+  async noShows(now = new Date()) {
+    const tenants = await this.prisma.courierScheduleEntry.findMany({
+      where: { status: 'CONFIRMED', date: { gte: localYmd(new Date(now.getTime() - 86_400_000), 'UTC') } },
+      distinct: ['tenantId'],
+      select: { tenantId: true },
+    });
+    let sent = 0;
+    for (const { tenantId } of tenants) {
+      try {
+        const { timezone } = await this.tz(tenantId);
+        const today = localYmd(now, timezone);
+        const dayStart = localDayStartUtc(today, timezone);
+        const entries = await this.prisma.courierScheduleEntry.findMany({
+          where: { tenantId, date: today, status: 'CONFIRMED', dayAnswer: { not: 'NO' } },
+          include: { courier: { select: { fullName: true, phone: true } } },
+        });
+        if (!entries.length) continue;
+        const shifts = await this.prisma.courierShift.findMany({
+          where: { tenantId, startedAt: { gte: dayStart } },
+          select: { courierId: true, startedAt: true, endedAt: true },
+          orderBy: { startedAt: 'asc' },
+        });
+        for (const e of entries) {
+          const endAt = dayStart.getTime() + e.endHour * 3_600_000;
+          if (now.getTime() >= endAt || !attendance(e, shifts, today, dayStart, now).noShow) continue;
+          const seen = await this.prisma.deliveryTaskEvent.findFirst({
+            where: { tenantId, courierId: e.courierId, type: 'NO_SHOW', at: { gte: dayStart } },
+            select: { id: true },
+          });
+          if (seen) continue;
+          await this.prisma.deliveryTaskEvent.create({
+            data: { tenantId, courierId: e.courierId, type: 'NO_SHOW', actor: 'SYSTEM', meta: { entryId: e.id } },
+          });
+          await this.telegram.notify(
+            tenantId,
+            noShowText(e.courier.fullName, e.courier.phone, e.startHour, e.dayAnswer === 'YES'),
+          );
+          sent++;
+        }
+      } catch (err) {
+        this.logger.warn(`Проверка «не пришёл»: ${err instanceof Error ? err.message : err}`);
+      }
+    }
+    return sent;
   }
 
   // ─── Накануне: «выходите завтра?» ────────────────────────────────

@@ -26,6 +26,20 @@ function world() {
       findUnique: async () => courier,
     },
     courierScheduleEntry: {
+      // Смена шаблона снимает его прежние дни с завтрашнего (без ответа курьера)
+      deleteMany: async ({ where }: any) => {
+        const drop = entries.filter(
+          (e) =>
+            e.courierId === where.courierId &&
+            e.date > where.date.gt &&
+            e.source === 'TEMPLATE' &&
+            e.decidedBy === 'обычная неделя' &&
+            !e.dayAnswer &&
+            !e.askedAt,
+        );
+        for (const d of drop) entries.splice(entries.indexOf(d), 1);
+        return { count: drop.length };
+      },
       create: async ({ data }: any) => {
         if (entries.some((e) => e.courierId === data.courierId && e.date === data.date)) {
           throw new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x' });
@@ -107,4 +121,22 @@ test('«Да, выйду» — отмечено, без шума', async () => {
   await w.svc.answerDay('t', 'a', 'c1', true);
   assert.equal(w.entries[0].dayAnswer, 'YES');
   assert.equal(w.cashier.length, 0);
+});
+
+test('сменили шаблон на 2/2 — прежние дни шаблона убраны, новые расставлены', async () => {
+  const w = world();
+  const ymd = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Almaty' });
+  const day = (i: number) => ymd(new Date(Date.now() + i * 86_400_000));
+  const all = { mon: [12, 18], tue: [12, 18], wed: [12, 18], thu: [12, 18], fri: [12, 18], sat: [12, 18], sun: [12, 18] };
+  await w.svc.setCore('t', 'c1', true, all);
+  assert.equal(w.entries.length, 7);
+  // Курьер уже ответил «выйду» на послезавтра — эту запись не трогаем
+  const answered = w.entries.find((e) => e.date === day(2));
+  answered.dayAnswer = 'YES';
+  const r = await w.svc.setCore('t', 'c1', true, { cycle: { from: day(0), on: 2, off: 2, start: 10, end: 22 } });
+  assert.equal(r.removed, 5, 'с завтрашнего дня, кроме отвеченного');
+  const dates = w.entries.map((e) => e.date).sort();
+  // Сегодня и завтра — рабочие по кругу (сегодняшняя запись прежняя), послезавтра — отвеченная, 4–5 день — рабочие
+  assert.deepEqual(dates, [day(0), day(1), day(2), day(4), day(5)]);
+  assert.equal(w.courier.weeklyTemplate.cycle.on, 2);
 });

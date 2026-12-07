@@ -33,7 +33,8 @@ type Courier = {
   } | null;
   lastShiftAt: string | null;
   isCore: boolean;
-  weeklyTemplate: Record<string, [number, number]> | null;
+  /** Дни недели { mon: [10, 22] } или смены по кругу { cycle: {...} } */
+  weeklyTemplate: Template | null;
 };
 
 type Roster = {
@@ -437,6 +438,31 @@ const DAYS: { key: string; label: string }[] = [
 ];
 const HOURS = Array.from({ length: 13 }, (_, i) => 10 + i); // 10..22
 
+type Cycle = { from: string; on: number; off: number; start: number; end: number };
+type Template = Record<string, [number, number]> & { cycle?: Cycle };
+
+const WD_SHORT = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+const ymdLocal = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dmLabel = (ymd: string) => {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  return `${WD_SHORT[d.getUTCDay()]} ${ymd.slice(8, 10)}.${ymd.slice(5, 7)}`;
+};
+
+/** Ближайшие рабочие дни по кругу, начиная с сегодня */
+function nextCycleDays(c: Cycle, count = 4): string[] {
+  const out: string[] = [];
+  const period = c.on + c.off;
+  const from = Date.parse(`${c.from}T00:00:00Z`);
+  const today = Date.parse(`${ymdLocal(new Date())}T00:00:00Z`);
+  for (let i = 0; i < 60 && out.length < count; i++) {
+    const t = today + i * 86_400_000;
+    const k = ((Math.round((t - from) / 86_400_000) % period) + period) % period;
+    if (k < c.on) out.push(new Date(t).toISOString().slice(0, 10));
+  }
+  return out;
+}
+
 /**
  * «Основной» курьер и его обычная неделя (Дом, 29.11.2026): неделя сама
  * ставится в график на 7 дней вперёд, его место никто не займёт.
@@ -445,28 +471,39 @@ export function CoreRow({
   c,
   onSaved,
 }: {
-  c: { id: string; isCore: boolean; weeklyTemplate: Record<string, [number, number]> | null };
+  c: { id: string; isCore: boolean; weeklyTemplate: Template | null };
   onSaved: () => void;
 }) {
   const [edit, setEdit] = useState(false);
   const [week, setWeek] = useState<Record<string, [number, number] | null>>({});
+  // Смены по кругу (Дом, 07.12.2026): «2 через 2» сдвигается каждую неделю
+  const [mode, setMode] = useState<'week' | 'cycle'>('week');
+  const [cycle, setCycle] = useState<Cycle>({ from: ymdLocal(new Date()), on: 2, off: 2, start: 10, end: 22 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const summary = c.weeklyTemplate
-    ? DAYS.filter((d) => c.weeklyTemplate![d.key])
-        .map((d) => `${d.label} ${c.weeklyTemplate![d.key][0]}–${c.weeklyTemplate![d.key][1]}`)
-        .join(', ')
-    : '';
+  const saved = c.weeklyTemplate?.cycle;
+  const summary = saved
+    ? `${saved.on}/${saved.off}, ${saved.start}–${saved.end} · ближайшие: ${nextCycleDays(saved, 2).map(dmLabel).join(', ')}`
+    : c.weeklyTemplate
+      ? DAYS.filter((d) => c.weeklyTemplate![d.key])
+          .map((d) => `${d.label} ${c.weeklyTemplate![d.key][0]}–${c.weeklyTemplate![d.key][1]}`)
+          .join(', ')
+      : '';
 
   const open = () => {
-    setWeek(Object.fromEntries(DAYS.map((d) => [d.key, c.weeklyTemplate?.[d.key] ?? null])));
+    setWeek(Object.fromEntries(DAYS.map((d) => [d.key, (saved ? null : c.weeklyTemplate?.[d.key]) ?? null])));
+    setMode(saved ? 'cycle' : 'week');
+    if (saved) setCycle(saved);
     setEdit(true);
   };
   const save = async (isCore: boolean) => {
     setBusy(true);
     setError('');
     try {
-      const template = Object.fromEntries(Object.entries(week).filter(([, v]) => v)) as Record<string, [number, number]>;
+      const template =
+        mode === 'cycle'
+          ? { cycle }
+          : (Object.fromEntries(Object.entries(week).filter(([, v]) => v)) as Record<string, [number, number]>);
       await api.post(`/admin/schedule/couriers/${c.id}/core`, { isCore, template });
       setEdit(false);
       onSaved();
@@ -486,10 +523,92 @@ export function CoreRow({
   }
   return (
     <div className="mt-2 rounded-xl bg-black/[.03] p-3 text-sm dark:bg-white/5">
-      <div className="font-medium">⭐ Обычная неделя</div>
+      <div className="font-medium">⭐ Обычный график</div>
       <p className="text-xs text-neutral-500">
-        Сама ставится в график на неделю вперёд. Накануне курьер всё равно подтверждает выход.
+        Сам ставится в график на неделю вперёд. Накануне курьер всё равно подтверждает выход.
       </p>
+      <div className="mt-2 flex gap-1">
+        {(
+          [
+            ['week', 'По дням недели'],
+            ['cycle', 'Смены по кругу (2/2)'],
+          ] as const
+        ).map(([m, label]) => (
+          <button
+            key={m}
+            onClick={() => setMode(m)}
+            className={`rounded-lg px-2 py-1 text-xs ${mode === m ? 'bg-black text-white dark:bg-white dark:text-black' : 'border border-black/10 dark:border-white/15'}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {mode === 'cycle' ? (
+        <div className="mt-2 space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={cycle.on}
+              onChange={(e) => setCycle({ ...cycle, on: Number(e.target.value) })}
+              className="rounded border bg-transparent px-1 py-0.5"
+            >
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            рабочих через
+            <select
+              value={cycle.off}
+              onChange={(e) => setCycle({ ...cycle, off: Number(e.target.value) })}
+              className="rounded border bg-transparent px-1 py-0.5"
+            >
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+            выходных
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            первый рабочий день
+            <input
+              type="date"
+              value={cycle.from}
+              onChange={(e) => e.target.value && setCycle({ ...cycle, from: e.target.value })}
+              className="rounded border bg-transparent px-1 py-0.5"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            часы
+            <select
+              value={cycle.start}
+              onChange={(e) => setCycle({ ...cycle, start: Number(e.target.value) })}
+              className="rounded border bg-transparent px-1 py-0.5"
+            >
+              {HOURS.slice(0, -1).map((h) => (
+                <option key={h} value={h}>
+                  {h}:00
+                </option>
+              ))}
+            </select>
+            –
+            <select
+              value={cycle.end}
+              onChange={(e) => setCycle({ ...cycle, end: Number(e.target.value) })}
+              className="rounded border bg-transparent px-1 py-0.5"
+            >
+              {HOURS.slice(1).map((h) => (
+                <option key={h} value={h}>
+                  {h}:00
+                </option>
+              ))}
+            </select>
+          </div>
+          <p className="text-xs text-neutral-500">Ближайшие смены: {nextCycleDays(cycle, 6).map(dmLabel).join(', ')}</p>
+        </div>
+      ) : (
       <div className="mt-2 space-y-1">
         {DAYS.map((d) => {
           const v = week[d.key];
@@ -536,6 +655,7 @@ export function CoreRow({
           );
         })}
       </div>
+      )}
       {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
       <div className="mt-2 flex flex-wrap gap-2">
         <button disabled={busy} onClick={() => save(true)} className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white">
