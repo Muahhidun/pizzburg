@@ -15,9 +15,14 @@ const AUTO_CLOSE_HOURS = 3;
  * Смена агрегированного статуса проходит через OrdersService.setStatus,
  * где сохраняется статус, обрабатывается лояльность и отправляется FCM.
  */
+/** На сколько заказ «занят» отправкой; упавшую отправку повторим после */
+export const DISPATCH_LEASE_MS = 60_000;
+
 @Injectable()
 export class StatusPollerService {
   private readonly logger = new Logger(StatusPollerService.name);
+  /** Идёт отправка по сроку: следующий круг крона её не дублирует */
+  private dispatching = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -149,10 +154,23 @@ export class StatusPollerService {
    * заказ сюда не попадает и на планшеты не уходит вовсе.
    */
   @Cron('*/10 * * * * *')
-  async dispatchDue() {
+  async dispatchDue(now = new Date()) {
+    // Двойная отправка №1035 (08.12.2026): Poster отвечал дольше 10 с,
+    // следующий круг крона взял тот же заказ, пока первый ещё отправлял,
+    // и в кассу ушло два чека и две карточки в Telegram.
+    if (this.dispatching) return;
+    this.dispatching = true;
+    try {
+      await this.dispatchDueOnce(now);
+    } finally {
+      this.dispatching = false;
+    }
+  }
+
+  private async dispatchDueOnce(now: Date) {
     const due = await this.prisma.order.findMany({
       where: {
-        dispatchAfter: { lte: new Date() },
+        dispatchAfter: { lte: now },
         status: { notIn: ['CANCELLED', 'DELIVERED'] },
         // Будущий онлайн-заказ не попадёт на планшет до Processed, даже
         // если срок отправки был выставлен ошибочно или вручную.
@@ -161,9 +179,17 @@ export class StatusPollerService {
           { paymentStatus: { in: ['PAID', 'PARTIALLY_REFUNDED'] } },
         ],
       },
-      select: { id: true, number: true },
+      select: { id: true, number: true, dispatchAfter: true },
     });
     for (const o of due) {
+      // Забираем заказ одной операцией: срок сдвигается вперёд, и второй
+      // контейнер или круг его уже не возьмёт. Если отправка упадёт, срок
+      // истечёт через минуту и заказ уйдёт снова — как и раньше.
+      const claimed = await this.prisma.order.updateMany({
+        where: { id: o.id, dispatchAfter: o.dispatchAfter },
+        data: { dispatchAfter: new Date(now.getTime() + DISPATCH_LEASE_MS) },
+      });
+      if (claimed.count === 0) continue;
       try {
         await this.orders.dispatchToPoster(o.id);
         // Снимаем срок только после отправки: если она упала, следующий
