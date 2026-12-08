@@ -25,6 +25,8 @@ type HistoryTask = {
   deliveredAt: Date | null;
   updatedAt: Date;
   pickedUpAt?: Date | null;
+  batchId?: string | null;
+  batchSeq?: number | null;
   extraReason: string | null;
   external: unknown;
   order: {
@@ -43,8 +45,21 @@ export type HistoryRow = {
   number: string;
   status: 'DELIVERED' | 'FAILED';
   at: string;
-  /** Сколько вёз: от «Забрал» до «Доставлен», мин */
+  /**
+   * Сколько вёз, мин. Одиночный и первый в связке — от «Забрал» до
+   * «Доставлен»; второй в связке — от доставки предыдущего (Дом,
+   * 08.12.2026: как в отчёте о связке у админов, а не всю поездку).
+   */
   onWayMin: number | null;
+  /** Связка: с какими заказами и сколько заняла вся поездка; null — одиночный */
+  batch: {
+    /** Порядок доставки в связке: 1, 2 */
+    seq: number;
+    /** Номера остальных заказов связки */
+    with: string[];
+    /** От первого «Забрал» до последнего «Доставлен», мин */
+    tripMin: number | null;
+  } | null;
   address: string;
   items: string;
   total: number;
@@ -99,7 +114,54 @@ export function cashStates(owed: number[], onHand: number): CashState[] {
   });
 }
 
+type BatchInfo = { onWayMin: number | null; batch: NonNullable<HistoryRow['batch']> };
+
+/**
+ * Минуты по заказам связки — те же, что в отчёте о связке
+ * (`batchReportText`): порядок по `batchSeq`, первый — от «Забрал»,
+ * следующий — от доставки предыдущего, поездка — от первого «Забрал» до
+ * последнего «Доставлен». Связка, от которой в истории остался один
+ * заказ (второй отменён), считается одиночным.
+ */
+export function batchMinutes(tasks: HistoryTask[]): Map<string, BatchInfo> {
+  const groups = new Map<string, HistoryTask[]>();
+  for (const t of tasks) {
+    if (!t.batchId || t.kind !== 'DELIVERY') continue;
+    groups.set(t.batchId, [...(groups.get(t.batchId) ?? []), t]);
+  }
+  const out = new Map<string, BatchInfo>();
+  for (const legs of groups.values()) {
+    if (legs.length < 2) continue;
+    const sorted = [...legs].sort(
+      (a, b) =>
+        (a.batchSeq ?? 0) - (b.batchSeq ?? 0) ||
+        (a.deliveredAt?.getTime() ?? 0) - (b.deliveredAt?.getTime() ?? 0),
+    );
+    const picked = sorted
+      .map((l) => l.pickedUpAt)
+      .filter((d): d is Date => !!d)
+      .sort((a, b) => a.getTime() - b.getTime())[0] ?? null;
+    const lastDone = sorted
+      .filter((l) => l.status === 'DELIVERED' && l.deliveredAt)
+      .map((l) => l.deliveredAt!)
+      .sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+    const tripMin = picked && lastDone ? minutesBetween(picked, lastDone) : null;
+    const numbers = sorted.map((l) => orderOf(l).number);
+    let prev: Date | null = picked;
+    sorted.forEach((l, i) => {
+      const delivered = l.status === 'DELIVERED' && l.deliveredAt ? l.deliveredAt : null;
+      out.set(l.id, {
+        onWayMin: delivered && prev ? minutesBetween(prev, delivered) : null,
+        batch: { seq: i + 1, with: numbers.filter((_, j) => j !== i), tripMin },
+      });
+      if (delivered) prev = delivered;
+    });
+  }
+  return out;
+}
+
 export function historyRows(tasks: HistoryTask[], entries: CashEntry[], onHand: number): HistoryRow[] {
+  const batches = batchMinutes(tasks);
   const byTask = new Map<string, CashEntry[]>();
   for (const e of entries) {
     if (!e.taskId) continue;
@@ -134,7 +196,12 @@ export function historyRows(tasks: HistoryTask[], entries: CashEntry[], onHand: 
       number: o.number,
       status: (t.status === 'FAILED' ? 'FAILED' : 'DELIVERED') as HistoryRow['status'],
       at: (t.deliveredAt ?? t.updatedAt).toISOString(),
-      onWayMin: t.pickedUpAt && t.deliveredAt ? minutesBetween(t.pickedUpAt, t.deliveredAt) : null,
+      onWayMin: batches.has(t.id)
+        ? batches.get(t.id)!.onWayMin
+        : t.pickedUpAt && t.deliveredAt
+          ? minutesBetween(t.pickedUpAt, t.deliveredAt)
+          : null,
+      batch: batches.get(t.id)?.batch ?? null,
       address: shortAddress(o.address),
       items: t.kind === 'EXTRA_TRIP' ? `Довоз: ${t.extraReason ?? 'без причины'}` : itemsLine(o.items),
       total: t.order?.total ?? ext?.total ?? 0,

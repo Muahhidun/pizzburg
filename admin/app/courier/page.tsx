@@ -104,8 +104,10 @@ interface HistoryRow {
   number: string;
   status: 'DELIVERED' | 'FAILED';
   at: string;
-  /** Сколько вёз, мин */
+  /** Сколько вёз, мин; второй в связке — после доставки предыдущего */
   onWayMin: number | null;
+  /** Связка: порядок, остальные номера и вся поездка, мин */
+  batch: { seq: number; with: string[]; tripMin: number | null } | null;
   address: string;
   items: string;
   total: number;
@@ -1054,7 +1056,13 @@ function ShiftHistory({
                 <span className="text-lg font-bold">№{r.number}</span>
                 <span className="whitespace-nowrap text-sm opacity-60">
                   {hhmm(r.at)}
-                  {r.status === 'FAILED' ? ' · не доставлен' : r.onWayMin != null ? ` · вёз ${r.onWayMin} мин` : ''}
+                  {r.status === 'FAILED'
+                    ? ' · не доставлен'
+                    : r.onWayMin == null
+                      ? ''
+                      : r.batch && r.batch.seq > 1
+                        ? ` · +${r.onWayMin} мин после №${r.batch.with[r.batch.seq - 2] ?? r.batch.with[0]}`
+                        : ` · вёз ${r.onWayMin} мин`}
                 </span>
                 <span className="ml-auto flex shrink-0 items-center gap-2 whitespace-nowrap text-sm">
                   {r.cash && r.cash.owed > 0 ? (
@@ -1071,6 +1079,12 @@ function ShiftHistory({
                   <span className="opacity-40">{expanded ? '▴' : '▾'}</span>
                 </span>
               </button>
+              {r.batch && (
+                <div className="-mt-1.5 px-3 pb-2 text-xs opacity-60">
+                  Связка с №{r.batch.with.join(', №')}
+                  {r.batch.tripMin != null && ` · вся поездка ${r.batch.tripMin} мин`}
+                </div>
+              )}
               {expanded && (
                 <div className="border-t px-3 pb-3 pt-2 text-sm" style={{ borderColor: 'rgba(0,0,0,.08)' }}>
                   <div>{r.address}</div>

@@ -45,7 +45,7 @@ test('в истории нет телефона и имени клиента', (
   const json = JSON.stringify(row);
   assert.ok(!json.includes('110'), 'квартира не должна попасть в историю');
   assert.ok(!json.includes('код'), 'комментарий не должен попасть в историю');
-  assert.deepEqual(Object.keys(row).sort(), ['address', 'at', 'cash', 'id', 'items', 'number', 'onWayMin', 'payment', 'status', 'total']);
+  assert.deepEqual(Object.keys(row).sort(), ['address', 'at', 'batch', 'cash', 'id', 'items', 'number', 'onWayMin', 'payment', 'status', 'total']);
 });
 
 test('№351: заказ 6 920 + сдача 3 080 — сдать 10 000, пока на руках', () => {
@@ -94,6 +94,36 @@ test('сколько вёз: от «Забрал» до «Доставлен»',
   assert.equal(row.onWayMin, 13);
   const [noPick] = historyRows([ourTask('t2', 354, 'CASH', 7050)], [], 0);
   assert.equal(noPick.onWayMin, null);
+});
+
+test('связка: у каждого заказа своё время, у связки — вся поездка (как у админов)', () => {
+  const pick = at('20:10');
+  const first = { ...ourTask('t1', 1045, 'CASH', 5000, at('20:22')), pickedUpAt: pick, batchId: 'b1', batchSeq: 1 };
+  const second = { ...ourTask('t2', 1046, 'KASPI_ONLINE', 4000, at('20:31')), pickedUpAt: pick, batchId: 'b1', batchSeq: 2 };
+  const rows = historyRows([second, first], [], 0);
+  const byNum = new Map(rows.map((r) => [r.number, r]));
+  assert.equal(byNum.get('1045')!.onWayMin, 12);
+  assert.deepEqual(byNum.get('1045')!.batch, { seq: 1, with: ['1046'], tripMin: 21 });
+  assert.equal(byNum.get('1046')!.onWayMin, 9, 'второй — после доставки первого, а не вся поездка');
+  assert.deepEqual(byNum.get('1046')!.batch, { seq: 2, with: ['1045'], tripMin: 21 });
+});
+
+test('связка, от которой остался один заказ, — как одиночный', () => {
+  const only = { ...ourTask('t1', 1047, 'CASH', 5000, at('20:30')), pickedUpAt: at('20:10'), batchId: 'b2', batchSeq: 2 };
+  const [row] = historyRows([only], [], 0);
+  assert.equal(row.onWayMin, 20);
+  assert.equal(row.batch, null);
+});
+
+test('связка: первый не доставлен — второй считается от «Забрал»', () => {
+  const pick = at('20:10');
+  const failed = { ...ourTask('t1', 1048, 'CASH', 5000, null as unknown as Date), status: 'FAILED', updatedAt: at('20:20'), pickedUpAt: pick, batchId: 'b3', batchSeq: 1 };
+  const done = { ...ourTask('t2', 1049, 'CASH', 4000, at('20:35')), pickedUpAt: pick, batchId: 'b3', batchSeq: 2 };
+  const rows = historyRows([done, failed], [], 0);
+  const byNum = new Map(rows.map((r) => [r.number, r]));
+  assert.equal(byNum.get('1048')!.onWayMin, null);
+  assert.equal(byNum.get('1049')!.onWayMin, 25);
+  assert.equal(byNum.get('1049')!.batch!.tripMin, 25);
 });
 
 test('оплата онлайн — без строки наличных', () => {

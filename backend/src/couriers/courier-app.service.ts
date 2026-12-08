@@ -353,6 +353,8 @@ export class CourierAppService implements OnModuleInit {
         updatedAt: true,
         assignedAt: true,
         pickedUpAt: true,
+        batchId: true,
+        batchSeq: true,
         extraReason: true,
         external: true,
         order: {
