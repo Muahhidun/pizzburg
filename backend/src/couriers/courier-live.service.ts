@@ -10,8 +10,9 @@ import { TgUpdate } from '../telegram/telegram.types';
  *
  * Курьер включает «Геопозиция → Транслировать → Пока не выключу». Телеграм
  * присылает первую точку сообщением, а дальше правит его — каждая правка
- * приходит боту как `edited_message`. Пока только записываем точки, чтобы
- * понять, как часто они приходят (в движении и стоя) и видно ли выключение.
+ * приходит боту как `edited_message`. Выключение тоже видно: последняя правка
+ * приходит без `live_period` (проба 08.12). По точкам смены курьеру сами
+ * отмечаются «Я на месте» и «Доставлен» (courier-trace.ts, Дом, 09.12.2026).
  * Принимаем только от курьеров из `settings.couriers.livePilot`.
  */
 export const LIVE_EVENT = 'LIVE_LOCATION';
@@ -65,11 +66,41 @@ export class CourierLiveService implements OnModuleInit {
       where: { courierId: courier.id, endedAt: null },
       select: { id: true },
     });
+    const live = loc.live_period ?? null;
+    // Телеграм присылает правку без live_period, когда курьер выключил трансляцию
+    const stopped = edited && !live;
+    const session = { live, start: msg.date, msg: msg.message_id, edited };
+
+    if (!shift) {
+      // Вне смены координаты не храним (Дом, 09.12.2026). Пишем только начало
+      // и конец трансляции — по ним видно, включена ли она к началу смены —
+      // и одну отметку сразу после конца смены, чтобы напомнить выключить.
+      const prev = await this.prisma.deliveryTaskEvent.findFirst({
+        where: { courierId: courier.id, type: LIVE_EVENT },
+        orderBy: { at: 'desc' },
+        select: { shiftId: true },
+      });
+      const justEnded = !!prev?.shiftId && !stopped;
+      if (edited && !stopped && !justEnded) return true;
+      await this.prisma.deliveryTaskEvent.create({
+        data: {
+          tenantId,
+          courierId: courier.id,
+          type: LIVE_EVENT,
+          actor: `COURIER:${courier.id}`,
+          meta: { ...session, offShift: true } as Prisma.InputJsonValue,
+        },
+      });
+      if (justEnded) await this.say(tenantId, msg.chat.id, SHIFT_OVER_TEXT);
+      else if (!edited) await this.say(tenantId, msg.chat.id, startText(live));
+      return true;
+    }
+
     await this.prisma.deliveryTaskEvent.create({
       data: {
         tenantId,
         courierId: courier.id,
-        shiftId: shift?.id ?? null,
+        shiftId: shift.id,
         type: LIVE_EVENT,
         actor: `COURIER:${courier.id}`,
         meta: {
@@ -77,21 +108,18 @@ export class CourierLiveService implements OnModuleInit {
           lng: loc.longitude,
           acc: loc.horizontal_accuracy ?? null,
           heading: loc.heading ?? null,
-          live: loc.live_period ?? null,
-          start: msg.date,
-          msg: msg.message_id,
-          edited,
+          ...session,
         } as Prisma.InputJsonValue,
       },
     });
-    if (!edited) {
-      const text = loc.live_period
-        ? '📡 Трансляция геопозиции идёт. Спасибо! Не выключайте её до конца смены.'
-        : 'Это разовая точка. Нужна трансляция: 📎 → Геопозиция → «Транслировать геопозицию» → «Пока не выключу».';
-      const { error } = await this.telegram.call(tenantId, 'sendMessage', { chat_id: msg.chat.id, text });
-      if (error) this.logger.warn(`Ответ на геопозицию не ушёл: ${error}`);
-    }
+    if (stopped) await this.say(tenantId, msg.chat.id, STOPPED_TEXT);
+    else if (!edited) await this.say(tenantId, msg.chat.id, startText(live));
     return true;
+  }
+
+  private async say(tenantId: string, chatId: number, text: string) {
+    const { error } = await this.telegram.call(tenantId, 'sendMessage', { chat_id: chatId, text });
+    if (error) this.logger.warn(`Ответ на геопозицию не ушёл: ${error}`);
   }
 
   /** Идёт ли трансляция: последняя точка — живая и её срок не вышел */
@@ -130,6 +158,29 @@ export class CourierLiveService implements OnModuleInit {
   }
 }
 
+/** «Пока не выключу» */
+export const LIVE_FOREVER = 0x7fffffff;
+
+export const LIVE_HOWTO = '📎 → Геопозиция → «Транслировать геопозицию» → «Пока не выключу»';
+
+export const STOPPED_TEXT =
+  '⚠️ Трансляция геопозиции выключилась, а смена ещё идёт. Включите её снова: ' +
+  LIVE_HOWTO +
+  '. Без неё не получится встать в очередь за следующим заказом.';
+
+export const SHIFT_OVER_TEXT = '🏁 Смена закрыта — трансляцию геопозиции можно выключить. Спасибо!';
+
+export function startText(live: number | null): string {
+  if (!live) return `Это разовая точка. Нужна трансляция: ${LIVE_HOWTO}.`;
+  if (live < LIVE_FOREVER) {
+    return (
+      `📡 Трансляция идёт, но выключится сама через ${Math.round(live / 60)} мин. ` +
+      `Лучше включить заново: ${LIVE_HOWTO}.`
+    );
+  }
+  return '📡 Трансляция геопозиции идёт. Спасибо! «Я на месте» и «Доставлен» будут отмечаться сами — выключите её, когда закроете смену.';
+}
+
 export function livePilot(settings: unknown): string[] {
   const v = (settings as any)?.couriers?.livePilot;
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
@@ -138,8 +189,7 @@ export function livePilot(settings: unknown): string[] {
 /**
  * Трансляция идёт, если последняя точка пришла из живой трансляции и её
  * срок (`start + live_period`) не вышел. `live_period` 0x7FFFFFFF — «пока не
- * выключу». Выключение вручную Телеграм боту не сообщает явно — это и
- * проверяем пробой (по тому, как часто приходят точки).
+ * выключу». Выключил вручную — последняя правка приходит без `live_period`.
  */
 export function liveStatus(last: { at: Date; meta: unknown } | null, now: Date): LiveStatus {
   if (!last) return { on: false, lastAt: null, startedAt: null };

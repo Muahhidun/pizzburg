@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { DeliveryTaskKind, Prisma } from '@prisma/client';
+import { Cron } from '@nestjs/schedule';
 import { GeoService } from '../geo/geo.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { esc, TelegramService } from '../telegram/telegram.service';
@@ -19,7 +20,8 @@ import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-comple
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
 import { shortName } from './names';
 import { distanceKm } from './batching';
-import { LIVE_EVENT, livePilot, liveStatus } from './courier-live.service';
+import { LIVE_EVENT, LIVE_HOWTO, livePilot, liveStatus } from './courier-live.service';
+import { findVisit, handoffAt, TRACE, tracePoints, Visit } from './courier-trace';
 import { externalOf, externalPaymentLine, orderOf, telNumber } from './task-order';
 
 /**
@@ -70,13 +72,13 @@ export class CourierAppService implements OnModuleInit {
 
   async onTelegram(tenantId: string, update: TgUpdate): Promise<boolean> {
     const cb = update.callback_query;
-    const m = cb?.data?.match(/^dv:(w|d|x):(.+)$/);
+    const m = cb?.data?.match(/^dv:(w|d|x|n):(.+)$/);
     if (!cb || !m) return false;
-    await this.onReminderButton(tenantId, cb, m[1] as 'w' | 'd' | 'x', m[2]);
+    await this.onReminderButton(tenantId, cb, m[1] as 'w' | 'd' | 'x' | 'n', m[2]);
     return true;
   }
 
-  private async onReminderButton(tenantId: string, cb: TgCallbackQuery, kind: 'w' | 'd' | 'x', taskId: string) {
+  private async onReminderButton(tenantId: string, cb: TgCallbackQuery, kind: 'w' | 'd' | 'x' | 'n', taskId: string) {
     const answer = (text: string, alert = false) =>
       this.telegram.call(tenantId, 'answerCallbackQuery', {
         callback_query_id: cb.id,
@@ -110,6 +112,21 @@ export class CourierAppService implements OnModuleInit {
           })
         : null;
 
+    if (kind === 'n') {
+      // «Заказ не отдан» под автоматическим «Доставлен» — админам разобраться
+      if (task.status !== 'DELIVERED') return answer(`№${n} не закрыт — отметьте его в приложении`, true);
+      if (task.flags.includes(TRACE_DISPUTED)) return answer('Уже передали администратору');
+      await this.prisma.deliveryTask.update({ where: { id: task.id }, data: { flags: { push: TRACE_DISPUTED } } });
+      await this.event(actor, task.id, TRACE_DISPUTED);
+      await this.toAdmins(
+        tenantId,
+        `❗ <b>№${n}: курьер пишет, что заказ не отдан</b>\n` +
+          `${esc(courier.fullName)}. Система закрыла заказ сама — по геопозиции курьер постоял у адреса и уехал. ` +
+          'Свяжитесь с курьером и клиентом.',
+      );
+      await close(`❗ Вы сообщили: заказ не отдан (${hm(now)}). Администратор свяжется с вами.`);
+      return answer('Передали администратору');
+    }
     if (task.status !== 'PICKED_UP') {
       await close(task.status === 'DELIVERED' ? '✅ Уже отмечен доставленным' : 'Заказ уже закрыт');
       return answer(`№${n} уже не в пути`);
@@ -420,6 +437,10 @@ export class CourierAppService implements OnModuleInit {
       return { pending: true, ...(await this.me(actor)) };
     }
 
+    const now = new Date();
+    const pilot = this.isPilot(actor);
+    // Пилот трансляции: забыл «Доставлен», а по треку отдал — закрываем сами
+    if (pilot) await this.closeCarriedByTrace(actor, now);
     const busy = await this.prisma.deliveryTask.findFirst({
       where: { courierId: courier.id, status: 'PICKED_UP' },
       include: { order: { select: { number: true } } },
@@ -427,8 +448,10 @@ export class CourierAppService implements OnModuleInit {
     if (busy) {
       throw new BadRequestException(`Сначала завершите доставку №${orderOf(busy).number}`);
     }
+    if (pilot && !(await this.liveOn(courier.id, now))) {
+      throw new BadRequestException(LIVE_REQUIRED_TEXT);
+    }
 
-    const now = new Date();
     let shift = await this.openShift(courier.id);
     if (shift && shift.venueId !== venueId) {
       // Перешёл в другую точку: прежняя смена закрывается
@@ -656,8 +679,19 @@ export class CourierAppService implements OnModuleInit {
       );
     }
 
+    // Пилот трансляции: постоял у клиента по треку — засчитываем без
+    // геолокации телефона и без сообщения админам (Дом, 09.12.2026)
+    const byTrace = async () => {
+      if (!this.isPilot(actor)) return false;
+      const visit = await this.traceVisit(actor, task, now);
+      if (!visit) return false;
+      await this.closeByTrace(actor, task, visit, now, unverified ? 'CANT_MARK' : 'BUTTON');
+      return true;
+    };
+
     let distanceM: number | null = null;
     let atVenue = false;
+    if (unverified && (await byTrace())) return this.me(actor);
     if (!unverified) {
       const arrived = await this.prisma.deliveryTaskEvent.findFirst({
         where: { taskId, type: 'ARRIVED' },
@@ -666,6 +700,7 @@ export class CourierAppService implements OnModuleInit {
       const arrivedChecked = (arrived?.meta as { verified?: boolean } | null)?.verified === true;
       if (!arrivedChecked) {
         if (lat == null || lng == null) {
+          if (await byTrace()) return this.me(actor);
           await this.event(actor, taskId, 'DELIVER_REJECTED', { noGeo: true });
           throw new BadRequestException(
             'Не видим, где вы. Разрешите Telegram доступ к геолокации и отметьте ещё раз.',
@@ -678,6 +713,7 @@ export class CourierAppService implements OnModuleInit {
         const addr = await this.withCoords(actor.tenantSlug, orderOf(full ?? task).address);
         const check = arrivalCheck({ lat, lng }, addr, cfg.arrivedRadiusM);
         if (!check.ok) {
+          if (await byTrace()) return this.me(actor);
           await this.event(actor, taskId, 'DELIVER_REJECTED', { lat, lng, distanceM: check.distanceM });
           throw new BadRequestException(
             `Вы в ${check.distanceM} м от адреса клиента. Отметьте «Доставлен», когда отдадите заказ.`,
@@ -933,6 +969,204 @@ export class CourierAppService implements OnModuleInit {
     // Взаимозачёт: кто кому сколько отдаёт — карточкой в чат кассы
     await this.cash.createSettlement(actor.tenantId, actor.courier, shift.id);
     return this.me(actor);
+  }
+
+  // ─── Трансляция: «Я на месте» и «Доставлен» сами ──────────────
+
+  /**
+   * Пилот трансляции (Дом, 09.12.2026): курьер постоял у дома клиента —
+   * «Я на месте»; уехал от него — «Доставлен» временем отъезда, курьеру
+   * сообщение с кнопкой «Заказ не отдан». Второй в связке — только после
+   * первого: по пути к первому курьер может стоять на светофоре у второго.
+   */
+  @Cron('*/30 * * * * *', { waitForCompletion: true })
+  async traceTick(now = new Date()) {
+    try {
+      const tenants = await this.prisma.tenant.findMany({ select: { id: true, slug: true, settings: true } });
+      for (const t of tenants) {
+        const pilot = livePilot(t.settings);
+        if (pilot.length === 0) continue;
+        const tasks = await this.prisma.deliveryTask.findMany({
+          where: { tenantId: t.id, status: 'PICKED_UP', courierId: { in: pilot } },
+          include: { order: { select: { number: true } }, courier: true },
+          orderBy: [{ batchSeq: 'asc' }, { pickedUpAt: 'asc' }],
+        });
+        for (const task of tasks) {
+          if (!task.courier) continue;
+          const actor: CourierActorValue = {
+            courier: task.courier,
+            tenantId: t.id,
+            tenantSlug: t.slug,
+            tenantSettings: t.settings,
+          };
+          try {
+            await this.traceTask(actor, task, now);
+          } catch (e) {
+            this.logger.warn(`Трек №${orderOf(task).number}: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+      }
+    } catch (e) {
+      this.logger.error(`Трек курьеров: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  private async traceTask(
+    actor: CourierActorValue,
+    task: TraceTask,
+    now: Date,
+  ) {
+    let since = task.pickedUpAt;
+    if (task.batchId && (task.batchSeq ?? 0) > 1) {
+      const prev = await this.prisma.deliveryTask.findFirst({
+        where: { batchId: task.batchId, batchSeq: { lt: task.batchSeq! } },
+        orderBy: { batchSeq: 'desc' },
+        select: { status: true, deliveredAt: true },
+      });
+      if (prev?.status === 'PICKED_UP' || prev?.status === 'ASSIGNED') return;
+      if (prev?.deliveredAt && since && prev.deliveredAt > since) since = prev.deliveredAt;
+    }
+    const visit = await this.traceVisit(actor, task, now, since);
+    if (!visit) return;
+    if (!visit.leftAt) {
+      await this.autoArrived(actor, task.id, visit);
+      return;
+    }
+    await this.autoArrived(actor, task.id, visit, false);
+    await this.closeByTrace(actor, task, visit, now, 'AUTO');
+  }
+
+  /** «Я на месте» по треку; клиенту — пуш, если курьер ещё у дома */
+  private async autoArrived(actor: CourierActorValue, taskId: string, visit: Visit, notify = true) {
+    const already = await this.prisma.deliveryTaskEvent.findFirst({
+      where: { taskId, type: 'ARRIVED' },
+      select: { id: true },
+    });
+    if (already) return;
+    await this.event(actor, taskId, 'ARRIVED', {
+      lat: visit.lat,
+      lng: visit.lng,
+      distanceM: visit.distanceM,
+      verified: true,
+      trace: true,
+      arrivedAt: visit.arrivedAt.toISOString(),
+    });
+    if (notify) await this.notices?.arrived(taskId);
+  }
+
+  /** Визит к адресу клиента по треку после «Забрал» (или после `since`) */
+  private async traceVisit(actor: CourierActorValue, task: TraceTask, now: Date, since?: Date | null) {
+    const from = since ?? task.pickedUpAt;
+    if (!from) return null;
+    const full = await this.prisma.deliveryTask.findUnique({
+      where: { id: task.id },
+      include: { order: { select: { number: true, address: true } } },
+    });
+    const addr = await this.withCoords(actor.tenantSlug, orderOf(full ?? task).address);
+    if (!addr || typeof addr.lat !== 'number' || typeof addr.lng !== 'number') return null;
+    const target = { lat: addr.lat, lng: addr.lng };
+    // Клиент у самой раздачи: стоя у кассы, курьер «у дома» — трек не поможет
+    const venue = await this.prisma.venue.findUnique({
+      where: { id: task.venueId },
+      select: { address: true, lat: true, lng: true },
+    });
+    const vp = venue ? await this.assignment.venuePoint(actor.tenantSlug, venue) : null;
+    if (!vp || distanceKm(target, vp) * 1000 <= TRACE.leaveM) return null;
+    const events = await this.prisma.deliveryTaskEvent.findMany({
+      where: { courierId: actor.courier.id, type: LIVE_EVENT, at: { gte: from, lte: now } },
+      orderBy: { at: 'asc' },
+      select: { at: true, meta: true },
+    });
+    return findVisit(tracePoints(events), target, now);
+  }
+
+  /** Закрыть заказ по треку временем отъезда от клиента */
+  private async closeByTrace(
+    actor: CourierActorValue,
+    task: TraceTask,
+    visit: Visit,
+    now: Date,
+    how: 'AUTO' | 'QR' | 'BUTTON' | 'CANT_MARK',
+  ): Promise<boolean> {
+    const cfg = courierSettings(actor.tenantSettings);
+    const at = handoffAt(visit, now);
+    const done = await this.prisma.$transaction((tx) =>
+      completeDelivery(tx, {
+        tenantId: actor.tenantId,
+        task,
+        courierId: actor.courier.id,
+        shiftId: task.shiftId,
+        from: ['PICKED_UP'],
+        currentCourierId: actor.courier.id,
+        deliveryPay: cfg.deliveryPay,
+        now: at,
+        handoffMethod: 'BUTTON',
+        data: { handoffLat: visit.lat, handoffLng: visit.lng, flags: { push: TRACE_HANDOFF } },
+      }),
+    );
+    if (!done) return false;
+    await this.afterTrip(actor, task.shiftId, at);
+    await this.event(actor, task.id, 'DELIVERED', {
+      trace: how,
+      lat: visit.lat,
+      lng: visit.lng,
+      distanceM: visit.distanceM,
+      arrivedAt: visit.arrivedAt.toISOString(),
+      at: at.toISOString(),
+    });
+    await this.notices?.closed(task.id);
+    await this.alerts?.batchDone(task.batchId);
+    if (how === 'AUTO' || how === 'QR') {
+      const { error } = await this.telegram.call(actor.tenantId, 'sendMessage', {
+        chat_id: actor.courier.telegramUserId,
+        parse_mode: 'HTML',
+        text: traceDeliveredText(orderOf(task).number, visit.arrivedAt, at),
+        reply_markup: { inline_keyboard: [[{ text: '❗ Заказ не отдан', callback_data: `dv:n:${task.id}` }]] },
+      });
+      if (error) this.logger.warn(`Сообщение об автозакрытии №${orderOf(task).number} не ушло: ${error}`);
+    }
+    return true;
+  }
+
+  /** Перед QR у раздачи: везомые заказы, которые по треку уже отданы */
+  private async closeCarriedByTrace(actor: CourierActorValue, now: Date) {
+    const carried = await this.prisma.deliveryTask.findMany({
+      where: { courierId: actor.courier.id, status: 'PICKED_UP' },
+      include: { order: { select: { number: true } } },
+      orderBy: [{ batchSeq: 'asc' }, { pickedUpAt: 'asc' }],
+    });
+    for (const t of carried) {
+      try {
+        const visit = await this.traceVisit(actor, t, now);
+        if (visit) await this.closeByTrace(actor, t, visit, now, 'QR');
+      } catch (e) {
+        this.logger.warn(`Трек при QR №${orderOf(t).number}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+  }
+
+  private isPilot(actor: CourierActorValue) {
+    return livePilot(actor.tenantSettings).includes(actor.courier.id);
+  }
+
+  private async liveOn(courierId: string, now: Date) {
+    const last = await this.prisma.deliveryTaskEvent.findFirst({
+      where: { courierId, type: LIVE_EVENT },
+      orderBy: { at: 'desc' },
+      select: { at: true, meta: true },
+    });
+    return liveStatus(last, now).on;
+  }
+
+  private async toAdmins(tenantId: string, text: string) {
+    try {
+      const chat = await this.telegram.adminChatId(tenantId);
+      if (!chat) return;
+      const { error } = await this.telegram.call(tenantId, 'sendMessage', { chat_id: chat, parse_mode: 'HTML', text });
+      if (error) this.logger.warn(`Сообщение админам не ушло: ${error}`);
+    } catch (e) {
+      this.logger.warn(`Сообщение админам: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   // ─── Вспомогательное ───────────────────────────────────────────
@@ -1237,6 +1471,36 @@ export function arrivalCheck(
 
 /** Пометка задачи: «Доставлен» без проверки места */
 export const UNVERIFIED_HANDOFF = 'UNVERIFIED_HANDOFF';
+
+/** Заказ закрыт по треку трансляции: постоял у клиента и уехал */
+export const TRACE_HANDOFF = 'TRACE_HANDOFF';
+/** Курьер нажал «Заказ не отдан» под автоматическим «Доставлен» */
+export const TRACE_DISPUTED = 'TRACE_DISPUTED';
+
+type TraceTask = {
+  id: string;
+  kind: DeliveryTaskKind;
+  cashToCollect: number;
+  batchId: string | null;
+  batchSeq: number | null;
+  venueId: string;
+  shiftId: string | null;
+  pickedUpAt: Date | null;
+  order?: { number: number } | null;
+  external?: unknown;
+};
+
+export const LIVE_REQUIRED_TEXT =
+  'Включите трансляцию геопозиции в чате с ботом: ' +
+  LIVE_HOWTO +
+  '. Без неё встать в очередь нельзя. Потом отсканируйте QR ещё раз.';
+
+export function traceDeliveredText(number: string | number, arrivedAt: Date, at: Date): string {
+  return (
+    `✅ <b>№${number} отмечен доставленным</b> по геопозиции: вы были у клиента ` +
+    `${hm(arrivedAt)}–${hm(at)}.\nЕсли заказ не отдан — нажмите кнопку ниже.`
+  );
+}
 
 /** Ближе стольких метров к раздаче — курьер уже вернулся */
 const AT_VENUE_M = 300;
