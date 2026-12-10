@@ -6,9 +6,11 @@ import { api } from '@/lib/api';
 /**
  * Прогноз курьеров по часам на неделю (Дом, 28.11.2026).
  *
- * Считается по истории доставок из Poster: объём дня — по последним шести
- * таким же дням недели с поправкой на сезон и дни зарплаты, по часам — по
- * долям последних шести недель. Курьеров — на «нагруженный» час.
+ * Объём дня — по последним шести таким же дням недели с поправкой на сезон
+ * и дни зарплаты, по часам — по долям последних шести недель. Курьеров — на
+ * «нагруженный» час. С 11.12.2026 история — наши доставки (раньше запуска —
+ * Poster в нашем масштабе), а вариант расчёта система выбирает сама: каждый
+ * день сверяет прогноз с фактом за 14 дней (блок «Точность»).
  */
 
 type Hour = { hour: number; expected: number; busy: number; couriers: number };
@@ -26,7 +28,16 @@ type Forecast = {
   history: { days: number; from: string | null; to: string | null };
   backfill: { running: boolean; done: number; total: number; errors: number; finishedAt?: string } | null;
   hasPoster: boolean;
+  accuracy?: Accuracy;
   days: Day[];
+};
+type Accuracy = {
+  chosen: string;
+  chosenTitle: string;
+  ourFrom: string | null;
+  posterScale: number;
+  variants: { name: string; title: string; days: number; dayErr: number; hourErr: number }[];
+  days: { date: string; actual: number; forecast: number; hourErr: number }[];
 };
 
 const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
@@ -95,8 +106,8 @@ export default function ForecastPage() {
     <main className="mx-auto max-w-6xl px-4 py-6">
       <h1 className="text-2xl font-bold">Прогноз курьеров</h1>
       <p className="mt-1 text-sm text-neutral-500">
-        Сколько курьеров нужно в каждый час на неделю вперёд. Считается по истории доставок из Poster:
-        последние 6 таких же дней недели, поправка на сезон и дни зарплаты. Курьеров — с запасом на
+        Сколько курьеров нужно в каждый час на неделю вперёд. Считается по доставкам наших курьеров (до
+        их запуска — по Poster): последние 6 таких же дней недели, поправка на сезон и дни зарплаты. Курьеров — с запасом на
         нагруженный час, {data?.config.capacityPerHour ?? 2.2} доставки в час на курьера.
       </p>
 
@@ -185,6 +196,8 @@ export default function ForecastPage() {
         </section>
       )}
 
+      {data?.accuracy && data.accuracy.days.length > 0 && <AccuracyBlock a={data.accuracy} />}
+
       {data && data.history.days > 0 && (
         <p className="mt-3 text-xs text-neutral-500">
           Крупная цифра — сколько курьеров нужно в этот час, мелкая — сколько доставок ждём в среднем. Цвет —
@@ -193,5 +206,69 @@ export default function ForecastPage() {
         </p>
       )}
     </main>
+  );
+}
+
+/** Прогноз против факта за 14 дней: система берёт самый точный вариант */
+function AccuracyBlock({ a }: { a: Accuracy }) {
+  const best = a.variants.find((v) => v.name === a.chosen);
+  return (
+    <section className="mt-6">
+      <h2 className="text-lg font-semibold">Точность прогноза</h2>
+      <p className="mt-1 text-sm text-neutral-500">
+        Каждый день система строит прогноз на прошедшие 14 дней — только по тому, что было известно до них, —
+        и сравнивает с доставками наших курьеров. Берёт вариант с меньшей ошибкой по часам.
+        {best && (
+          <>
+            {' '}
+            Сейчас: <b>{a.chosenTitle}</b> — ошибается в среднем на {best.dayErr} заказа в день и на{' '}
+            {best.hourErr} заказа в час.
+          </>
+        )}
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2 text-sm">
+        {a.variants.map((v) => (
+          <span
+            key={v.name}
+            className={`rounded-lg px-3 py-1.5 ${v.name === a.chosen ? 'bg-emerald-500/15' : 'bg-black/5 dark:bg-white/10'}`}
+          >
+            {v.title}: ±{v.dayErr} в день, ±{v.hourErr} в час{v.days < 5 ? ' (мало дней)' : ''}
+          </span>
+        ))}
+      </div>
+      <div className="mt-3 overflow-x-auto rounded-xl border border-black/10 dark:border-white/10">
+        <table className="w-full min-w-[480px] text-center text-sm">
+          <thead>
+            <tr className="text-neutral-500">
+              <th className="px-2 py-1.5 text-left font-medium">День</th>
+              {a.days.map((d) => (
+                <th key={d.date} className="px-1 py-1.5 font-medium">
+                  {WD[new Date(`${d.date}T00:00:00Z`).getUTCDay()]} {dm(d.date)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="px-2 py-1 text-left text-neutral-500">Прогноз</td>
+              {a.days.map((d) => (
+                <td key={d.date} className="px-1 py-1">{d.forecast}</td>
+              ))}
+            </tr>
+            <tr>
+              <td className="px-2 py-1 text-left text-neutral-500">Факт</td>
+              {a.days.map((d) => {
+                const off = d.actual > 0 ? Math.abs(d.forecast - d.actual) / d.actual : 0;
+                return (
+                  <td key={d.date} className={`px-1 py-1 font-semibold ${off > 0.25 ? 'text-rose-600' : ''}`}>
+                    {d.actual}
+                  </td>
+                );
+              })}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }

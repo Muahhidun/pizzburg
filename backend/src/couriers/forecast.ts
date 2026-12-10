@@ -53,6 +53,11 @@ export interface ForecastHour {
   couriers: number;
 }
 
+export interface BuildOptions {
+  /** Поправка на сезон по прошлому году (по умолчанию да) */
+  season?: boolean;
+}
+
 export interface ForecastDay {
   date: string;
   weekday: number; // 0 — вс
@@ -104,6 +109,7 @@ export function buildForecast(
   cfg: ForecastConfig = FORECAST_DEFAULTS,
   /** Часы, когда курьеры нужны (по расписанию заведения); null — все */
   openHours: (ymd: string) => boolean[] | null = () => null,
+  opts: BuildOptions = {},
 ): ForecastDay[] {
   const out: ForecastDay[] = [];
   const paydays = new Map(cfg.paydays.map((d) => [d, paydayFactor(history, d)]));
@@ -133,6 +139,7 @@ export function buildForecast(
     const thenTarget = around(date);
     const thenBase = same.flatMap((d) => around(d));
     const season =
+      opts.season !== false &&
       thenTarget.length >= 5 && thenBase.length >= 10 && mean(thenBase) > 0
         ? round2(clamp(mean(thenTarget) / mean(thenBase), 0.7, 1.5))
         : 1;
@@ -171,7 +178,9 @@ export function buildForecast(
       const expected = expectedTotal * share;
       // Запас на разброс: ≈ 4 из 5 таких часов не тяжелее (пуассоновский разброс)
       const busy = expected + 0.84 * Math.sqrt(expected);
-      const couriers = expected < 0.3 ? 0 : Math.max(1, Math.ceil(busy / cfg.capacityPerHour));
+      // Округляем, а не вверх: на неделе 03–09.12 «вверх» давало лишнего
+      // курьера в тихие часы — по 1–1,5 ч без заказов (Дом, 11.12.2026)
+      const couriers = expected < 0.3 ? 0 : Math.max(1, Math.round(busy / cfg.capacityPerHour));
       return { hour, expected: round1(expected), busy: round1(busy), couriers };
     });
 
@@ -205,4 +214,87 @@ export function courierHours(intervals: [string, string][], tailMin = 40): boole
     for (let h = 0; h < 24; h++) if (h * 60 < end && (h + 1) * 60 > start) out[h] = true;
   }
   return out;
+}
+
+// ─── Наши доставки вместо Poster и выбор варианта по точности ────────
+
+/**
+ * История для прогноза (Дом, 11.12.2026): с тех пор как заказы возят наши
+ * курьеры — их доставки; раньше — чеки доставки Poster, приведённые к нашему
+ * объёму множителем `k` (наши / Poster за общие дни). В Poster есть заказы,
+ * которых курьеры не возят, — 10.12 прогноз по нему ждал 80 вместо 53.
+ */
+export function mergeHistory(
+  poster: Map<string, DayHours>,
+  ours: Map<string, DayHours>,
+  /** Первый полный день наших доставок; null — своих ещё нет */
+  ourFrom: string | null,
+  today: string,
+): { history: Map<string, DayHours>; k: number; overlap: number } {
+  if (!ourFrom) return { history: new Map(poster), k: 1, overlap: 0 };
+  let sumOurs = 0;
+  let sumPoster = 0;
+  let overlap = 0;
+  for (let d = ourFrom; d < today; d = addDaysYmd(d, 1)) {
+    const p = poster.get(d);
+    if (!p) continue;
+    sumPoster += total(p);
+    sumOurs += total(ours.get(d) ?? new Array(24).fill(0));
+    overlap++;
+  }
+  const k = overlap >= 7 && sumPoster > 0 ? round2(clamp(sumOurs / sumPoster, 0.2, 3)) : 1;
+  const history = new Map<string, DayHours>();
+  for (const [d, h] of poster) if (d < ourFrom) history.set(d, h.map((x) => x * k));
+  for (let d = ourFrom; d < today; d = addDaysYmd(d, 1)) history.set(d, ours.get(d) ?? new Array(24).fill(0));
+  return { history, k, overlap };
+}
+
+export type Variant = { name: string; title: string; history: Map<string, DayHours>; opts: BuildOptions };
+
+export type AccuracyDay = { date: string; actual: number; forecast: number; hourErr: number };
+
+export type VariantScore = { name: string; title: string; days: number; dayErr: number; hourErr: number; table: AccuracyDay[] };
+
+/**
+ * Насколько вариант ошибся за последние `days` дней: для каждого дня
+ * прогноз строится только по истории до него и сравнивается с нашими
+ * доставками. `hourErr` — средняя ошибка по часам работы (заказов в час),
+ * по ней и выбираем: курьеров ставим на часы, а не на день.
+ */
+export function scoreVariant(
+  v: Variant,
+  actual: Map<string, DayHours>,
+  today: string,
+  days: number,
+  cfg: ForecastConfig,
+  openHours: (ymd: string) => boolean[] | null,
+): VariantScore {
+  const table: AccuracyDay[] = [];
+  for (let i = days; i >= 1; i--) {
+    const date = addDaysYmd(today, -i);
+    const fact = actual.get(date);
+    if (!fact) continue;
+    const before = new Map([...v.history].filter(([d]) => d < date));
+    if (before.size < 14) continue;
+    const [f] = buildForecast(before, date, 1, cfg, openHours, v.opts);
+    const open = openHours(date);
+    const hrs = f.hours.filter((h) => (open ? open[h.hour] : h.expected > 0 || fact[h.hour] > 0));
+    const hourErr = hrs.length ? mean(hrs.map((h) => Math.abs(h.expected - fact[h.hour]))) : 0;
+    table.push({ date, actual: total(fact), forecast: f.expectedTotal, hourErr: round2(hourErr) });
+  }
+  return {
+    name: v.name,
+    title: v.title,
+    days: table.length,
+    dayErr: round1(mean(table.map((t) => Math.abs(t.forecast - t.actual)))),
+    hourErr: round2(mean(table.map((t) => t.hourErr))),
+    table,
+  };
+}
+
+/** Лучший вариант — с меньшей ошибкой по часам; без данных — первый */
+export function pickVariant(scores: VariantScore[]): VariantScore | null {
+  const scored = scores.filter((s) => s.days >= 5);
+  if (!scored.length) return null;
+  return scored.reduce((a, b) => (b.hourErr < a.hourErr ? b : a));
 }

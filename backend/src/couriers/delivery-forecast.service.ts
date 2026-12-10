@@ -3,7 +3,17 @@ import { Cron } from '@nestjs/schedule';
 import { PosterClient } from '../poster/poster.client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AvailabilityService } from '../availability/availability.service';
-import { addDaysYmd, buildForecast, courierHours, DayHours, forecastConfig } from './forecast';
+import {
+  addDaysYmd,
+  buildForecast,
+  courierHours,
+  DayHours,
+  forecastConfig,
+  mergeHistory,
+  pickVariant,
+  scoreVariant,
+  Variant,
+} from './forecast';
 
 const DEFAULT_TIMEZONE = 'Asia/Almaty';
 const HOUR = 3_600_000;
@@ -165,30 +175,85 @@ export class DeliveryForecastService {
     return days;
   }
 
+  /**
+   * Наши доставки по местным часам (заказы, которые возят наши курьеры).
+   * `from` — первый полный день: в день запуска модуля заказов было меньше.
+   */
+  async ourHistory(tenantId: string, timezone: string, toYmd: string) {
+    const first = await this.prisma.deliveryTask.findFirst({
+      where: { tenantId, kind: 'DELIVERY' },
+      orderBy: { createdAt: 'asc' },
+      select: { createdAt: true },
+    });
+    const days = new Map<string, DayHours>();
+    if (!first) return { days, from: null as string | null };
+    const from = addDaysYmd(localYmd(first.createdAt, timezone), 1);
+    const tasks = await this.prisma.deliveryTask.findMany({
+      where: {
+        tenantId,
+        kind: 'DELIVERY',
+        status: { not: 'CANCELLED' },
+        createdAt: { gte: localDayStartUtc(from, timezone), lt: localDayStartUtc(toYmd, timezone) },
+      },
+      select: { createdAt: true },
+    });
+    for (const t of tasks) {
+      const ymd = localYmd(t.createdAt, timezone);
+      const h = Math.floor((t.createdAt.getTime() - localDayStartUtc(ymd, timezone).getTime()) / HOUR);
+      const day = days.get(ymd) ?? new Array(24).fill(0);
+      if (h >= 0 && h < 24) day[h]++;
+      days.set(ymd, day);
+    }
+    return { days, from: from < toYmd ? from : null };
+  }
+
   /** Прогноз на неделю вперёд с сегодняшнего дня */
   async forecast(tenantId: string, days = 7) {
     const ctx = await this.context(tenantId);
     const today = localYmd(new Date(), ctx.timezone);
     // Год и неделя назад: сезонной поправке нужен прошлый год вокруг этой недели
-    const history = await this.history(tenantId, ctx.timezone, addDaysYmd(today, -380), today);
+    const poster = await this.history(tenantId, ctx.timezone, addDaysYmd(today, -380), today);
     const cfg = forecastConfig(ctx.settings);
-    const loaded = [...history.keys()].sort();
+    const loaded = [...poster.keys()].sort();
     // Истории ещё нет — загружаем сами, без кнопки
     if (loaded.length === 0 && ctx.token && !this.backfillState(tenantId)?.running) {
       this.startBackfill(tenantId);
     }
+    const openHours = (ymd: string) =>
+      // Полдень этой даты по местному времени — день недели и профиль расписания
+      courierHours(
+        this.availability.hoursOn(ctx.settings, new Date(localDayStartUtc(ymd, ctx.timezone).getTime() + 12 * HOUR)),
+      );
+
+    // Варианты прогноза: каждый день сверяем с нашими доставками и берём
+    // самый точный за 14 дней (Дом, 11.12.2026: «система сама подправляется»)
+    const ours = await this.ourHistory(tenantId, ctx.timezone, today);
+    const merged = mergeHistory(poster, ours.days, ours.from, today);
+    const variants: Variant[] = [
+      { name: 'ours', title: 'Наши доставки, с сезоном', history: merged.history, opts: {} },
+      { name: 'ours-flat', title: 'Наши доставки, без сезона', history: merged.history, opts: { season: false } },
+      { name: 'poster', title: 'Чеки Poster (как было)', history: poster, opts: {} },
+    ];
+    const actual = new Map([...ours.days].filter(([d]) => !!ours.from && d >= ours.from));
+    const scores = variants.map((v) => scoreVariant(v, actual, today, 14, cfg, openHours));
+    const best = pickVariant(scores);
+    const chosen = variants.find((v) => v.name === best?.name) ?? (ours.from ? variants[0] : variants[2]);
+
     return {
       today,
       config: cfg,
       history: { days: loaded.length, from: loaded[0] ?? null, to: loaded[loaded.length - 1] ?? null },
       backfill: this.backfillState(tenantId),
       hasPoster: !!ctx.token,
-      days: buildForecast(history, today, days, cfg, (ymd) =>
-        // Полдень этой даты по местному времени — день недели и профиль расписания
-        courierHours(
-          this.availability.hoursOn(ctx.settings, new Date(localDayStartUtc(ymd, ctx.timezone).getTime() + 12 * HOUR)),
-        ),
-      ),
+      accuracy: {
+        chosen: chosen.name,
+        chosenTitle: chosen.title,
+        ourFrom: ours.from,
+        posterScale: merged.k,
+        variants: scores.map(({ table, ...s }) => s),
+        days: scores.find((s) => s.name === chosen.name)?.table ?? [],
+      },
+      days: buildForecast(chosen.history, today, days, cfg, openHours, chosen.opts),
     };
   }
 }

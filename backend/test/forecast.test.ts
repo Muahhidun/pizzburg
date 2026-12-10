@@ -113,3 +113,50 @@ test('доставки в 9:00 из истории не дают курьеро�
   const sum = f.hours.reduce((s, x) => s + x.expected, 0);
   assert.ok(Math.abs(sum - 20) < 0.5, `сумма ${sum}`);
 });
+
+import { mergeHistory, pickVariant, scoreVariant } from '../src/couriers/forecast';
+
+const flatDay = (perHour: number) => {
+  const h = new Array(24).fill(0);
+  for (let i = 10; i <= 20; i++) h[i] = perHour;
+  return h;
+};
+const dates = (from: string, n: number) => Array.from({ length: n }, (_, i) => addDaysYmd(from, i));
+
+test('история: до запуска — Poster в нашем масштабе, после — наши доставки', () => {
+  const poster = new Map(dates('2026-10-01', 70).map((d) => [d, flatDay(6)] as [string, number[]]));
+  const ours = new Map(dates('2026-11-23', 17).map((d) => [d, flatDay(4)] as [string, number[]]));
+  const { history, k, overlap } = mergeHistory(poster, ours, '2026-11-23', '2026-12-10');
+  assert.equal(overlap, 17);
+  assert.equal(k, 0.67);
+  assert.equal(history.get('2026-11-01')![12], 6 * 0.67);
+  assert.equal(history.get('2026-12-01')![12], 4);
+  assert.equal(history.has('2026-12-10'), false);
+  // Своих мало — масштаб не трогаем
+  assert.equal(mergeHistory(poster, ours, '2026-12-05', '2026-12-10').k, 1);
+  // Своих нет — как раньше, Poster
+  assert.equal(mergeHistory(poster, new Map(), null, '2026-12-10').history.get('2026-11-01')![12], 6);
+});
+
+test('точность: прогноз дня строится только по прошлому и сравнивается с фактом', () => {
+  const ours = new Map(dates('2026-10-01', 70).map((d) => [d, flatDay(4)] as [string, number[]]));
+  const poster = new Map(dates('2026-10-01', 70).map((d) => [d, flatDay(6)] as [string, number[]]));
+  const actual = new Map(dates('2026-11-26', 14).map((d) => [d, flatDay(4)] as [string, number[]]));
+  const cfg = { capacityPerHour: 2.2, paydays: [], specialDays: {} };
+  const good = scoreVariant({ name: 'ours', title: '', history: ours, opts: {} }, actual, '2026-12-10', 14, cfg, () => null);
+  const bad = scoreVariant({ name: 'poster', title: '', history: poster, opts: {} }, actual, '2026-12-10', 14, cfg, () => null);
+  assert.equal(good.days, 14);
+  assert.equal(good.dayErr, 0);
+  assert.equal(bad.dayErr, 22);
+  assert.ok(bad.hourErr > good.hourErr);
+  assert.equal(pickVariant([bad, good])!.name, 'ours');
+  // Меньше 5 дней сверки — не выбираем
+  assert.equal(pickVariant([{ ...good, days: 3 }]), null);
+});
+
+test('курьеров округляем, а не вверх: 2,05 → 2', () => {
+  const history = new Map(dates('2026-10-01', 70).map((d) => [d, flatDay(3)] as [string, number[]]));
+  const [day] = buildForecast(history, '2026-12-10', 1, { capacityPerHour: 2.2, paydays: [], specialDays: {} });
+  // 3 заказа в час → «нагруженный» 4,5 → 2,05 курьера
+  assert.equal(day.hours[12].couriers, 2);
+});
