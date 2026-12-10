@@ -34,6 +34,15 @@ const CB_YES = 'sc:y:';
 const CB_NO = 'sc:n:';
 const CB_DAY_YES = 'sd:y:';
 const CB_DAY_NO = 'sd:n:';
+const CB_CORE_YES = 'cs:y:';
+const CB_CORE_NO = 'cs:n:';
+/** Основные ставят себе график сами — на месяц вперёд (Дом, 11.12.2026) */
+const CORE_HORIZON_DAYS = 31;
+/** График кончается через столько дней — напоминаем поставить следующий */
+const CORE_REMIND_DAYS = 2;
+export const CORE_REMIND_EVENT = 'SCHEDULE_REMIND';
+/** Пометка записи основного: отправлена админам, ждёт решения */
+const SENT_TO_ADMINS = 'отправлено админам';
 const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 export type WeekTemplate = Partial<Record<(typeof WEEKDAY_KEYS)[number], [number, number]>>;
 
@@ -261,7 +270,8 @@ export class CourierScheduleService implements OnModuleInit {
   async myWeek(actor: CourierActorValue) {
     const { settings, timezone } = await this.tz(actor.tenantId);
     const today = localYmd(new Date(), timezone);
-    const dates = Array.from({ length: HORIZON_DAYS }, (_, i) => addDaysYmd(today, i));
+    const core = !!actor.courier.isCore;
+    const dates = Array.from({ length: core ? CORE_HORIZON_DAYS : HORIZON_DAYS }, (_, i) => addDaysYmd(today, i));
     const [entries, calls] = await Promise.all([
       this.prisma.courierScheduleEntry.findMany({
         where: { courierId: actor.courier.id, date: { in: dates } },
@@ -276,18 +286,26 @@ export class CourierScheduleService implements OnModuleInit {
           date,
           label: dayLabel(date),
           hours: this.openHours(settings, timezone, date),
-          entry: e ? { startHour: e.startHour, endHour: e.endHour, status: e.status } : null,
+          entry: e
+            ? { startHour: e.startHour, endHour: e.endHour, status: e.status, sent: e.decidedBy === SENT_TO_ADMINS }
+            : null,
         };
       }),
       calls,
+      core,
+      // Основной: сколько дней ждут подтверждения админа
+      pending: core
+        ? entries.filter((e) => e.status === 'SIGNED' && e.date >= today && e.decidedBy !== SENT_TO_ADMINS).length
+        : 0,
     };
   }
 
   async setMine(actor: CourierActorValue, date: string, startHour: number, endHour: number) {
     const { settings, timezone } = await this.tz(actor.tenantId);
     const today = localYmd(new Date(), timezone);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date > addDaysYmd(today, HORIZON_DAYS - 1)) {
-      throw new BadRequestException('Записаться можно на неделю вперёд');
+    const horizon = actor.courier.isCore ? CORE_HORIZON_DAYS : HORIZON_DAYS;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < today || date > addDaysYmd(today, horizon - 1)) {
+      throw new BadRequestException(actor.courier.isCore ? 'Записаться можно на месяц вперёд' : 'Записаться можно на неделю вперёд');
     }
     const hours = this.openHours(settings, timezone, date);
     this.assertHours(hours, startHour, endHour);
@@ -305,11 +323,151 @@ export class CourierScheduleService implements OnModuleInit {
   }
 
   async cancelMine(actor: CourierActorValue, date: string) {
+    const was = await this.prisma.courierScheduleEntry.findFirst({
+      where: { courierId: actor.courier.id, date, status: 'CONFIRMED' },
+    });
     await this.prisma.courierScheduleEntry.updateMany({
       where: { courierId: actor.courier.id, date, status: { not: 'CANCELLED' } },
       data: { status: 'CANCELLED', source: 'COURIER' },
     });
+    // Снял подтверждённый день — админам, чтобы знали заранее
+    if (was) {
+      await this.telegram.notify(
+        actor.tenantId,
+        `⚠️ <b>${esc(shortName(actor.courier.fullName))} снял выход: ${dayLabel(date)}, ${hoursLabel(was.startHour, was.endHour)}</b>\n` +
+          'День был в графике. Если людей не хватит, система позовёт других.',
+      );
+    }
     return this.myWeek(actor);
+  }
+
+  // ─── Основные: свой график на месяц (Дом, 11.12.2026) ───────────────
+
+  /**
+   * «Отправить на подтверждение»: дни, которые основной отметил, — одним
+   * сообщением в группу админов с кнопками. Подтвердили — дни в графике.
+   */
+  async submitCore(actor: CourierActorValue) {
+    if (!actor.courier.isCore) throw new BadRequestException('Это для основных курьеров');
+    const { timezone } = await this.tz(actor.tenantId);
+    const today = localYmd(new Date(), timezone);
+    const entries = await this.prisma.courierScheduleEntry.findMany({
+      where: { courierId: actor.courier.id, date: { gte: today }, status: 'SIGNED' },
+      orderBy: { date: 'asc' },
+    });
+    if (!entries.some((e) => e.decidedBy !== SENT_TO_ADMINS)) {
+      throw new BadRequestException('Новых дней нет — отметьте, когда выйдете');
+    }
+    const chat = await this.telegram.adminChatId(actor.tenantId);
+    if (!chat) throw new BadRequestException('Не задана группа админов — сообщите администратору');
+    const { error } = await this.telegram.call(actor.tenantId, 'sendMessage', {
+      chat_id: chat,
+      parse_mode: 'HTML',
+      text: coreSubmitText(actor.courier.fullName, entries),
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: '✅ Подтвердить', callback_data: `${CB_CORE_YES}${actor.courier.id}` },
+            { text: '✖ Не подтверждать', callback_data: `${CB_CORE_NO}${actor.courier.id}` },
+          ],
+        ],
+      },
+    });
+    if (error) throw new BadRequestException('Не получилось отправить — попробуйте ещё раз');
+    await this.prisma.courierScheduleEntry.updateMany({
+      where: { id: { in: entries.map((e) => e.id) }, status: 'SIGNED' },
+      data: { decidedBy: SENT_TO_ADMINS },
+    });
+    return this.myWeek(actor);
+  }
+
+  /** Кнопка в группе админов под графиком основного */
+  private async onCoreButton(tenantId: string, cb: TgCallbackQuery, yes: boolean, courierId: string) {
+    const answer = (text: string, alert = false) =>
+      this.telegram.call(tenantId, 'answerCallbackQuery', { callback_query_id: cb.id, text, show_alert: alert });
+    const chat = await this.telegram.adminChatId(tenantId);
+    if (!chat || String(cb.message?.chat.id) !== String(chat)) return answer('Подтверждает группа админов', true);
+    const courier = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId } });
+    if (!courier) return answer('Курьер не найден', true);
+    const { timezone } = await this.tz(tenantId);
+    const today = localYmd(new Date(), timezone);
+    const who = [cb.from.first_name, cb.from.last_name].filter(Boolean).join(' ') || 'админ';
+    const changed = await this.prisma.courierScheduleEntry.updateMany({
+      where: { courierId, date: { gte: today }, status: 'SIGNED' },
+      data: yes ? { status: 'CONFIRMED', decidedBy: who } : { status: 'CANCELLED', decidedBy: who },
+    });
+    if (changed.count === 0) return answer('Уже решено', true);
+    await this.telegram.call(tenantId, 'sendMessage', {
+      chat_id: courier.telegramUserId,
+      parse_mode: 'HTML',
+      text: yes
+        ? `✅ <b>График подтверждён</b> — ${changed.count} дн. Накануне вечером спросим, всё ли в силе.`
+        : '✖ <b>График не подтвердили.</b> Свяжитесь с администратором и поставьте дни заново.',
+    });
+    if (cb.message) {
+      await this.telegram.call(tenantId, 'editMessageText', {
+        chat_id: cb.message.chat.id,
+        message_id: cb.message.message_id,
+        parse_mode: 'HTML',
+        text: `${esc(cb.message.text ?? '')}\n\n${yes ? '✅ Подтвердил' : '✖ Не подтвердил'}: ${esc(who)}`,
+      });
+    }
+    return answer(yes ? 'Подтверждено' : 'Отклонено');
+  }
+
+  /**
+   * Основному — «поставьте график», когда он кончается через
+   * `CORE_REMIND_DAYS` дня или его нет; и если отметил, но не отправил.
+   * Раз в день (11:00 и повтор в 17:00 тем, кто не сделал).
+   */
+  @Cron('0 0 6 * * *', { timeZone: 'UTC' }) // 11:00 по Экибастузу
+  async coreRemindMorning() {
+    await this.remindCore();
+  }
+
+  @Cron('0 0 12 * * *', { timeZone: 'UTC' }) // 17:00
+  async coreRemindEvening() {
+    await this.remindCore();
+  }
+
+  async remindCore(now = new Date()) {
+    const couriers = await this.prisma.courier.findMany({
+      where: { isCore: true, status: 'ACTIVE' },
+      select: { id: true, tenantId: true, telegramUserId: true, tenant: { select: { slug: true } } },
+    });
+    let sent = 0;
+    for (const c of couriers) {
+      try {
+        const { timezone } = await this.tz(c.tenantId);
+        const today = localYmd(now, timezone);
+        const entries = await this.prisma.courierScheduleEntry.findMany({
+          where: { courierId: c.id, date: { gte: today }, status: { in: ['SIGNED', 'CONFIRMED'] } },
+          select: { date: true, status: true, decidedBy: true },
+        });
+        const text = coreRemindText(entries, today);
+        if (!text) continue;
+        const already = await this.prisma.deliveryTaskEvent.findFirst({
+          where: { courierId: c.id, type: CORE_REMIND_EVENT, at: { gte: localDayStartUtc(today, timezone) } },
+          select: { meta: true },
+        });
+        if (already && (already.meta as { text?: string } | null)?.text === text) continue;
+        const url = courierAppUrl(c.tenant.slug);
+        const { error } = await this.telegram.call(c.tenantId, 'sendMessage', {
+          chat_id: c.telegramUserId,
+          parse_mode: 'HTML',
+          text,
+          ...(url ? { reply_markup: { inline_keyboard: [[{ text: '📅 Мой график', web_app: { url: `${url}&schedule=1` } }]] } } : {}),
+        });
+        if (error) continue;
+        await this.prisma.deliveryTaskEvent.create({
+          data: { tenantId: c.tenantId, courierId: c.id, type: CORE_REMIND_EVENT, actor: 'SYSTEM', meta: { text } },
+        });
+        sent++;
+      } catch (e) {
+        this.logger.warn(`Напоминание основному о графике: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    return sent;
   }
 
   private assertHours(hours: number[], start: number, end: number) {
@@ -948,6 +1106,10 @@ export class CourierScheduleService implements OnModuleInit {
     const cb = update.callback_query;
     const data = cb?.data ?? '';
     if (!cb) return false;
+    if (data.startsWith(CB_CORE_YES) || data.startsWith(CB_CORE_NO)) {
+      await this.onCoreButton(tenantId, cb, data.startsWith(CB_CORE_YES), data.slice(CB_CORE_YES.length));
+      return true;
+    }
     if (data.startsWith(CB_DAY_YES) || data.startsWith(CB_DAY_NO)) {
       await this.onDayButton(tenantId, cb, data.startsWith(CB_DAY_YES), data.slice(CB_DAY_YES.length));
       return true;
@@ -999,3 +1161,35 @@ function statusText(status: string, date: string, start: number, end: number) {
   return `📅 Запись на ${when} снята кассой. Если это ошибка — напишите кассиру.`;
 }
 
+
+/** Сообщение админам: основной поставил себе график */
+export function coreSubmitText(fullName: string, entries: { date: string; startHour: number; endHour: number }[]): string {
+  const lines = entries.map((e) => `• ${dayLabel(e.date)}, ${hoursLabel(e.startHour, e.endHour)}`);
+  return (
+    `⭐ <b>${esc(shortName(fullName))} поставил(а) себе график</b> — ${entries.length} дн.\n` +
+    `${lines.join('\n')}\n\nПодтвердите — дни встанут в график. Накануне вечером курьера спросим, всё ли в силе.`
+  );
+}
+
+/**
+ * Что напомнить основному: график кончается или его нет; отметил дни, но
+ * не отправил на подтверждение. null — всё в порядке.
+ */
+export function coreRemindText(
+  entries: { date: string; status: string; decidedBy?: string | null }[],
+  today: string,
+): string | null {
+  const signed = entries.filter((e) => e.status === 'SIGNED' && e.decidedBy !== SENT_TO_ADMINS).length;
+  const last = entries.map((e) => e.date).sort().pop() ?? null;
+  if (!last || last <= addDaysYmd(today, CORE_REMIND_DAYS)) {
+    return (
+      '📅 <b>' + (last ? `Ваш график заканчивается ${dayLabel(last)}` : 'Ваш график не заполнен') + '</b>\n' +
+      'Отметьте, когда выйдете в ближайшие 1–4 недели, и нажмите «Отправить на подтверждение». ' +
+      'Так система заранее знает, кто будет, и не зовёт лишних.'
+    );
+  }
+  if (signed > 0) {
+    return `📅 <b>${signed} дн. не отправлены на подтверждение</b>\nОткройте «Мой график» и нажмите «Отправить на подтверждение».`;
+  }
+  return null;
+}

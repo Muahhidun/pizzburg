@@ -211,6 +211,13 @@ export class CourierAppController {
     return this.schedules.setMine(actor, dto.date, dto.startHour, dto.endHour);
   }
 
+  /** Основной: отмеченные дни — админам на подтверждение (Дом, 11.12.2026) */
+  @Post('schedule/submit')
+  @HttpCode(200)
+  submitSchedule(@CourierActor() actor: CourierActorValue) {
+    return this.schedules.submitCore(actor);
+  }
+
   @Post('schedule/cancel')
   @HttpCode(200)
   cancelSchedule(@CourierActor() actor: CourierActorValue, @Body() dto: ScheduleDayDto) {

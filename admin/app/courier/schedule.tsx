@@ -7,13 +7,16 @@ import { useCallback, useEffect, useState } from 'react';
  * неделю вперёд, в какие дни и часы выйдет. Записи других курьеров не
  * видны — каждый записывается сам по себе. Здесь же — «Нужен курьер»:
  * ответ на вызов кассира, если смогу только часть времени.
+ *
+ * Основной курьер (Дом, 11.12.2026) отмечает дни на месяц вперёд одним
+ * нажатием на день и отправляет график админам на подтверждение.
  */
 
 type Day = {
   date: string;
   label: string;
   hours: number[];
-  entry: { startHour: number; endHour: number; status: string } | null;
+  entry: { startHour: number; endHour: number; status: string; sent?: boolean } | null;
 };
 type Call = {
   id: string;
@@ -24,7 +27,7 @@ type Call = {
   answer: string | null;
   status: string | null;
 };
-type Week = { today: string; days: Day[]; calls: Call[] };
+type Week = { today: string; days: Day[]; calls: Call[]; core?: boolean; pending?: number };
 
 const STATUS: Record<string, { text: string; cls: string }> = {
   SIGNED: { text: 'ждёт кассира', cls: 'bg-amber-200 text-amber-900' },
@@ -76,6 +79,12 @@ export function MySchedule({ request }: { request: Request }) {
   if (!week) return null;
   const openCalls = week.calls.filter((c) => !c.answer || c.id === callParam);
   const signedDays = week.days.filter((d) => d.entry).length;
+  const core = !!week.core;
+  const pending = week.pending ?? 0;
+  const statusOf = (e: NonNullable<Day['entry']>) =>
+    core && e.status === 'SIGNED'
+      ? { text: e.sent ? 'ждёт админа' : 'не отправлен', cls: STATUS.SIGNED.cls }
+      : STATUS[e.status];
 
   return (
     <div className="mt-4 rounded-2xl p-4" style={{ background: 'var(--tg-theme-bg-color, #fff)' }}>
@@ -93,10 +102,13 @@ export function MySchedule({ request }: { request: Request }) {
       {open && (
         <div className="mt-3 space-y-2">
           <p className="text-sm opacity-60">
-            Отметьте, в какие дни и часы выйдете на этой неделе. Кассир подтвердит — придёт сообщение «Вы в графике».
+            {core
+              ? 'Вы основной курьер: отметьте дни на 1–4 недели вперёд и нажмите «Отправить на подтверждение». Админ подтвердит — дни встанут в график.'
+              : 'Отметьте, в какие дни и часы выйдете на этой неделе. Кассир подтвердит — придёт сообщение «Вы в графике».'}
           </p>
+          {core && pending > 0 && <SubmitButton pending={pending} busy={busy} onClick={() => run('/schedule/submit', {})} />}
           {week.days.map((d) => {
-            const st = d.entry ? STATUS[d.entry.status] : null;
+            const st = d.entry ? statusOf(d.entry) : null;
             const editing = edit === d.date;
             const first = d.hours[0];
             const last = d.hours.length ? d.hours[d.hours.length - 1] + 1 : 0;
@@ -115,6 +127,17 @@ export function MySchedule({ request }: { request: Request }) {
                 </div>
                 {d.hours.length > 0 && !editing && (
                   <div className="mt-2 flex gap-2">
+                    {core && !d.entry && (
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          run('/schedule', { date: d.date, startHour: Math.max(from, first), endHour: Math.min(to, last) })
+                        }
+                        className="btn-primary flex-1 !py-2 text-sm"
+                      >
+                        Выйду {Math.max(from, first)}–{Math.min(to, last)}
+                      </button>
+                    )}
                     <button
                       disabled={busy}
                       onClick={() => {
@@ -124,7 +147,7 @@ export function MySchedule({ request }: { request: Request }) {
                       }}
                       className="btn-secondary flex-1 !py-2 text-sm"
                     >
-                      {d.entry ? 'Изменить часы' : 'Выйду'}
+                      {d.entry ? 'Изменить часы' : core ? 'Другие часы' : 'Выйду'}
                     </button>
                     {d.entry && (
                       <button
@@ -177,6 +200,7 @@ export function MySchedule({ request }: { request: Request }) {
               </div>
             );
           })}
+          {core && pending > 0 && <SubmitButton pending={pending} busy={busy} onClick={() => run('/schedule/submit', {})} />}
         </div>
       )}
       {error && (
@@ -185,6 +209,14 @@ export function MySchedule({ request }: { request: Request }) {
         </button>
       )}
     </div>
+  );
+}
+
+function SubmitButton({ pending, busy, onClick }: { pending: number; busy: boolean; onClick: () => void }) {
+  return (
+    <button disabled={busy} onClick={onClick} className="btn-primary w-full !py-2.5 !text-base">
+      📨 Отправить на подтверждение ({pending} дн.)
+    </button>
   );
 }
 
