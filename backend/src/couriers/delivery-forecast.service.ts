@@ -8,12 +8,16 @@ import {
   buildForecast,
   courierHours,
   DayHours,
+  domFactors,
   forecastConfig,
   mergeHistory,
   pickVariant,
   scoreVariant,
   Variant,
+  VariantScore,
 } from './forecast';
+
+const ACCURACY_DAYS = 56;
 
 const DEFAULT_TIMEZONE = 'Asia/Almaty';
 const HOUR = 3_600_000;
@@ -175,6 +179,18 @@ export class DeliveryForecastService {
     return days;
   }
 
+  /** Сверка тяжёлая (4 варианта × 56 дней) — раз в полчаса на заведение */
+  private readonly scoreCache = new Map<string, { at: number; value: { scores: VariantScore[]; best: VariantScore | null } }>();
+
+  private scored(tenantId: string, today: string, run: () => { scores: VariantScore[]; best: VariantScore | null }) {
+    const key = `${tenantId}:${today}`;
+    const hit = this.scoreCache.get(key);
+    if (hit && Date.now() - hit.at < 30 * 60_000) return hit.value;
+    const value = run();
+    this.scoreCache.set(key, { at: Date.now(), value });
+    return value;
+  }
+
   /**
    * Наши доставки по местным часам (заказы, которые возят наши курьеры).
    * `from` — первый полный день: в день запуска модуля заказов было меньше.
@@ -230,14 +246,19 @@ export class DeliveryForecastService {
     const ours = await this.ourHistory(tenantId, ctx.timezone, today);
     const merged = mergeHistory(poster, ours.days, ours.from, today);
     const variants: Variant[] = [
-      { name: 'ours', title: 'Наши доставки, с сезоном', history: merged.history, opts: {} },
-      { name: 'ours-flat', title: 'Наши доставки, без сезона', history: merged.history, opts: { season: false } },
-      { name: 'poster', title: 'Чеки Poster (как было)', history: poster, opts: {} },
+      { name: 'dom', title: 'Числа месяца + сезон', history: merged.history, opts: {}, dom: true },
+      { name: 'dom-flat', title: 'Числа месяца, без сезона', history: merged.history, opts: { season: false }, dom: true },
+      { name: 'ours', title: 'День зарплаты + сезон', history: merged.history, opts: {} },
+      { name: 'ours-flat', title: 'День зарплаты, без сезона', history: merged.history, opts: { season: false } },
     ];
-    const actual = new Map([...ours.days].filter(([d]) => !!ours.from && d >= ours.from));
-    const scores = variants.map((v) => scoreVariant(v, actual, today, 14, cfg, openHours));
-    const best = pickVariant(scores);
-    const chosen = variants.find((v) => v.name === best?.name) ?? (ours.from ? variants[0] : variants[2]);
+    // Сверяем за 8 недель — два полных месяца чисел, а не 14 дней (Дом,
+    // 11.12.2026). Факт — наши доставки, до их запуска — Poster в нашем масштабе
+    const { scores, best } = this.scored(tenantId, today, () => {
+      const scores = variants.map((v) => scoreVariant(v, merged.history, today, ACCURACY_DAYS, cfg, openHours));
+      return { scores, best: pickVariant(scores) };
+    });
+    const chosen = variants.find((v) => v.name === best?.name) ?? variants[0];
+    const chosenOpts = chosen.dom ? { ...chosen.opts, dom: domFactors(merged.history) } : chosen.opts;
 
     return {
       today,
@@ -253,7 +274,7 @@ export class DeliveryForecastService {
         variants: scores.map(({ table, ...s }) => s),
         days: scores.find((s) => s.name === chosen.name)?.table ?? [],
       },
-      days: buildForecast(chosen.history, today, days, cfg, openHours, chosen.opts),
+      days: buildForecast(chosen.history, today, days, cfg, openHours, chosenOpts),
     };
   }
 }

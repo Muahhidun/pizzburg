@@ -26,7 +26,10 @@ export interface ForecastConfig {
 }
 
 export const FORECAST_DEFAULTS: ForecastConfig = {
-  capacityPerHour: 2.2,
+  // На средний час, без запаса: пусть курьера чуть не хватает — связка по
+  // два заказа почти не замедляет доставку, а курьеры не сидят без работы
+  // (Дом, 11.12.2026: «лучше 2 курьера и 3 заказа, чем 3 и 2»)
+  capacityPerHour: 2,
   paydays: [10],
   specialDays: {},
 };
@@ -56,6 +59,11 @@ export interface ForecastHour {
 export interface BuildOptions {
   /** Поправка на сезон по прошлому году (по умолчанию да) */
   season?: boolean;
+  /**
+   * Множители чисел месяца (индекс — число 1–31) вместо одного «дня
+   * зарплаты»: начало месяца тихое, с 10-го зарплаты, конец месяца — свой.
+   */
+  dom?: number[] | null;
 }
 
 export interface ForecastDay {
@@ -128,7 +136,13 @@ export function buildForecast(
     const plain = same.filter(
       (d) => !paydays.has(Number(d.slice(8, 10))) && !(d in cfg.specialDays),
     );
-    const base = median((plain.length >= 3 ? plain : same).map((d) => total(history.get(d)!)));
+    const dom = opts.dom ?? null;
+    const domOf = (ymd: string) => (dom ? dom[Number(ymd.slice(8, 10))] || 1 : 1);
+    // С числами месяца опорные дни приводим к «обычному» числу: иначе
+    // вторник, выпавший на 10-е, раздул бы все вторники
+    const base = dom
+      ? median(same.map((d) => total(history.get(d)!) / domOf(d)))
+      : median((plain.length >= 3 ? plain : same).map((d) => total(history.get(d)!)));
 
     // 2. Сезон: ±3 дня вокруг той же даты год назад против тех же «опорных» дней год назад
     const around = (ymd: string) =>
@@ -144,7 +158,7 @@ export function buildForecast(
         ? round2(clamp(mean(thenTarget) / mean(thenBase), 0.7, 1.5))
         : 1;
 
-    const payday = paydays.get(Number(date.slice(8, 10))) ?? 1;
+    const payday = dom ? round2(domOf(date)) : (paydays.get(Number(date.slice(8, 10))) ?? 1);
     const special = Number(cfg.specialDays[date]) > 0 ? Number(cfg.specialDays[date]) : 1;
     const expectedTotal = base * season * payday * special;
 
@@ -178,9 +192,9 @@ export function buildForecast(
       const expected = expectedTotal * share;
       // Запас на разброс: ≈ 4 из 5 таких часов не тяжелее (пуассоновский разброс)
       const busy = expected + 0.84 * Math.sqrt(expected);
-      // Округляем, а не вверх: на неделе 03–09.12 «вверх» давало лишнего
-      // курьера в тихие часы — по 1–1,5 ч без заказов (Дом, 11.12.2026)
-      const couriers = expected < 0.3 ? 0 : Math.max(1, Math.round(busy / cfg.capacityPerHour));
+      // На средний час и с округлением: на неделе 03–09.12 запас «вверх»
+      // давал лишнего курьера в тихие часы — по 1–1,5 ч без заказов
+      const couriers = expected < 0.3 ? 0 : Math.max(1, Math.round(expected / cfg.capacityPerHour));
       return { hour, expected: round1(expected), busy: round1(busy), couriers };
     });
 
@@ -249,7 +263,14 @@ export function mergeHistory(
   return { history, k, overlap };
 }
 
-export type Variant = { name: string; title: string; history: Map<string, DayHours>; opts: BuildOptions };
+export type Variant = {
+  name: string;
+  title: string;
+  history: Map<string, DayHours>;
+  opts: BuildOptions;
+  /** Множители чисел месяца считать по истории до дня прогноза */
+  dom?: boolean;
+};
 
 export type AccuracyDay = { date: string; actual: number; forecast: number; hourErr: number };
 
@@ -276,7 +297,8 @@ export function scoreVariant(
     if (!fact) continue;
     const before = new Map([...v.history].filter(([d]) => d < date));
     if (before.size < 14) continue;
-    const [f] = buildForecast(before, date, 1, cfg, openHours, v.opts);
+    const opts = v.dom ? { ...v.opts, dom: domFactors(before) } : v.opts;
+    const [f] = buildForecast(before, date, 1, cfg, openHours, opts);
     const open = openHours(date);
     const hrs = f.hours.filter((h) => (open ? open[h.hour] : h.expected > 0 || fact[h.hour] > 0));
     const hourErr = hrs.length ? mean(hrs.map((h) => Math.abs(h.expected - fact[h.hour]))) : 0;
@@ -290,6 +312,32 @@ export function scoreVariant(
     hourErr: round2(mean(table.map((t) => t.hourErr))),
     table,
   };
+}
+
+/**
+ * Множители чисел месяца по истории (Дом, 11.12.2026): как день N обычно
+ * отличается от средних 4 недель вокруг него. Средние 4 недель убирают
+ * сезон и рост, а день недели за год выпадает на N по-разному и гасится.
+ * Мало примеров — множитель тянем к 1: одна случайная пятница не правило.
+ */
+export function domFactors(history: Map<string, DayHours>): number[] {
+  const totals = new Map([...history].map(([d, h]) => [d, total(h)]));
+  const byDay: number[][] = Array.from({ length: 32 }, () => []);
+  for (const [d, t] of totals) {
+    const win: number[] = [];
+    for (let n = -14; n <= 13; n++) {
+      const v = totals.get(addDaysYmd(d, n));
+      if (v !== undefined) win.push(v);
+    }
+    const avg = mean(win);
+    if (win.length < 20 || avg <= 0) continue;
+    byDay[Number(d.slice(8, 10))].push(t / avg);
+  }
+  return byDay.map((r, day) => {
+    if (day === 0 || r.length < 3) return 1;
+    const m = median(r);
+    return round2(clamp(1 + ((m - 1) * r.length) / (r.length + 3), 0.7, 1.6));
+  });
 }
 
 /** Лучший вариант — с меньшей ошибкой по часам; без данных — первый */

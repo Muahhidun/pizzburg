@@ -114,7 +114,7 @@ test('доставки в 9:00 из истории не дают курьеро�
   assert.ok(Math.abs(sum - 20) < 0.5, `сумма ${sum}`);
 });
 
-import { mergeHistory, pickVariant, scoreVariant } from '../src/couriers/forecast';
+import { domFactors, FORECAST_DEFAULTS, mergeHistory, pickVariant, scoreVariant } from '../src/couriers/forecast';
 
 const flatDay = (perHour: number) => {
   const h = new Array(24).fill(0);
@@ -154,9 +154,33 @@ test('точность: прогноз дня строится только по
   assert.equal(pickVariant([{ ...good, days: 3 }]), null);
 });
 
-test('курьеров округляем, а не вверх: 2,05 → 2', () => {
-  const history = new Map(dates('2026-10-01', 70).map((d) => [d, flatDay(3)] as [string, number[]]));
-  const [day] = buildForecast(history, '2026-12-10', 1, { capacityPerHour: 2.2, paydays: [], specialDays: {} });
-  // 3 заказа в час → «нагруженный» 4,5 → 2,05 курьера
-  assert.equal(day.hours[12].couriers, 2);
+test('курьеров — на средний час, чуть с недостатком: связка по два нормальна', () => {
+  const at = (perHour: number) => {
+    const history = new Map(dates('2026-10-01', 70).map((d) => [d, flatDay(perHour)] as [string, number[]]));
+    return buildForecast(history, '2026-12-10', 1, FORECAST_DEFAULTS)[0].hours[12].couriers;
+  };
+  assert.equal(FORECAST_DEFAULTS.capacityPerHour, 2);
+  assert.equal(at(2), 1);
+  assert.equal(at(3), 2); // «лучше 2 курьера и 3 заказа»
+  assert.equal(at(5), 3);
+  assert.equal(at(9), 5);
+});
+
+test('числа месяца: 10-го больше, начало месяца тише, мало примеров — ближе к 1', () => {
+  const history = new Map<string, number[]>();
+  for (let i = 0; i < 300; i++) {
+    const d = addDaysYmd('2026-01-01', i);
+    const n = Number(d.slice(8, 10));
+    history.set(d, flatDay(n === 10 ? 6 : n <= 5 ? 3 : 4));
+  }
+  const f = domFactors(history);
+  assert.ok(f[10] > 1.3, `10-е: ${f[10]}`);
+  assert.ok(f[3] < 0.85, `3-е: ${f[3]}`);
+  assert.ok(Math.abs(f[20] - 1.05) < 0.1, `20-е: ${f[20]}`);
+  // Прогноз на 10-е и на 3-е: опорные дни приведены к обычному числу
+  const [ten] = buildForecast(history, '2026-11-10', 1, FORECAST_DEFAULTS, () => null, { dom: f, season: false });
+  const [three] = buildForecast(history, '2026-11-03', 1, FORECAST_DEFAULTS, () => null, { dom: f, season: false });
+  assert.ok(ten.expectedTotal > three.expectedTotal * 1.6, `${ten.expectedTotal} / ${three.expectedTotal}`);
+  // Истории мало — множители 1
+  assert.deepEqual(new Set(domFactors(new Map([...history].slice(0, 40)))), new Set([1]));
 });

@@ -107,8 +107,9 @@ export default function ForecastPage() {
       <h1 className="text-2xl font-bold">Прогноз курьеров</h1>
       <p className="mt-1 text-sm text-neutral-500">
         Сколько курьеров нужно в каждый час на неделю вперёд. Считается по доставкам наших курьеров (до
-        их запуска — по Poster): последние 6 таких же дней недели, поправка на сезон и дни зарплаты. Курьеров — с запасом на
-        нагруженный час, {data?.config.capacityPerHour ?? 2.2} доставки в час на курьера.
+        их запуска — по Poster): последние 6 таких же дней недели, числа месяца (зарплаты, начало и конец месяца) и
+        сезон. Курьеров — на средний час, {data?.config.capacityPerHour ?? 2} доставки в час на курьера: пусть курьера
+        чуть не хватает — связка по два заказа нормальна, а без работы никто не сидит.
       </p>
 
       {error && <p className="mt-4 rounded-lg bg-rose-500/10 p-3 text-sm text-rose-600">{error}</p>}
@@ -212,12 +213,13 @@ export default function ForecastPage() {
 /** Прогноз против факта за 14 дней: система берёт самый точный вариант */
 function AccuracyBlock({ a }: { a: Accuracy }) {
   const best = a.variants.find((v) => v.name === a.chosen);
+  const days = a.days.slice(-28);
   return (
     <section className="mt-6">
       <h2 className="text-lg font-semibold">Точность прогноза</h2>
       <p className="mt-1 text-sm text-neutral-500">
-        Каждый день система строит прогноз на прошедшие 14 дней — только по тому, что было известно до них, —
-        и сравнивает с доставками наших курьеров. Берёт вариант с меньшей ошибкой по часам.
+        Каждый день система строит прогноз на прошедшие 8 недель — только по тому, что было известно до каждого
+        дня, — и сравнивает с фактом. Берёт вариант с меньшей ошибкой по часам. Ниже — последние 4 недели.
         {best && (
           <>
             {' '}
@@ -241,7 +243,7 @@ function AccuracyBlock({ a }: { a: Accuracy }) {
           <thead>
             <tr className="text-neutral-500">
               <th className="px-2 py-1.5 text-left font-medium">День</th>
-              {a.days.map((d) => (
+              {days.map((d) => (
                 <th key={d.date} className="px-1 py-1.5 font-medium">
                   {WD[new Date(`${d.date}T00:00:00Z`).getUTCDay()]} {dm(d.date)}
                 </th>
@@ -251,13 +253,13 @@ function AccuracyBlock({ a }: { a: Accuracy }) {
           <tbody>
             <tr>
               <td className="px-2 py-1 text-left text-neutral-500">Прогноз</td>
-              {a.days.map((d) => (
+              {days.map((d) => (
                 <td key={d.date} className="px-1 py-1">{d.forecast}</td>
               ))}
             </tr>
             <tr>
               <td className="px-2 py-1 text-left text-neutral-500">Факт</td>
-              {a.days.map((d) => {
+              {days.map((d) => {
                 const off = d.actual > 0 ? Math.abs(d.forecast - d.actual) / d.actual : 0;
                 return (
                   <td key={d.date} className={`px-1 py-1 font-semibold ${off > 0.25 ? 'text-rose-600' : ''}`}>
