@@ -11,7 +11,7 @@ Cloudflare R2 и Railway staging, `docs/LOYALTY.md` — правила и про
 собственного кэшбэка.
 Подключение уведомлений описано в `docs/FCM_SETUP.md`.
 
-## Сайт в поиске Google (11.12.2026, ветка, не выложено)
+## Сайт в поиске Google (11.12.2026, выложено)
 
 - Search Console за ноябрь: 100 кликов, 3,82 тыс. показов, почти все по
   запросам «пиццбург». 03.12 — «Страница является копией» для части адресов.
@@ -32,7 +32,12 @@ Cloudflare R2 и Railway staging, `docs/LOYALTY.md` — правила и про
   (`pageTitle` в `mobile/lib/utils/page_chrome*.dart`), в приложении для
   телефона — «PizzBurg», как раньше. `lang` Flutter тоже меняет (по языку
   браузера), но Google язык по нему не определяет — не трогали.
-- После выкладки отправить sitemap в Search Console.
+- Выложено 11.12 (PR #2, main `25b9b81`; Railway `web`, выкладка
+  `c402171f`, прошлая — `f2f3e33e` от 04.12 для отката). На живом
+  pizzburg.kz, www и new проверены заголовок, описание, canonical,
+  Restaurant, robots.txt, sitemap.xml и 301 со старых адресов.
+- Осталось (Дом): в Search Console отправить
+  `https://pizzburg.kz/sitemap.xml` и запросить индексирование главной.
 
 ## Двойная отправка заказа в кассу (08.12.2026)
 
