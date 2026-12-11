@@ -110,7 +110,7 @@ test('SITE_URL с путём не принимается', async () => {
 const CONTACTS = {
   name: 'Demo',
   phone: '+7 700 123 45 67',
-  hours: 'Режим работы: ежедневно с 10:00 до 21:00',
+  hours: 'ежедневно с 10:00 до 21:00',
   address: 'Город, Улица <1>',
   lat: 51.7,
   lng: 75.3,
@@ -137,7 +137,7 @@ test('контакты попадают в текст и в разметку Res
   assert.match(html, /<h2>Контакты<\/h2>/);
   assert.match(html, /Адрес: Город, Улица &lt;1&gt;/);
   assert.match(html, /<a href="tel:\+77001234567">\+7 700 123 45 67<\/a>/);
-  assert.match(html, /ежедневно с 10:00 до 21:00/);
+  assert.match(html, /<p>Режим работы: ежедневно с 10:00 до 21:00<\/p>/);
   const ld = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
   assert.equal(ld.telephone, '+7 700 123 45 67');
   assert.deepEqual(ld.address, {

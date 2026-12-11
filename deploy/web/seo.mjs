@@ -153,7 +153,9 @@ export function renderContacts(contacts) {
     const href = contacts.phone.replace(/[^+\d]/g, '');
     rows.push(`<p>Телефон: <a href="tel:${escapeHtml(href)}">${escapeHtml(contacts.phone)}</a></p>`);
   }
-  if (contacts.hours) rows.push(`<p>${escapeHtml(contacts.hours)}</p>`);
+  // В настройках часы без подписи («ежедневно с 10:00 до 21:20»), как и на
+  // странице поддержки, — подпись добавляем здесь.
+  if (contacts.hours) rows.push(`<p>Режим работы: ${escapeHtml(contacts.hours)}</p>`);
   return `    <section id="contacts">\n      <h2>Контакты</h2>\n      ${rows.join('\n      ')}\n    </section>`;
 }
 
