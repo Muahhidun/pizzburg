@@ -3,6 +3,11 @@
 	encode gzip zstd
 	@nocache path / /index.html /flutter_bootstrap.js /flutter_service_worker.js /version.json /manifest.json /main.dart.js /main.dart.mjs /main.dart.wasm /assets/*
 	header @nocache Cache-Control "no-cache"
+	# Адреса старой витрины (SmartPicasso/FoodPicasso) ещё в индексе Google.
+	# У нас один адрес, и все они открывали ту же главную — Google считал их
+	# копиями. Постоянный редирект склеивает их с главной.
+	@legacy path /s /s/* /promotions /promotions/*
+	redir @legacy / 301
 	try_files {path} /index.html
 	file_server
 }
