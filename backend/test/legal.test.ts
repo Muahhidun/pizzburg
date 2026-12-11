@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LegalService } from '../src/legal/legal.service';
-import { renderSupportPage } from '../src/legal/legal.controller';
+import { publicContacts, renderSupportPage } from '../src/legal/legal.controller';
 
 /** Заглушка Prisma: нужен только currentVersions для pendingConsent */
 function serviceWith(current: Record<string, number>) {
@@ -65,4 +65,34 @@ test('страница поддержки показывает контакты 
   assert.match(html, /subject=%D0%A3%D0%B4%D0%B0%D0%BB%D0%B5%D0%BD%D0%B8%D0%B5/);
   assert.match(html, /Улица &lt;1&gt;/);
   assert.doesNotMatch(html, /<One>/);
+});
+
+test('контакты для сайта без почты, пустые поля — null', () => {
+  assert.deepEqual(
+    publicContacts({
+      name: 'Cafe',
+      phone: '+7 700 123 45 67',
+      email: 'help@example.kz',
+      hours: 'ежедневно с 10:00 до 22:00',
+      address: 'Улица 1',
+      lat: 51.72,
+      lng: 75.32,
+    }),
+    {
+      name: 'Cafe',
+      phone: '+7 700 123 45 67',
+      hours: 'ежедневно с 10:00 до 22:00',
+      address: 'Улица 1',
+      lat: 51.72,
+      lng: 75.32,
+    },
+  );
+  assert.deepEqual(publicContacts({ name: 'Cafe', lat: Number.NaN }), {
+    name: 'Cafe',
+    phone: null,
+    hours: null,
+    address: null,
+    lat: null,
+    lng: null,
+  });
 });
