@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { run, transformIndexHtml, menuSections, buildDescription } from './seo.mjs';
+import { run, transformIndexHtml, menuSections, buildDescription, normalizeContacts } from './seo.mjs';
 
 const FLUTTER_INDEX = `<!DOCTYPE html><html><head>
   <base href="/">
@@ -89,7 +89,7 @@ test('run пишет index.html, robots.txt и sitemap.xml', async () => {
     { SITE_URL: 'https://demo.kz/', MENU_FILE: menuFile, SEO_TITLE: 'Demo' },
     new Date('2026-12-11T05:00:00Z'),
   );
-  assert.deepEqual(result, { categories: 2, items: 3 });
+  assert.deepEqual(result, { categories: 2, items: 3, contacts: false });
   assert.equal(
     await readFile(path.join(dir, 'robots.txt'), 'utf8'),
     'User-agent: *\nAllow: /\n\nSitemap: https://demo.kz/sitemap.xml\n',
@@ -105,4 +105,65 @@ test('SITE_URL с путём не принимается', async () => {
     run('/tmp', { SITE_URL: 'https://demo.kz/menu', MENU_FILE: 'x', SEO_TITLE: 'x' }),
     /только домен/,
   );
+});
+
+const CONTACTS = {
+  name: 'Demo',
+  phone: '+7 700 123 45 67',
+  hours: 'Режим работы: ежедневно с 10:00 до 21:00',
+  address: 'Город, Улица <1>',
+  lat: 51.7,
+  lng: 75.3,
+};
+
+test('контакты: пустые поля отбрасываются, без адреса, телефона и часов — null', () => {
+  assert.equal(normalizeContacts({ phone: ' ', lat: 1, lng: 2 }), null);
+  assert.equal(normalizeContacts(null), null);
+  assert.deepEqual(normalizeContacts({ phone: '+7 1', lat: Number.NaN }), {
+    phone: '+7 1',
+    hours: null,
+    address: null,
+    lat: null,
+    lng: null,
+  });
+});
+
+test('контакты попадают в текст и в разметку Restaurant', () => {
+  const html = transformIndexHtml(FLUTTER_INDEX, {
+    ...OPTIONS,
+    contacts: normalizeContacts(CONTACTS),
+    city: 'Город',
+  });
+  assert.match(html, /<h2>Контакты<\/h2>/);
+  assert.match(html, /Адрес: Город, Улица &lt;1&gt;/);
+  assert.match(html, /<a href="tel:\+77001234567">\+7 700 123 45 67<\/a>/);
+  assert.match(html, /ежедневно с 10:00 до 21:00/);
+  const ld = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
+  assert.equal(ld.telephone, '+7 700 123 45 67');
+  assert.deepEqual(ld.address, {
+    '@type': 'PostalAddress',
+    streetAddress: 'Город, Улица <1>',
+    addressLocality: 'Город',
+    addressCountry: 'KZ',
+  });
+  assert.deepEqual(ld.geo, { '@type': 'GeoCoordinates', latitude: 51.7, longitude: 75.3 });
+  // контакты идут до меню
+  assert.ok(html.indexOf('Контакты') < html.indexOf('<h2>Курочка</h2>'));
+});
+
+test('run берёт контакты из CONTACTS_FILE', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'seo-'));
+  const menuFile = path.join(dir, 'menu.json');
+  const contactsFile = path.join(dir, 'contacts.json');
+  await writeFile(menuFile, JSON.stringify(MENU));
+  await writeFile(contactsFile, JSON.stringify(CONTACTS));
+  await writeFile(path.join(dir, 'index.html'), FLUTTER_INDEX);
+  const result = await run(dir, {
+    SITE_URL: 'https://demo.kz',
+    MENU_FILE: menuFile,
+    CONTACTS_FILE: contactsFile,
+    SEO_TITLE: 'Demo',
+  });
+  assert.equal(result.contacts, true);
+  assert.match(await readFile(path.join(dir, 'index.html'), 'utf8'), /"telephone": "\+7 700 123 45 67"/);
 });

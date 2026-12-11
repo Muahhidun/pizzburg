@@ -13,7 +13,9 @@
 //   - текстовое меню в <body> (категории, блюда, описания). Пока грузится
 //     приложение, это запасная страница; потом её закрывает flutter-view,
 //     а для экранных дикторов она скрывается (у Flutter своя семантика);
-//   - robots.txt со ссылкой на карту сайта и sitemap.xml.
+//   - robots.txt со ссылкой на карту сайта и sitemap.xml;
+//   - адрес, телефон и часы работы из `GET {API_URL}/legal/{TENANT}/support`
+//     (те же, что на странице поддержки) — в текст и в разметку.
 //
 // Меню берётся из публичного API (`GET {API_URL}/menu/{TENANT}`) на
 // момент сборки. Цены в текст не пишем: они меняются чаще, чем выкладка.
@@ -23,7 +25,8 @@
 //   SITE_URL=https://pizzburg.kz API_URL=https://api.pizzburg.kz TENANT=pizzburg \
 //   SEO_TITLE='…' SEO_DESCRIPTION='…' node deploy/web/seo.mjs mobile/build/web
 //
-// MENU_FILE=путь.json вместо API — для проверки без сети.
+// MENU_FILE=путь.json и CONTACTS_FILE=путь.json вместо API — для проверки
+// без сети. SEO_CITY — город для разметки адреса (необязательно).
 
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -85,13 +88,48 @@ function jsonForScript(value) {
     .replace(/&/g, '\\u0026');
 }
 
-export function structuredData({ name, siteUrl, description, sections }) {
+/** Контакты из API: только непустые строки и настоящие координаты. */
+export function normalizeContacts(raw) {
+  const text = (v) => (typeof v === 'string' && v.trim() ? clean(v) : null);
+  const coord = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const contacts = {
+    phone: text(raw?.phone),
+    hours: text(raw?.hours),
+    address: text(raw?.address),
+    lat: coord(raw?.lat),
+    lng: coord(raw?.lng),
+  };
+  return contacts.phone || contacts.hours || contacts.address ? contacts : null;
+}
+
+function contactData(contacts, city) {
+  if (!contacts) return {};
+  return {
+    ...(contacts.phone ? { telephone: contacts.phone } : {}),
+    ...(contacts.address
+      ? {
+          address: {
+            '@type': 'PostalAddress',
+            streetAddress: contacts.address,
+            ...(city ? { addressLocality: city } : {}),
+            addressCountry: 'KZ',
+          },
+        }
+      : {}),
+    ...(contacts.lat !== null && contacts.lng !== null
+      ? { geo: { '@type': 'GeoCoordinates', latitude: contacts.lat, longitude: contacts.lng } }
+      : {}),
+  };
+}
+
+export function structuredData({ name, siteUrl, description, sections, contacts = null, city = '' }) {
   return {
     '@context': 'https://schema.org',
     '@type': 'Restaurant',
     name,
     url: siteUrl,
     description,
+    ...contactData(contacts, city),
     hasMenu: {
       '@type': 'Menu',
       hasMenuSection: sections.map((section) => ({
@@ -107,7 +145,19 @@ export function structuredData({ name, siteUrl, description, sections }) {
   };
 }
 
-export function renderMenuBlock({ heading, intro, sections }) {
+export function renderContacts(contacts) {
+  if (!contacts) return '';
+  const rows = [];
+  if (contacts.address) rows.push(`<p>Адрес: ${escapeHtml(contacts.address)}</p>`);
+  if (contacts.phone) {
+    const href = contacts.phone.replace(/[^+\d]/g, '');
+    rows.push(`<p>Телефон: <a href="tel:${escapeHtml(href)}">${escapeHtml(contacts.phone)}</a></p>`);
+  }
+  if (contacts.hours) rows.push(`<p>${escapeHtml(contacts.hours)}</p>`);
+  return `    <section id="contacts">\n      <h2>Контакты</h2>\n      ${rows.join('\n      ')}\n    </section>`;
+}
+
+export function renderMenuBlock({ heading, intro, sections, contacts = null }) {
   const parts = sections.map((section) => {
     const items = section.items
       .map(
@@ -122,7 +172,7 @@ export function renderMenuBlock({ heading, intro, sections }) {
   return `<main id="seo-menu">
     <h1>${escapeHtml(heading)}</h1>
     <p>${escapeHtml(intro)}</p>
-${parts.join('\n')}
+${[renderContacts(contacts), ...parts].filter(Boolean).join('\n')}
   </main>`;
 }
 
@@ -164,7 +214,7 @@ function replaceOnce(html, pattern, replacement, what) {
 }
 
 export function transformIndexHtml(html, options) {
-  const { siteUrl, title, description, heading, sections, siteName } = options;
+  const { siteUrl, title, description, heading, sections, siteName, contacts = null, city = '' } = options;
   const canonical = `${siteUrl}/`;
   if (html.includes('id="seo-menu"')) {
     throw new Error('index.html уже обработан: скрипт запускается один раз на свежую сборку');
@@ -189,13 +239,13 @@ export function transformIndexHtml(html, options) {
     `<meta property="og:description" content="${escapeHtml(description)}">`,
     `<meta property="og:url" content="${escapeHtml(canonical)}">`,
     `<script type="application/ld+json">\n${jsonForScript(
-      structuredData({ name: siteName, siteUrl: canonical, description, sections }),
+      structuredData({ name: siteName, siteUrl: canonical, description, sections, contacts, city }),
     )}\n  </script>`,
     SEO_STYLE,
   ].join('\n  ');
   out = replaceOnce(out, /<\/head>/i, `  ${head}\n</head>`, '</head>');
 
-  const body = `${renderMenuBlock({ heading, intro: description, sections })}\n  ${SEO_SCRIPT}`;
+  const body = `${renderMenuBlock({ heading, intro: description, sections, contacts })}\n  ${SEO_SCRIPT}`;
   out = replaceOnce(out, /<body([^>]*)>/i, `<body$1>\n  ${body}`, '<body>');
   return out;
 }
@@ -223,6 +273,24 @@ async function loadMenu({ menuFile, apiUrl, tenant }) {
   return response.json();
 }
 
+/**
+ * Контакты не обязательны: без них сайт соберётся, но в консоли будет
+ * предупреждение — выкладывать так стоит, только если это осознанно.
+ */
+async function loadContacts({ contactsFile, apiUrl, tenant }) {
+  try {
+    if (contactsFile) return normalizeContacts(JSON.parse(await readFile(contactsFile, 'utf8')));
+    if (!apiUrl || !tenant) return null;
+    const url = `${apiUrl.replace(/\/+$/, '')}/legal/${encodeURIComponent(tenant)}/support`;
+    const response = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error(`${url} → ${response.status}`);
+    return normalizeContacts(await response.json());
+  } catch (error) {
+    console.warn(`SEO: контакты не загрузились (${error.message}), сайт соберётся без них`);
+    return null;
+  }
+}
+
 function required(env, name) {
   const value = clean(env[name]);
   if (!value) throw new Error(`Не задан ${name}`);
@@ -241,6 +309,13 @@ export async function run(siteDir, env = process.env, now = new Date()) {
     apiUrl: menuFile ? '' : required(env, 'API_URL'),
     tenant: menuFile ? '' : required(env, 'TENANT'),
   });
+  const contactsFile = clean(env.CONTACTS_FILE);
+  const contacts = await loadContacts({
+    contactsFile,
+    apiUrl: contactsFile || menuFile ? '' : clean(env.API_URL),
+    tenant: clean(env.TENANT),
+  });
+  const city = clean(env.SEO_CITY);
   const sections = menuSections(menu);
   if (sections.length === 0) throw new Error('В меню нет ни одной категории с позициями');
 
@@ -253,19 +328,21 @@ export async function run(siteDir, env = process.env, now = new Date()) {
   const html = await readFile(indexPath, 'utf8');
   await writeFile(
     indexPath,
-    transformIndexHtml(html, { siteUrl, title, description, heading, sections, siteName }),
+    transformIndexHtml(html, { siteUrl, title, description, heading, sections, siteName, contacts, city }),
   );
   await writeFile(path.join(siteDir, 'robots.txt'), renderRobots(siteUrl));
   await writeFile(path.join(siteDir, 'sitemap.xml'), renderSitemap(siteUrl, now.toISOString().slice(0, 10)));
 
   const items = sections.reduce((sum, s) => sum + s.items.length, 0);
-  return { categories: sections.length, items };
+  return { categories: sections.length, items, contacts: Boolean(contacts) };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   run(process.argv[2])
-    .then(({ categories, items }) => {
-      console.log(`SEO: ${categories} категорий, ${items} позиций; index.html, robots.txt, sitemap.xml готовы`);
+    .then(({ categories, items, contacts }) => {
+      console.log(
+        `SEO: ${categories} категорий, ${items} позиций, контакты ${contacts ? 'есть' : 'НЕТ'}; index.html, robots.txt, sitemap.xml готовы`,
+      );
     })
     .catch((error) => {
       console.error(`SEO: ${error.message}`);

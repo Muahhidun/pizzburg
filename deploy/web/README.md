@@ -7,6 +7,7 @@ cd mobile && flutter build web --release --dart-define=API_URL=https://api.pizzb
 SITE_URL=https://pizzburg.kz API_URL=https://api.pizzburg.kz TENANT=pizzburg \
   SEO_TITLE='PizzBurg — доставка пиццы, бургеров и курочки в Экибастузе' \
   SEO_HEADING='Доставка PizzBurg в Экибастузе' \
+  SEO_CITY='Экибастуз' \
   SEO_DESCRIPTION='Пицца, бургеры, курочка и сеты с доставкой по Экибастузу. Закажите на сайте или в приложении PizzBurg.' \
   node ../deploy/web/seo.mjs build/web
 D=$(mktemp -d) && cp ../deploy/web/Caddyfile ../deploy/web/Dockerfile $D/ && cp -R build/web $D/site
@@ -28,6 +29,12 @@ Flutter рисует сайт на canvas, и без этого шага Google 
   пока грузится приложение, это запасная страница, потом её закрывает
   `flutter-view`. Цен в тексте нет — они меняются чаще выкладок;
 - `robots.txt` и `sitemap.xml`.
+- адрес, телефон и часы работы из `GET {API_URL}/legal/{TENANT}/support`
+  (те же, что на странице поддержки, без почты) — блоком «Контакты» и в
+  разметку `Restaurant` (`telephone`, `address`, `geo`). Меняются в
+  настройках заведения (`settings.support`, адрес и координаты точки).
+  Если запрос не прошёл, сайт соберётся без контактов, а скрипт напишет
+  «контакты НЕТ» — выкладывать так не стоит.
 
 Меню берётся из `GET {API_URL}/menu/{TENANT}` в момент сборки, поэтому
 новые блюда попадут в текст для Google со следующей выкладкой.

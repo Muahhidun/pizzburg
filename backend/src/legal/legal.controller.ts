@@ -38,6 +38,18 @@ export class LegalController {
     return { documents: await this.legal.current(await this.tenantId(slug)) };
   }
 
+  /**
+   * Контакты заведения для витрины: сайт при сборке пишет их на главную
+   * и в разметку для Google. Те же данные, что на странице поддержки,
+   * но без почты — сайту она не нужна. Объявлен раньше `:type`, иначе
+   * «support» ушёл бы туда и получил 404.
+   */
+  @Get(':tenantSlug/support')
+  @Header('Cache-Control', 'public, max-age=600')
+  async support(@Param('tenantSlug') slug: string) {
+    return publicContacts(await this.supportData(slug));
+  }
+
   @Get(':tenantSlug/:type')
   async one(@Param('tenantSlug') slug: string, @Param('type') type: string) {
     const upper = type.toUpperCase();
@@ -67,6 +79,10 @@ export class LegalController {
   @Header('Content-Type', 'text/html; charset=utf-8')
   @Header('Cache-Control', 'public, max-age=600')
   async supportPage(@Param('tenantSlug') slug: string) {
+    return renderSupportPage(await this.supportData(slug));
+  }
+
+  private async supportData(slug: string): Promise<SupportPageData> {
     const tenant = await this.prisma.tenant.findUnique({
       where: { slug },
       select: {
@@ -76,7 +92,7 @@ export class LegalController {
           where: { isActive: true },
           orderBy: { id: 'asc' },
           take: 1,
-          select: { address: true },
+          select: { address: true, lat: true, lng: true },
         },
       },
     });
@@ -84,13 +100,16 @@ export class LegalController {
 
     const settings = (tenant.settings ?? {}) as Record<string, unknown>;
     const support = (settings.support ?? {}) as Record<string, unknown>;
-    return renderSupportPage({
+    const venue = tenant.venues[0];
+    return {
       name: tenant.name,
       phone: stringSetting(support.phone),
       email: stringSetting(support.email),
       hours: stringSetting(support.hours),
-      address: tenant.venues[0]?.address,
-    });
+      address: stringSetting(venue?.address),
+      lat: venue?.lat ?? undefined,
+      lng: venue?.lng ?? undefined,
+    };
   }
 
   /**
@@ -178,6 +197,21 @@ export interface SupportPageData {
   email?: string;
   hours?: string;
   address?: string;
+  lat?: number;
+  lng?: number;
+}
+
+/** Публичные контакты для сайта: всё со страницы поддержки, кроме почты. */
+export function publicContacts(data: SupportPageData) {
+  const coord = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return {
+    name: data.name,
+    phone: data.phone ?? null,
+    hours: data.hours ?? null,
+    address: data.address ?? null,
+    lat: coord(data.lat),
+    lng: coord(data.lng),
+  };
 }
 
 export function renderSupportPage(data: SupportPageData) {
