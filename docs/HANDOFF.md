@@ -21,9 +21,17 @@ Cloudflare R2 и Railway staging, `docs/LOYALTY.md` — правила и про
   городом, canonical, Open Graph, schema.org Restaurant с меню, текстовое
   меню в body, robots.txt и sitemap.xml. Тест `deploy/web/seo.test.mjs`.
 - `Caddyfile`: 301 со старых `/s/…` и `/promotions` на главную.
-- Не проверено в браузере на настоящей сборке (здесь нет Flutter): перед
-  выкладкой открыть сайт и убедиться, что текстовое меню видно только пока
-  грузится приложение, а потом его закрывает приложение.
+- Проверено 11.12 на настоящей сборке под Caddy с `deploy/web/Caddyfile`:
+  текстовое меню видно только до запуска приложения, потом его закрывает
+  `flutter-view` (меню получает `aria-hidden` и `inert`), страница не
+  прокручивается, прокрутка и нажатия в приложении работают; `robots.txt`
+  и `sitemap.xml` отдаются файлами; `/s/…` и `/promotions` — 301 на `/`.
+- Найдено при проверке: Flutter после запуска переписывал `document.title`
+  на «PizzBurg» из `MaterialApp`, а Google смотрит страницу после скриптов.
+  Теперь на сайте `MaterialApp.title` берётся из `index.html`
+  (`pageTitle` в `mobile/lib/utils/page_chrome*.dart`), в приложении для
+  телефона — «PizzBurg», как раньше. `lang` Flutter тоже меняет (по языку
+  браузера), но Google язык по нему не определяет — не трогали.
 - После выкладки отправить sitemap в Search Console.
 
 ## Двойная отправка заказа в кассу (08.12.2026)

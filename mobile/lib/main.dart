@@ -241,7 +241,8 @@ class PizzBurgApp extends StatelessWidget {
     return MaterialApp(
       navigatorKey: _navigatorKey,
       scaffoldMessengerKey: _messengerKey,
-      title: 'PizzBurg',
+      // На сайте — заголовок из index.html (с городом, для поиска)
+      title: pageTitle('PizzBurg'),
       // В браузере отсюда берётся theme-color — цвет полос Safari до iOS 26
       color: page,
       debugShowCheckedModeBanner: false,
