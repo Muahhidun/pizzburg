@@ -209,7 +209,13 @@ class _KaspiPaymentScreenState extends State<KaspiPaymentScreen>
     _leaving = true;
     _stopCountdown();
     final auth = context.read<AuthState>();
-    if (auth.isAuthenticated) await auth.refresh();
+    // Профиль обновляем «заодно»: без сети это не повод держать человека
+    // на экране оплаты, когда деньги уже ушли.
+    if (auth.isAuthenticated) {
+      try {
+        await auth.refresh();
+      } catch (_) {}
+    }
     if (!mounted) return;
     AppShell.showMenu();
     Navigator.pushAndRemoveUntil(

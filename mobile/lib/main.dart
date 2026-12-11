@@ -7,6 +7,7 @@ import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'api/api_client.dart';
 import 'state/cart.dart';
@@ -181,9 +182,21 @@ Future<void> _startCrashReports() async {
     if (Firebase.apps.isEmpty) await Firebase.initializeApp();
     final crashlytics = FirebaseCrashlytics.instance;
     await crashlytics.setCrashlyticsCollectionEnabled(kReleaseMode);
-    FlutterError.onError = crashlytics.recordFlutterFatalError;
+    FlutterError.onError = (details) {
+      // Картинка не скачалась из-за сети — это не падение: на экране
+      // заглушка, приложение работает. Пишем как нефатальную, иначе
+      // каждый обрыв связи в лифте выглядит в отчётах как вылет.
+      if (details.library == 'image resource service') {
+        crashlytics.recordFlutterError(details);
+        return;
+      }
+      crashlytics.recordFlutterFatalError(details);
+    };
     PlatformDispatcher.instance.onError = (error, stack) {
-      crashlytics.recordError(error, stack, fatal: true);
+      // Нет сети или сервер не ответил вовремя — тоже не падение.
+      final network =
+          error is http.ClientException || error is TimeoutException;
+      crashlytics.recordError(error, stack, fatal: !network);
       return true;
     };
   } catch (e) {

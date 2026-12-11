@@ -661,7 +661,13 @@ class _MenuScreenState extends State<MenuScreen> {
         _rows.clear();
         _offsets.clear();
       });
-      final data = await fresh;
+      final _CatalogData data;
+      try {
+        data = await fresh;
+      } catch (_) {
+        // Каталог сам покажет экран «нет связи» с кнопкой повтора
+        return;
+      }
       if (!mounted) return;
       addresses = data.addresses;
       if (addresses.isEmpty) {
