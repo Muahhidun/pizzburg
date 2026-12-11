@@ -13,6 +13,7 @@ extension type _Document._(JSObject _) implements JSObject {
   external _NodeList querySelectorAll(String selector);
   external _Element createElement(String tag);
   external _Element? get head;
+  external String get title;
 }
 
 extension type _NodeList._(JSObject _) implements JSObject {
@@ -64,3 +65,14 @@ void _apply(String css) {
   }
   meta.setAttribute('content', css);
 }
+
+/// Заголовок вкладки, с которым пришла страница.
+///
+/// Flutter пишет в `document.title` заголовок `MaterialApp`, и Google,
+/// который запускает скрипты, видел бы короткое «PizzBurg» вместо
+/// заголовка с городом из `deploy/web/seo.mjs`. Читаем один раз, до того
+/// как Flutter его перепишет; пустой — значит, страница без SEO-шага.
+final String _initialTitle = _document.title.trim();
+
+String pageTitle(String fallback) =>
+    _initialTitle.isEmpty ? fallback : _initialTitle;

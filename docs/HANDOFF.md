@@ -11,6 +11,29 @@ Cloudflare R2 и Railway staging, `docs/LOYALTY.md` — правила и про
 собственного кэшбэка.
 Подключение уведомлений описано в `docs/FCM_SETUP.md`.
 
+## Сайт в поиске Google (11.12.2026, ветка, не выложено)
+
+- Search Console за ноябрь: 100 кликов, 3,82 тыс. показов, почти все по
+  запросам «пиццбург». 03.12 — «Страница является копией» для части адресов.
+  Причина: Flutter web отдаёт одну и ту же пустую оболочку на любой адрес,
+  а старые адреса витрины (`/s/kurochka_92`, `/promotions`) ещё в индексе.
+- `deploy/web/seo.mjs` после `flutter build web`: заголовок и описание с
+  городом, canonical, Open Graph, schema.org Restaurant с меню, текстовое
+  меню в body, robots.txt и sitemap.xml. Тест `deploy/web/seo.test.mjs`.
+- `Caddyfile`: 301 со старых `/s/…` и `/promotions` на главную.
+- Проверено 11.12 на настоящей сборке под Caddy с `deploy/web/Caddyfile`:
+  текстовое меню видно только до запуска приложения, потом его закрывает
+  `flutter-view` (меню получает `aria-hidden` и `inert`), страница не
+  прокручивается, прокрутка и нажатия в приложении работают; `robots.txt`
+  и `sitemap.xml` отдаются файлами; `/s/…` и `/promotions` — 301 на `/`.
+- Найдено при проверке: Flutter после запуска переписывал `document.title`
+  на «PizzBurg» из `MaterialApp`, а Google смотрит страницу после скриптов.
+  Теперь на сайте `MaterialApp.title` берётся из `index.html`
+  (`pageTitle` в `mobile/lib/utils/page_chrome*.dart`), в приложении для
+  телефона — «PizzBurg», как раньше. `lang` Flutter тоже меняет (по языку
+  браузера), но Google язык по нему не определяет — не трогали.
+- После выкладки отправить sitemap в Search Console.
+
 ## Двойная отправка заказа в кассу (08.12.2026)
 
 - Заказ №1035 ушёл в Poster дважды: два чека, две карточки в Telegram кассы,
