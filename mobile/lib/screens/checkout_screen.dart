@@ -377,7 +377,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
       Haptics.success();
       final auth = context.read<AuthState>();
-      if (auth.isAuthenticated) await auth.refresh();
+      // Заказ уже создан. Сбой обновления профиля не должен показать
+      // ошибку и оставить корзину — человек нажмёт ещё раз и получит дубль.
+      if (auth.isAuthenticated) {
+        try {
+          await auth.refresh();
+        } catch (_) {}
+      }
       if (!mounted) return;
       cart.clear();
       AppShell.showMenu();
