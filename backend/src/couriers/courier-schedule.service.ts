@@ -37,10 +37,16 @@ export const AUTO_WHO = 'Система';
 export const RELIABILITY_EVENT = 'RELIABILITY_WARN';
 /** Был в графике и за весь день не вышел */
 export const MISSED_EVENT = 'NO_SHOW_DAY';
+/** Курьеру ушло «через полчаса смена» */
+export const SOON_EVENT = 'SHIFT_SOON';
+/** За сколько минут до начала часов напоминаем о смене */
+export const SOON_MIN = 30;
 const CB_YES = 'sc:y:';
 const CB_NO = 'sc:n:';
 const CB_DAY_YES = 'sd:y:';
 const CB_DAY_NO = 'sd:n:';
+const CB_SOON_GO = 'ss:y:';
+const CB_SOON_NO = 'ss:n:';
 const CB_LATE_GO = 'sl:y:';
 const CB_LATE_NO = 'sl:n:';
 const CB_CORE_YES = 'cs:y:';
@@ -879,6 +885,64 @@ export class CourierScheduleService implements OnModuleInit {
     }
   }
 
+  // ─── Через полчаса смена (Дом, 12.12.2026) ─────────────────────────
+
+  /**
+   * Каждому в графике за полчаса до его часов: «Через полчаса смена» с
+   * «Еду» / «Сегодня не смогу». Кто уже на смене — не пишем.
+   */
+  @Cron('0 */5 * * * *')
+  async shiftSoon(now = new Date()) {
+    const tenants = await this.prisma.courierScheduleEntry.findMany({
+      where: { status: 'CONFIRMED', date: { gte: localYmd(new Date(now.getTime() - 86_400_000), 'UTC') } },
+      distinct: ['tenantId'],
+      select: { tenantId: true },
+    });
+    let sent = 0;
+    for (const { tenantId } of tenants) {
+      try {
+        const { timezone } = await this.tz(tenantId);
+        const today = localYmd(now, timezone);
+        const dayStart = localDayStartUtc(today, timezone);
+        const entries = await this.prisma.courierScheduleEntry.findMany({
+          where: { tenantId, date: today, status: 'CONFIRMED', dayAnswer: { not: 'NO' } },
+          include: { courier: { select: { telegramUserId: true } } },
+        });
+        for (const e of entries) {
+          const startAt = dayStart.getTime() + e.startHour * 3_600_000;
+          if (now.getTime() < startAt - SOON_MIN * 60_000 || now.getTime() >= startAt) continue;
+          const [seen, open] = await Promise.all([
+            this.prisma.deliveryTaskEvent.findFirst({
+              where: { tenantId, courierId: e.courierId, type: SOON_EVENT, at: { gte: dayStart } },
+              select: { id: true },
+            }),
+            this.prisma.courierShift.findFirst({ where: { courierId: e.courierId, endedAt: null }, select: { id: true } }),
+          ]);
+          if (seen || open) continue;
+          const { error } = await this.telegram.call(tenantId, 'sendMessage', {
+            chat_id: e.courier.telegramUserId,
+            parse_mode: 'HTML',
+            text: soonText(e.startHour, e.endHour),
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: '🛵 Еду', callback_data: `${CB_SOON_GO}${e.id}` }],
+                [{ text: '✖ Сегодня не смогу', callback_data: `${CB_SOON_NO}${e.id}` }],
+              ],
+            },
+          });
+          if (error) continue;
+          await this.prisma.deliveryTaskEvent.create({
+            data: { tenantId, courierId: e.courierId, type: SOON_EVENT, actor: 'SYSTEM', meta: { entryId: e.id } },
+          });
+          sent++;
+        }
+      } catch (err) {
+        this.logger.warn(`«Через полчаса смена»: ${err instanceof Error ? err.message : err}`);
+      }
+    }
+    return sent;
+  }
+
   // ─── Не пришёл ───────────────────────────────────────────────────
 
   /**
@@ -958,10 +1022,8 @@ export class CourierScheduleService implements OnModuleInit {
     await this.askTomorrow(false);
   }
 
-  @Cron('0 0 16 * * *', { timeZone: 'UTC' }) // 21:00 — кто не ответил
-  async eveningRemind() {
-    await this.askTomorrow(true);
-  }
+  // Повтор в 21:00 убран (Дом, 12.12.2026): через два часа после вопроса
+  // он мало что даёт — вместо него «через полчаса смена» в сам день
 
   /**
    * Всем в графике на завтра — «выходите?» с «Да / Нет, планы изменились»
@@ -1220,7 +1282,7 @@ export class CourierScheduleService implements OnModuleInit {
   }
 
   /** «Еду» / «Сегодня не смогу» на вопрос после опоздания */
-  private async onLateButton(tenantId: string, cb: TgCallbackQuery, going: boolean, entryId: string) {
+  private async onLateButton(tenantId: string, cb: TgCallbackQuery, going: boolean, entryId: string, soon = false) {
     const answer = (text: string, alert = false) =>
       this.telegram.call(tenantId, 'answerCallbackQuery', { callback_query_id: cb.id, text, show_alert: alert });
     const courier = await this.prisma.courier.findUnique({
@@ -1240,6 +1302,13 @@ export class CourierScheduleService implements OnModuleInit {
       if (going) {
         const e = await this.prisma.courierScheduleEntry.findFirst({ where: { id: entryId, tenantId, courierId: courier.id } });
         if (!e || e.status !== 'CONFIRMED') return answer('Эта запись уже не в графике', true);
+        if (soon) {
+          // До начала смены «еду» — норма, админов не дёргаем
+          if (!e.dayAnswer) await this.prisma.courierScheduleEntry.update({ where: { id: e.id }, data: { dayAnswer: 'YES' } });
+          await answer('Ждём вас!');
+          await edit(`🛵 <b>Ждём вас с ${e.startHour}:00!</b> Отметьтесь «Я на месте» у раздачи, как приедете.`);
+          return;
+        }
         await this.telegram.notify(tenantId, `🛵 <b>${esc(shortName(courier.fullName))} едет</b> — ответил, что скоро будет.`);
         await answer('Ждём вас!');
         await edit('🛵 <b>Ждём вас!</b> Отметьтесь «Я на месте» у раздачи, как приедете.');
@@ -1474,6 +1543,10 @@ export class CourierScheduleService implements OnModuleInit {
     const cb = update.callback_query;
     const data = cb?.data ?? '';
     if (!cb) return false;
+    if (data.startsWith(CB_SOON_GO) || data.startsWith(CB_SOON_NO)) {
+      await this.onLateButton(tenantId, cb, data.startsWith(CB_SOON_GO), data.slice(CB_SOON_GO.length), true);
+      return true;
+    }
     if (data.startsWith(CB_LATE_GO) || data.startsWith(CB_LATE_NO)) {
       await this.onLateButton(tenantId, cb, data.startsWith(CB_LATE_GO), data.slice(CB_LATE_GO.length));
       return true;
@@ -1601,5 +1674,13 @@ export function lateAskText(start: number, end: number) {
   return (
     `⏰ <b>Вы в графике сегодня с ${start}:00 до ${end}:00</b>, а отметки у раздачи пока нет.\n` +
     'Вы едете? Если сегодня не получится — скажите, мы найдём замену.'
+  );
+}
+
+/** За полчаса до часов курьера */
+export function soonText(start: number, end: number) {
+  return (
+    `⏰ <b>Через полчаса смена: сегодня с ${start}:00 до ${end}:00</b>\n` +
+    'Ждём у раздачи. Если не получается — нажмите «Сегодня не смогу», мы найдём замену.'
   );
 }
