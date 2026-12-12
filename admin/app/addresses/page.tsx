@@ -7,6 +7,7 @@ import {
   api,
   CityAddress,
 } from '@/lib/api';
+import { MissingCoords } from './missing-coords';
 
 /**
  * Адресный справочник города.
@@ -85,8 +86,9 @@ export default function AddressesPage() {
     <main className="mx-auto max-w-5xl px-4 py-6">
       <h1 className="text-2xl font-bold">Адреса города</h1>
       <p className="mt-2 max-w-2xl text-sm text-neutral-500">
-        Клиент выбирает адрес только отсюда — произвольную строку в приложении
-        ввести нельзя. Данные — OpenStreetMap, обновляются импортом.
+        Клиент выбирает адрес отсюда, а если не нашёл свой — вводит вручную
+        («Моего адреса нет в списке»). Данные — OpenStreetMap, обновляются
+        импортом.
       </p>
 
       {error && (
@@ -132,6 +134,8 @@ export default function AddressesPage() {
           </div>
         </section>
       )}
+
+      <MissingCoords />
 
       <section className="mt-6 rounded-2xl border border-black/10 p-4 dark:border-white/15">
         <h2 className="text-lg font-semibold">Добавить адрес</h2>

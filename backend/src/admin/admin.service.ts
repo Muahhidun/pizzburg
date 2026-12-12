@@ -26,6 +26,7 @@ import {
   CancelReasonDto,
   UpdateCancelReasonDto,
   RefundPaymentDto,
+  SetAddressPointDto,
 } from './admin.dto';
 import { LoyaltyService } from '../loyalty/loyalty.service';
 import { OrdersService } from '../orders/orders.service';
@@ -44,6 +45,9 @@ import { PromotionsService } from '../promotions/promotions.service';
 import { OrderStatus } from '@prisma/client';
 import { GeoService } from '../geo/geo.service';
 import { streetKey } from '../geo/address-search';
+import { groupMissing, houseKey, MissingTask, parsePoint } from '../geo/missing-coords';
+import { Point, streetHouseOf } from '../couriers/batching';
+import { cityOf, mapUrl } from '../couriers/courier-app.service';
 import { PaymentsService } from '../payments/payments.service';
 import { buildOrderTimeline } from './order-timeline';
 
@@ -1107,6 +1111,139 @@ export class AdminService {
     });
     this.geo.invalidate();
     return address;
+  }
+
+  /**
+   * Адреса заказов, у которых нет точки (Дом, 12.12.2026): ни своих
+   * координат, ни дома в справочнике с координатами. По ним раздача не
+   * может проверить направление связки. Рядом — подсказка точки по
+   * отметкам «Доставлен» курьеров.
+   */
+  async missingCoords(days = 30) {
+    const tenant = await this.tenant();
+    const since = new Date(Date.now() - Math.min(Math.max(days, 1), 120) * 86_400_000);
+    const [tasks, venues, withoutCoords] = await Promise.all([
+      this.prisma.deliveryTask.findMany({
+        where: { tenantId: tenant.id, kind: 'DELIVERY', createdAt: { gte: since } },
+        select: {
+          createdAt: true,
+          handoffLat: true,
+          handoffLng: true,
+          external: true,
+          order: { select: { number: true, address: true } },
+        },
+      }),
+      this.prisma.venue.findMany({
+        where: { tenantId: tenant.id },
+        select: { address: true, lat: true, lng: true },
+      }),
+      this.prisma.address.count({
+        where: { tenantId: tenant.id, isDeliverable: true, OR: [{ lat: null }, { lng: null }] },
+      }),
+    ]);
+
+    const venuePoints: Point[] = [];
+    for (const v of venues) {
+      if (v.lat != null && v.lng != null) venuePoints.push({ lat: v.lat, lng: v.lng });
+      else {
+        const sh = streetHouseOf(v.address);
+        const p = sh ? await this.geo.coordsOf(tenant.slug, sh.street, sh.house) : null;
+        if (p) venuePoints.push(p);
+      }
+    }
+
+    const missing: MissingTask[] = [];
+    let noAddress = 0;
+    for (const t of tasks) {
+      const ext = (t.external ?? null) as { label?: string; address?: unknown } | null;
+      const a = (t.order?.address ?? ext?.address ?? null) as {
+        street?: string;
+        house?: string;
+        lat?: unknown;
+        lng?: unknown;
+      } | null;
+      if (a && typeof a.lat === 'number' && typeof a.lng === 'number') continue;
+      const street = (a?.street ?? '').trim();
+      const house = (a?.house ?? '').trim();
+      if (!street) {
+        noAddress++;
+        continue;
+      }
+      if (house && (await this.geo.coordsOf(tenant.slug, street, house))) continue;
+      missing.push({
+        street,
+        house,
+        number: String(t.order?.number ?? ext?.label ?? '—'),
+        at: t.createdAt,
+        handoff:
+          t.handoffLat != null && t.handoffLng != null ? { lat: t.handoffLat, lng: t.handoffLng } : null,
+      });
+    }
+
+    const city = venues.map((v) => cityOf(v.address)).find(Boolean) ?? '';
+    return {
+      days,
+      deliveries: tasks.length,
+      missingOrders: missing.length,
+      noAddress,
+      directoryWithoutCoords: withoutCoords,
+      items: groupMissing(missing, venuePoints).map((m) => ({
+        ...m,
+        // Проверить дом глазами: поиск 2ГИС, а с подсказкой — сразу точка
+        checkUrl: m.suggestion
+          ? `https://2gis.kz/geo/${m.suggestion.lng},${m.suggestion.lat}`
+          : mapUrl({ street: m.street, house: m.house }, city),
+      })),
+    };
+  }
+
+  /**
+   * Точка дома: дом есть в справочнике — дописываем координаты, нет —
+   * заводим с координатами. Написание улицы подтягиваем к справочнику,
+   * как при обычном добавлении.
+   */
+  async setAddressPoint(dto: SetAddressPointDto) {
+    const tenant = await this.tenant();
+    const point = parsePoint(dto.point);
+    if (!point) {
+      throw new BadRequestException(
+        'Не понял точку. Вставьте «широта, долгота» (51.7298, 75.3221) или ссылку 2ГИС',
+      );
+    }
+    const street = dto.street.trim();
+    const house = dto.house.trim();
+    if (!house) throw new BadRequestException('Без номера дома точку не сохранить');
+    const key = houseKey(street, house);
+    const candidates = await this.prisma.address.findMany({
+      where: { tenantId: tenant.id, house: { equals: house, mode: 'insensitive' } },
+    });
+    const existing = candidates.find((c) => houseKey(c.street, c.house) === key);
+    let address;
+    if (existing) {
+      address = await this.prisma.address.update({
+        where: { id: existing.id },
+        data: { lat: point.lat, lng: point.lng },
+      });
+    } else {
+      const streets = await this.prisma.address.findMany({
+        where: { tenantId: tenant.id },
+        select: { street: true },
+        distinct: ['street'],
+      });
+      const sameStreet = streets.find((s) => streetKey(s.street) === streetKey(street));
+      address = await this.prisma.address.create({
+        data: {
+          tenantId: tenant.id,
+          street: sameStreet?.street ?? street,
+          house,
+          lat: point.lat,
+          lng: point.lng,
+          source: 'MANUAL',
+        },
+      });
+    }
+    this.geo.invalidate();
+    return { address, created: !existing, point };
   }
 
   /** Заявки «моего адреса нет в списке» */

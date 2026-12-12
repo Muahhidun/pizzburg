@@ -654,6 +654,28 @@ export interface AddressesResponse {
   undeliverable: number;
 }
 
+/** Дом из заказов без точки: связки по нему собираются вслепую */
+export interface MissingCoordsItem {
+  key: string;
+  street: string;
+  house: string;
+  orders: number;
+  lastAt: string;
+  lastNumber: string;
+  /// Середина отметок «Доставлен» курьеров по этому дому
+  suggestion: { lat: number; lng: number; used: number; total: number } | null;
+  checkUrl: string | null;
+}
+
+export interface MissingCoordsResponse {
+  days: number;
+  deliveries: number;
+  missingOrders: number;
+  noAddress: number;
+  directoryWithoutCoords: number;
+  items: MissingCoordsItem[];
+}
+
 /** Заявка «моего адреса нет в списке» */
 export interface AddressRequestRow {
   id: string;

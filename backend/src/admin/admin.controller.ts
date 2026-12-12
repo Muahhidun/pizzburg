@@ -41,6 +41,7 @@ import {
   CreateMessageDto,
   UpdateMessageDto,
   UpdateAddressDto,
+  SetAddressPointDto,
   UpdateCancellationDto,
   UpdateMessagesDto,
   UpdateAppUpdateDto,
@@ -519,6 +520,25 @@ export class AdminController {
   @Patch('addresses/:id')
   updateAddress(@Param('id') id: string, @Body() dto: UpdateAddressDto) {
     return this.admin.updateAddress(id, dto);
+  }
+
+  /** Адреса заказов без точки: по ним связки собираются вслепую */
+  @Get('addresses/missing-coords')
+  missingCoords(@Query('days') days?: string) {
+    return this.admin.missingCoords(Number(days) || 30);
+  }
+
+  @Post('addresses/point')
+  async setAddressPoint(@AdminActor() actor: AdminActorValue, @Body() dto: SetAddressPointDto) {
+    const result = await this.admin.setAddressPoint(dto);
+    await this.audit.record(actor, {
+      action: 'ADDRESS_POINT_SET',
+      entityType: 'Address',
+      entityId: result.address.id,
+      summary: `Точка дома ${result.address.street}, ${result.address.house}` + (result.created ? ' (дом заведён)' : ''),
+      metadata: { lat: result.point.lat, lng: result.point.lng, created: result.created },
+    });
+    return result;
   }
 
   /** Заявки «моего адреса нет в списке» */
