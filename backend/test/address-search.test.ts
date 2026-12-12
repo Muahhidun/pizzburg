@@ -208,3 +208,29 @@ test('весь город ищется быстрее, чем человек п�
   const perQuery = (Date.now() - started) / 5;
   assert.ok(perQuery < 50, `${perQuery} мс на запрос`);
 });
+
+// ─── Опечатки (Дом, 12.12.2026) ──────────────────────────────────────
+import { editDistance, findLoose as findLooseT, searchAddresses as searchAddressesT, searchStreets as searchStreetsT, typoMatches } from '../src/geo/address-search';
+
+const typoBook = [
+  { street: 'улица Беркимбаева', house: '12', lat: 51.7, lng: 75.3 },
+  { street: 'улица Машхур Жусупа', house: '5', lat: 51.7, lng: 75.3 },
+  { street: 'улица Абая', house: '38А', lat: 51.7, lng: 75.3 },
+  { street: 'улица Абылай хана', house: '2', lat: 51.7, lng: 75.3 },
+];
+
+test('опечатка в улице: одна буква — находим, но только если точного нет', () => {
+  for (const q of ['беркембаева', 'беркинбаева', 'бекримбаева', 'машгур жусупа', 'беркембаев']) {
+    assert.ok(searchStreetsT(typoBook, q).length === 1, q);
+  }
+  assert.deepEqual(searchAddressesT(typoBook, 'беркембаева 12').map((a) => a.house), ['12']);
+  // Короткие слова не «угадываем»: «абая» не должна найти «абыл…»
+  assert.deepEqual(searchStreetsT(typoBook, 'абая'), ['улица Абая']);
+  assert.equal(typoMatches('абы', 'абая'), false);
+  assert.equal(searchStreetsT(typoBook, 'ленина').length, 0);
+  assert.equal(editDistance('беркембаева', 'беркимбаева'), 1);
+});
+
+test('курьерская раздача тоже находит точку дома с опечаткой в адресе заказа', () => {
+  assert.equal(findLooseT(typoBook, 'Беркинбаева', '12')?.lat, 51.7);
+});

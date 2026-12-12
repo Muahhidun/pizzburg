@@ -94,9 +94,56 @@ export function streetKey(street: string): string {
  * «Қонаев» — запрос длиннее хранимого слова. Ограничение в 4 символа
  * не даёт «а» совпасть с чем угодно.
  */
-function wordMatches(token: string, word: string): boolean {
+function wordMatches(token: string, word: string, fuzzy = false): boolean {
   if (word.startsWith(token)) return true;
-  return token.length >= 4 && token.startsWith(word) && word.length >= 4;
+  if (token.length >= 4 && token.startsWith(word) && word.length >= 4) return true;
+  return fuzzy && typoMatches(token, word);
+}
+
+/**
+ * Опечатка (Дом, 12.12.2026): «беркембаева», «беркинбаева» при «Беркимбаева»,
+ * «машгур» при «Машхур» не находились вовсе — человек жал «моего адреса нет»,
+ * и заказ уходил без точки. Разрешаем 1 ошибку в словах от 5 букв и 2 — от
+ * 9, сравнивая и со всем словом, и с его началом той же длины (человек ещё
+ * печатает). Включается, только если без опечаток ничего не нашлось.
+ */
+export function typoMatches(rawToken: string, rawWord: string): boolean {
+  if (rawToken.length < 5 || /^\d/.test(rawToken)) return false;
+  const token = fold(rawToken);
+  const word = fold(rawWord);
+  // «ъъъъъ» после свёртки пустое — совпало бы со всем городом
+  if (token.length < 5) return false;
+  const max = token.length >= 9 ? 2 : 1;
+  if (Math.abs(word.length - token.length) <= max && editDistance(token, word, max) <= max) return true;
+  // Человек ещё печатает: сравниваем с началом слова той же длины
+  if (word.length > token.length && editDistance(token, word.slice(0, token.length), max) <= max) return true;
+  // Склонение: «жамбила» при «Жамбыл» — окончание лишнее
+  return word.length >= 5 && token.length > word.length && editDistance(token.slice(0, word.length), word, max) <= max;
+}
+
+/** Буквы, которые путают на слух: «Ауэзова» — «Ауезова», «Жамбыл» — «Жамбил» */
+function fold(w: string): string {
+  return w
+    .replace(/э/g, 'е')
+    .replace(/ы/g, 'и')
+    .replace(/й/g, 'и')
+    .replace(/[ьъ]/g, '')
+    .replace(/(.)\1+/g, '$1');
+}
+
+/** Расстояние с перестановкой соседних букв; дальше `max` не считаем точно */
+export function editDistance(a: string, b: string, max = Infinity): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const d: number[][] = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
 }
 
 const isNumberToken = (token: string) => /^\d/.test(token);
@@ -123,8 +170,8 @@ export function parseQuery(query: string): ParsedQuery {
   };
 }
 
-function streetMatches(words: string[], tokens: string[]): boolean {
-  return words.every((word) => tokens.some((t) => wordMatches(word, t)));
+function streetMatches(words: string[], tokens: string[], fuzzy = false): boolean {
+  return words.every((word) => tokens.some((t) => wordMatches(word, t, fuzzy)));
 }
 
 /**
@@ -133,10 +180,15 @@ function streetMatches(words: string[], tokens: string[]): boolean {
  * Совпадение с начала названия ценнее совпадения с середины: человек,
  * набравший «бух», ищет «Бухар Жырау», а не «улицу Мухтара Ауэзова».
  */
-function streetScore(words: string[], tokens: string[]): number {
+function streetScore(words: string[], tokens: string[], fuzzy = false): number {
   let score = 0;
   for (const word of words) {
-    const index = tokens.findIndex((t) => wordMatches(word, t));
+    let index = tokens.findIndex((t) => wordMatches(word, t));
+    // С опечаткой — хуже любого точного совпадения
+    if (index < 0 && fuzzy) {
+      index = tokens.findIndex((t) => wordMatches(word, t, true));
+      score += 50 + editDistance(word, tokens[index].slice(0, word.length));
+    }
     score += index * 10;
     score += Math.max(0, tokens[index].length - word.length);
   }
@@ -167,6 +219,11 @@ export function searchStreets(
   query: string,
   limit = 8,
 ): string[] {
+  const exact = streetsBy(entries, query, limit, false);
+  return exact.length ? exact : streetsBy(entries, query, limit, true);
+}
+
+function streetsBy(entries: AddressEntry[], query: string, limit: number, fuzzy: boolean): string[] {
   const { words } = parseQuery(query);
   if (words.length === 0) return [];
 
@@ -176,9 +233,9 @@ export function searchStreets(
   >();
   for (const entry of entries) {
     const tokens = streetTokens(entry.street);
-    if (!streetMatches(words, tokens)) continue;
+    if (!streetMatches(words, tokens, fuzzy)) continue;
     const key = tokens.join(' ');
-    const score = streetScore(words, tokens);
+    const score = streetScore(words, tokens, fuzzy);
     const group = best.get(key) ?? { score, names: new Map() };
     group.score = Math.min(group.score, score);
     group.names.set(entry.street, (group.names.get(entry.street) ?? 0) + 1);
@@ -223,19 +280,24 @@ export function searchAddresses(
   query: string,
   limit = 8,
 ): AddressEntry[] {
+  const exact = addressesBy(entries, query, limit, false);
+  return exact.length ? exact : addressesBy(entries, query, limit, true);
+}
+
+function addressesBy(entries: AddressEntry[], query: string, limit: number, fuzzy: boolean): AddressEntry[] {
   const { words, house } = parseQuery(query);
   if (words.length === 0 || !house) return [];
 
   return entries
     .map((entry) => {
       const tokens = streetTokens(entry.street);
-      if (!streetMatches(words, tokens)) return null;
+      if (!streetMatches(words, tokens, fuzzy)) return null;
       const normalizedHouse = normalize(entry.house).replace(/\s+/g, '');
       if (!normalizedHouse.startsWith(house)) return null;
       return {
         entry,
         score:
-          streetScore(words, tokens) + (normalizedHouse.length - house.length),
+          streetScore(words, tokens, fuzzy) + (normalizedHouse.length - house.length),
       };
     })
     .filter((x): x is { entry: AddressEntry; score: number } => x !== null)
