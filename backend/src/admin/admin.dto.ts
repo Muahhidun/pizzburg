@@ -243,6 +243,13 @@ export class UpdateAddressDto {
   @IsOptional() @IsBoolean() isDeliverable?: boolean;
 }
 
+/** Точка дома: «широта, долгота» или ссылка 2ГИС / Google Maps */
+export class SetAddressPointDto {
+  @IsString() @Length(2, 120) street: string;
+  @IsString() @Length(1, 20) house: string;
+  @IsString() @Length(3, 2_000) point: string;
+}
+
 export class CreateMessageDto {
   @IsString() @Length(2, 120) title: string;
   @IsString() @Length(2, 4_000) body: string;
