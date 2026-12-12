@@ -33,7 +33,12 @@ const CB = {
   settleNo: 'settle:no:',
   payOk: 'pay:ok:',
   payNo: 'pay:no:',
+  cardOk: 'card:ok:',
+  cardNo: 'card:no:',
 };
+
+/** Касса проверяет оплату картой у курьера (Дом, 12.12.2026) */
+export const CARD_CHECK = { sent: 'CARD_CHECK_SENT', ok: 'CARD_CHECK_OK', no: 'CARD_CHECK_NO' } as const;
 
 export type PaidBy = 'CARD' | 'KASPI';
 const PAID_BY_TEXT: Record<PaidBy, string> = { CARD: 'картой через терминал', KASPI: 'через Kaspi' };
@@ -431,6 +436,112 @@ export class CourierCashService implements OnModuleInit {
     return true;
   }
 
+  // ─── Оплата картой: проверка кассой (Дом, 12.12.2026) ─────────────
+
+  /**
+   * Курьер вернулся к раздаче или закрывает смену — кассе по каждому его
+   * заказу «картой при получении»: «№1102, картой 6 500 ₸ — проверьте на
+   * терминале» с «Оплата есть / Оплаты нет». Курьер мог забыть провести
+   * оплату, клиент — сказать «уже оплачено», а за деньги отвечает касса.
+   * Один раз на заказ; «оплатил иначе» касса уже проверила — не шлём.
+   */
+  async cardChecks(tenantId: string, courier: Courier) {
+    try {
+      const tasks = await this.prisma.deliveryTask.findMany({
+        where: {
+          tenantId,
+          courierId: courier.id,
+          status: 'DELIVERED',
+          needsTerminal: true,
+          deliveredAt: { gte: new Date(Date.now() - 2 * 86_400_000) },
+        },
+        include: {
+          order: { select: { number: true, total: true } },
+          events: { where: { type: { in: [CARD_CHECK.sent, 'PAYMENT_CHANGED'] } }, select: { id: true } },
+        },
+        orderBy: { deliveredAt: 'asc' },
+      });
+      let sent = 0;
+      for (const t of tasks) {
+        if (t.events.length) continue;
+        const o = orderOf(t);
+        const r = await this.telegram.notifyCashier(
+          tenantId,
+          cardCheckText(courier.fullName, o.number, o.total),
+          [[
+            { text: '✅ Оплата есть', callback_data: `${CB.cardOk}${t.id}` },
+            { text: '✖ Оплаты нет', callback_data: `${CB.cardNo}${t.id}` },
+          ]],
+          { links: false },
+        );
+        if (!r.sent) continue;
+        await this.prisma.deliveryTaskEvent.create({
+          data: {
+            tenantId,
+            taskId: t.id,
+            courierId: courier.id,
+            type: CARD_CHECK.sent,
+            actor: 'SYSTEM',
+            meta: { chatId: r.chatId ?? null, messageId: r.messageId ?? null, total: o.total },
+          },
+        });
+        sent++;
+      }
+      return sent;
+    } catch (e) {
+      this.logger.warn(`Проверка оплаты картой: ${e instanceof Error ? e.message : e}`);
+      return 0;
+    }
+  }
+
+  /** «Оплата есть» / «Оплаты нет» под карточкой проверки */
+  async resolveCardCheck(tenantId: string, taskId: string, who: string, ok: boolean) {
+    const sentEv = await this.prisma.deliveryTaskEvent.findFirst({
+      where: { tenantId, taskId, type: CARD_CHECK.sent },
+      include: { task: { include: { order: { select: { number: true, total: true } }, courier: true } } },
+    });
+    if (!sentEv?.task) return false;
+    const done = await this.prisma.deliveryTaskEvent.findFirst({
+      where: { tenantId, taskId, type: { in: [CARD_CHECK.ok, CARD_CHECK.no] } },
+      select: { id: true },
+    });
+    if (done) return false;
+    await this.prisma.deliveryTaskEvent.create({
+      data: {
+        tenantId,
+        taskId,
+        courierId: sentEv.courierId,
+        type: ok ? CARD_CHECK.ok : CARD_CHECK.no,
+        actor: `CASHIER:${who}`,
+      },
+    });
+    const meta = (sentEv.meta ?? {}) as { chatId?: string | null; messageId?: number | null };
+    await this.closeCard(
+      tenantId,
+      meta.chatId ?? null,
+      meta.messageId ?? null,
+      ok ? `✅ Оплата есть: ${esc(who)}` : `✖ Оплаты нет: ${esc(who)} — руководству сообщено`,
+    );
+    if (!ok) {
+      const o = orderOf(sentEv.task);
+      const name = sentEv.task.courier ? shortName(sentEv.task.courier.fullName) : 'курьер';
+      const sum = o.total != null ? ` ${tenge(o.total)}` : '';
+      await this.telegram.notify(
+        tenantId,
+        `⚠️ <b>Нет оплаты картой: №${esc(o.number)}${sum}</b>\n` +
+          `Отвёз ${esc(name)}. Кассир (${esc(who)}) не нашёл оплату на терминале — разберитесь с курьером и клиентом.`,
+      );
+      if (sentEv.task.courier) {
+        await this.assignment.sendToCourier(
+          tenantId,
+          sentEv.task.courier.telegramUserId,
+          `⚠️ Кассир не нашёл оплату картой по №${o.number}${sum}. Подойдите к кассиру — проверьте вместе чек терминала.`,
+        );
+      }
+    }
+    return true;
+  }
+
   // ─── Сдача налички ─────────────────────────────────────────────
 
   /**
@@ -549,6 +660,7 @@ export class CourierCashService implements OnModuleInit {
 
   /** При отметке «Я на месте»: новичок сдаёт всё, остальные — от порога */
   async onArrival(tenantId: string, tenantSettings: unknown, courier: Courier) {
+    await this.cardChecks(tenantId, courier);
     const cfg = courierSettings(tenantSettings);
     const amount = await this.balance(courier.id);
     if (amount <= 0) return;
@@ -566,6 +678,7 @@ export class CourierCashService implements OnModuleInit {
     shiftId: string | null,
     closedBy: 'COURIER' | 'DISPATCH' | 'AUTO' = 'COURIER',
   ) {
+    await this.cardChecks(tenantId, courier);
     // Дом, 28.11.2026: сначала сдача всех наличных — своей карточкой,
     // потом отдельно оплата за доставки. Карточка «сдаёт» на всю сумму на
     // руках: старая на меньшую сумму заменяется новой.
@@ -661,7 +774,7 @@ export class CourierCashService implements OnModuleInit {
 
   async handle(tenantId: string, update: TgUpdate): Promise<boolean> {
     const cb = update.callback_query;
-    if (cb?.data && /^(cash|settle|pay):/.test(cb.data)) {
+    if (cb?.data && /^(cash|settle|pay|card):/.test(cb.data)) {
       await this.onButton(tenantId, cb);
       return true;
     }
@@ -688,6 +801,12 @@ export class CourierCashService implements OnModuleInit {
       }
       const done = ok ? await this.confirmSettlement(tenantId, id, who) : await this.disputeSettlement(tenantId, id, who);
       return answer(done ? (ok ? 'Расчёт закрыт' : 'Отправлено руководству') : 'Уже обработано');
+    }
+
+    if (data.startsWith(CB.cardOk) || data.startsWith(CB.cardNo)) {
+      const ok = data.startsWith(CB.cardOk);
+      const done = await this.resolveCardCheck(tenantId, id, who, ok);
+      return answer(done ? (ok ? 'Оплата есть' : 'Отправлено руководству') : 'Уже обработано');
     }
 
     if (data.startsWith(CB.payOk) || data.startsWith(CB.payNo)) {
@@ -1286,4 +1405,12 @@ export class CourierCashService implements OnModuleInit {
       allow_sending_without_reply: true,
     });
   }
+}
+
+/** Карточка кассе: заказ картой при получении — проверить на терминале */
+export function cardCheckText(courierName: string, number: string, total: number | null) {
+  return (
+    `💳 <b>${esc(shortName(courierName))}: №${esc(number)} — оплата картой${total != null ? ` ${tenge(total)}` : ''}</b>\n` +
+    'Курьер вернулся. Проверьте на терминале, что оплата прошла.'
+  );
 }
