@@ -210,7 +210,7 @@ test('весь город ищется быстрее, чем человек п�
 });
 
 // ─── Опечатки (Дом, 12.12.2026) ──────────────────────────────────────
-import { editDistance, findLoose as findLooseT, searchAddresses as searchAddressesT, searchStreets as searchStreetsT, typoMatches } from '../src/geo/address-search';
+import { editDistance, findLoose as findLooseT, searchAddresses as searchAddressesT, searchStreets as searchStreetsT, typoMatches, nearestHouses } from '../src/geo/address-search';
 
 const typoBook = [
   { street: 'улица Беркимбаева', house: '12', lat: 51.7, lng: 75.3 },
@@ -233,4 +233,22 @@ test('опечатка в улице: одна буква — находим, н
 
 test('курьерская раздача тоже находит точку дома с опечаткой в адресе заказа', () => {
   assert.equal(findLooseT(typoBook, 'Беркинбаева', '12')?.lat, 51.7);
+});
+
+test('ближайший дом по геолокации: самый близкий первым, дубль написания один раз', () => {
+  const entries = [
+    { street: 'улица Бухар Жырау', house: '10', lat: 51.7300, lng: 75.3200 },
+    { street: 'улица Бухар Жырау', house: '12', lat: 51.7302, lng: 75.3200 },
+    { street: 'Бухар Жырау', house: '10', lat: 51.73001, lng: 75.32001 },
+    { street: 'улица Абая', house: '1', lat: 51.7400, lng: 75.3200 }, // ~1,1 км
+    { street: 'улица Абая', house: '2' }, // без точки
+  ];
+  const found = nearestHouses(entries, 51.73001, 75.32, 150, 3);
+  assert.deepEqual(
+    found.map((f) => `${f.street}, ${f.house}`),
+    ['улица Бухар Жырау, 10', 'улица Бухар Жырау, 12'],
+  );
+  assert.ok(found[0].meters < 5);
+  assert.deepEqual(nearestHouses(entries, NaN, 75.32), []);
+  assert.deepEqual(nearestHouses(entries, 51.80, 75.32), []);
 });

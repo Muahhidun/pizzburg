@@ -1,4 +1,12 @@
-import { Body, Controller, Get, Post, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { GeoService } from './geo.service';
 
 /// Подсказки адресов. Публичный эндпоинт: адрес вводят и гости.
@@ -16,6 +24,19 @@ export class GeoController {
   @Get('houses')
   async houses(@Query('street') street?: string, @Query('q') q?: string) {
     return { items: await this.geo.houses(street ?? '', q ?? '') };
+  }
+
+  /**
+   * Ближайшие дома к точке телефона: «Определить автоматически».
+   * POST, а не GET: координаты человека не должны оседать в логах
+   * запросов вместе с адресной строкой. Сами точки не сохраняем.
+   */
+  @Post('nearest')
+  @HttpCode(200)
+  async nearest(@Body() body: { lat?: unknown; lng?: unknown }) {
+    return {
+      items: await this.geo.nearest(Number(body?.lat), Number(body?.lng)),
+    };
   }
 
   @Get('verify')

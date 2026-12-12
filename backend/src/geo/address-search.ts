@@ -350,3 +350,59 @@ export function findLoose(
   );
   return new Set(found.map((e) => streetKey(e.street))).size === 1 ? found[0] : null;
 }
+
+/** Расстояние в метрах между двумя точками (достаточно для города) */
+export function metersBetween(
+  aLat: number,
+  aLng: number,
+  bLat: number,
+  bLng: number,
+): number {
+  const rad = Math.PI / 180;
+  const x = (bLng - aLng) * rad * Math.cos(((aLat + bLat) / 2) * rad);
+  const y = (bLat - aLat) * rad;
+  return Math.sqrt(x * x + y * y) * 6_371_000;
+}
+
+/**
+ * Дома рядом с точкой — для кнопки «Определить автоматически».
+ *
+ * Клиент пишет адрес на слух: Беркимбаева, Беркембаева, Беркинбаева.
+ * Геолокация телефона этих ошибок не делает — берём дом из справочника,
+ * а не текст. Телефон ошибается на 10–50 м, а точка дома в OSM — середина
+ * здания, поэтому отдаём несколько ближайших: клиент выберет свой.
+ * Один дом в OSM бывает записан дважды («улица Бухар Жырау» и «Бухар
+ * Жырау») — показываем его один раз, самым распространённым написанием.
+ */
+export function nearestHouses(
+  entries: AddressEntry[],
+  lat: number,
+  lng: number,
+  maxMeters = 150,
+  limit = 3,
+): (AddressEntry & { meters: number })[] {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
+  const streetCount = new Map<string, number>();
+  for (const e of entries) {
+    streetCount.set(e.street, (streetCount.get(e.street) ?? 0) + 1);
+  }
+  const best = new Map<string, AddressEntry & { meters: number }>();
+  for (const e of entries) {
+    if (typeof e.lat !== 'number' || typeof e.lng !== 'number') continue;
+    const meters = metersBetween(lat, lng, e.lat, e.lng);
+    if (meters > maxMeters) continue;
+    const key = `${streetKey(e.street)}|${normalize(e.house).replace(/ /g, '')}`;
+    const prev = best.get(key);
+    const popular =
+      prev && (streetCount.get(e.street) ?? 0) > (streetCount.get(prev.street) ?? 0);
+    if (!prev) best.set(key, { ...e, meters });
+    else best.set(key, {
+      ...(popular ? e : prev),
+      meters: Math.min(prev.meters, meters),
+    });
+  }
+  return [...best.values()]
+    .sort((a, b) => a.meters - b.meters)
+    .slice(0, limit)
+    .map((e) => ({ ...e, meters: Math.round(e.meters) }));
+}

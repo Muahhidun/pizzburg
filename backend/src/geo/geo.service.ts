@@ -4,6 +4,7 @@ import {
   AddressEntry,
   findExact,
   findLoose,
+  nearestHouses,
   searchAddresses,
   searchHouses,
   searchStreets,
@@ -127,6 +128,18 @@ export class GeoService {
     return typeof found?.lat === 'number' && typeof found?.lng === 'number'
       ? { lat: found.lat, lng: found.lng }
       : null;
+  }
+
+  /**
+   * Дома рядом с геолокацией клиента — «Определить автоматически».
+   * Пустой список — значит рядом нет домов справочника (за городом, в
+   * помещении, где GPS промахнулся): приложение оставит ручной ввод.
+   */
+  async nearest(lat: number, lng: number) {
+    return nearestHouses(await this.book(), lat, lng).map((e) => ({
+      ...this.toSuggestion(e),
+      meters: e.meters,
+    }));
   }
 
   /** Есть ли такой адрес в справочнике */

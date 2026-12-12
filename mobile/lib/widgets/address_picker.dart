@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 import '../api/api_client.dart';
 import '../api/models.dart';
@@ -39,6 +41,12 @@ class AddressPickerState extends State<AddressPicker> {
   bool _requestSent = false;
   Timer? _debounce;
 
+  /// «Определить автоматически»: идёт поиск, текст ошибки, соседние дома
+  bool _detecting = false;
+  String? _detectError;
+  bool _detectNeedsSettings = false;
+  List<AddressSuggestion> _nearby = const [];
+
   @override
   void dispose() {
     _debounce?.cancel();
@@ -47,7 +55,10 @@ class AddressPickerState extends State<AddressPicker> {
 
   void _onStreetChanged(String value) {
     _streetPicked = false;
-    setState(() => _houses = const []);
+    setState(() {
+      _houses = const [];
+      _nearby = const [];
+    });
     _debounce?.cancel();
     // Запрос на каждую букву мигает списком под пальцем
     _debounce = Timer(const Duration(milliseconds: 250), () async {
@@ -106,6 +117,79 @@ class AddressPickerState extends State<AddressPicker> {
     FocusScope.of(context).nextFocus();
   }
 
+  /// Адрес по геолокации телефона.
+  ///
+  /// Клиент пишет улицу на слух — Беркимбаева, Беркембаева, Беркинбаева, —
+  /// а телефон знает, где он стоит. Берём дом из справочника, у которого
+  /// есть точка: курьер едет сразу туда. Заказывают и родителям, из
+  /// другого места — поэтому это кнопка, а не автозаполнение при входе.
+  Future<void> _detect() async {
+    Haptics.tap();
+    final api = context.read<ApiClient>();
+    setState(() {
+      _detecting = true;
+      _detectError = null;
+      _detectNeedsSettings = false;
+      _nearby = const [];
+      _streets = const [];
+      _houses = const [];
+    });
+    String? error;
+    var needsSettings = false;
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        error = S.detectOff;
+      } else {
+        var permission = await Geolocator.checkPermission();
+        if (permission == LocationPermission.denied) {
+          permission = await Geolocator.requestPermission();
+        }
+        if (permission == LocationPermission.denied ||
+            permission == LocationPermission.deniedForever ||
+            permission == LocationPermission.unableToDetermine) {
+          error = S.detectDenied;
+          needsSettings =
+              !kIsWeb && permission == LocationPermission.deniedForever;
+        } else {
+          final pos = await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              timeLimit: Duration(seconds: 15),
+            ),
+          );
+          final items = await api.nearestAddress(pos.latitude, pos.longitude);
+          if (!mounted) return;
+          if (items.isEmpty) {
+            error = S.detectNoHouse;
+          } else {
+            Haptics.success();
+            widget.street.text = items.first.street;
+            widget.house.text = items.first.house;
+            setState(() {
+              _streetPicked = true;
+              _nearby = items;
+            });
+          }
+        }
+      }
+    } catch (_) {
+      error = S.detectFailed;
+    }
+    if (!mounted) return;
+    setState(() {
+      _detecting = false;
+      _detectError = error;
+      _detectNeedsSettings = needsSettings;
+    });
+  }
+
+  void _pickNearby(AddressSuggestion s) {
+    Haptics.selection();
+    widget.street.text = s.street;
+    widget.house.text = s.house;
+    setState(() => _streetPicked = true);
+  }
+
   /// Заявка уходит оператору, а поля открываются на свободный ввод: заказ
   /// при этом не блокируется.
   Future<void> _switchToManual() async {
@@ -132,6 +216,117 @@ class AddressPickerState extends State<AddressPicker> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (!_manual) ...[
+          PressScale(
+            onTap: _detecting ? null : _detect,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                horizontal: Gap.lg,
+                vertical: Gap.md,
+              ),
+              decoration: BoxDecoration(
+                color: c.fillSoft,
+                borderRadius: R.field,
+              ),
+              child: Row(
+                children: [
+                  _detecting
+                      ? SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: c.accent,
+                          ),
+                        )
+                      : Icon(Icons.my_location, size: 18, color: c.accent),
+                  const SizedBox(width: Gap.sm),
+                  Text(
+                    _detecting ? S.detectingAddress : S.detectAddress,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: c.accent,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_detectError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: Gap.sm, left: Gap.xs),
+              child: Text(
+                _detectError!,
+                style: TextStyle(fontSize: 12, color: c.warnText),
+              ),
+            ),
+          if (_detectNeedsSettings)
+            PressScale(
+              onTap: () => Geolocator.openAppSettings(),
+              child: Padding(
+                padding: const EdgeInsets.all(Gap.xs),
+                child: Text(
+                  S.openSettings,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: c.accent,
+                    decoration: TextDecoration.underline,
+                    decorationColor: c.accent,
+                  ),
+                ),
+              ),
+            ),
+          if (_nearby.length > 1) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: Gap.sm, left: Gap.xs),
+              child: Text(
+                S.detectCheckHouse,
+                style: TextStyle(fontSize: 12, color: c.muted),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: Gap.sm,
+              runSpacing: Gap.sm,
+              children: [
+                for (final n in _nearby)
+                  PressScale(
+                    onTap: () => _pickNearby(n),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: Gap.md,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color:
+                            widget.street.text == n.street &&
+                                widget.house.text == n.house
+                            ? c.accent
+                            : c.fillSoft,
+                        borderRadius: R.pill,
+                      ),
+                      child: Text(
+                        n.label,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color:
+                              widget.street.text == n.street &&
+                                  widget.house.text == n.house
+                              ? c.surface
+                              : c.ink,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: Gap.sm),
+        ],
         FieldCard(
           label: S.street,
           controller: widget.street,

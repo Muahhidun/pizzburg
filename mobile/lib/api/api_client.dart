@@ -381,6 +381,22 @@ class ApiClient {
         .toList();
   }
 
+  /// Дома рядом с точкой телефона — «Определить автоматически».
+  ///
+  /// POST: координаты не должны попадать в строку запроса и логи.
+  Future<List<AddressSuggestion>> nearestAddress(double lat, double lng) async {
+    final res = await http.post(
+      Uri.parse('$baseUrl/geo/nearest'),
+      headers: _headers,
+      body: jsonEncode({'lat': lat, 'lng': lng}),
+    );
+    _ensureOk(res);
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
+    return ((data['items'] ?? []) as List)
+        .map((i) => AddressSuggestion.fromJson(i))
+        .toList();
+  }
+
   /// Лента сообщений заведения — публичная, гости тоже видят
   Future<List<FeedMessage>> fetchMessages() async {
     final res = await http.get(

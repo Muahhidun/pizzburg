@@ -74,8 +74,7 @@ class S {
 
   // ── Заказы ──
   static String get statusNew => t('Ждём подтверждения', 'Растауды күтудеміз');
-  static String get statusAccepted =>
-      t('Заказ принят', 'Тапсырыс қабылданды');
+  static String get statusAccepted => t('Заказ принят', 'Тапсырыс қабылданды');
   static String get statusCooking =>
       t('Готовим ваш заказ', 'Тапсырысыңызды дайындап жатырмыз');
   static String get statusReady => t('Готов', 'Дайын');
@@ -370,8 +369,10 @@ class S {
   static String get choiceGift => t('🎁 Подарок', '🎁 Сыйлық');
   static String get choicePromo => t('Акция', 'Акция');
   static String get choicePoints => t('Списать баллы', 'Ұпай жұмсау');
-  static String worthBetter(String sum) => t('$sum · выгоднее', '$sum · тиімдірек');
-  static String get guestHaveAccount => t('Уже заказывали у нас?', 'Бізде тапсырыс бергенсіз бе?');
+  static String worthBetter(String sum) =>
+      t('$sum · выгоднее', '$sum · тиімдірек');
+  static String get guestHaveAccount =>
+      t('Уже заказывали у нас?', 'Бізде тапсырыс бергенсіз бе?');
   static String get guestLoginBenefit => t(
     'Войдите — спишем баллы и подставим ваш адрес',
     'Кіріңіз — ұпайды жұмсаймыз және мекенжайыңызды қоямыз',
@@ -565,8 +566,7 @@ class S {
   );
 
   // ── Экран заказа ──
-  static String get statusReadyDelivery =>
-      t('Заказ готов', 'Тапсырыс дайын');
+  static String get statusReadyDelivery => t('Заказ готов', 'Тапсырыс дайын');
   static String get statusReadyPickup => t('Готов к выдаче', 'Беруге дайын');
   static String get readyDeliveryHint => t(
     'Статус обновится, когда курьер поедет к вам.',
@@ -860,6 +860,30 @@ class S {
       t('Адрес есть в справочнике города', 'Мекенжай қала анықтамалығында бар');
   static String get myAddressNotListed =>
       t('Моего адреса нет в списке', 'Менің мекенжайым тізімде жоқ');
+  static String get detectAddress =>
+      t('Определить автоматически', 'Автоматты түрде анықтау');
+  static String get detectingAddress =>
+      t('Ищем ваш дом…', 'Үйіңізді іздеп жатырмыз…');
+  static String get detectNoHouse => t(
+    'Рядом не нашли дом из справочника — введите адрес',
+    'Жақын маңнан анықтамалықтағы үй табылмады — мекенжайды енгізіңіз',
+  );
+  static String get detectDenied => t(
+    'Нет доступа к геолокации — разрешите её в настройках или введите адрес',
+    'Геолокацияға рұқсат жоқ — баптауларда рұқсат беріңіз немесе мекенжайды енгізіңіз',
+  );
+  static String get detectOff => t(
+    'Геолокация выключена — включите её или введите адрес',
+    'Геолокация өшірулі — қосыңыз немесе мекенжайды енгізіңіз',
+  );
+  static String get detectFailed => t(
+    'Не получилось определить — введите адрес',
+    'Анықтау мүмкін болмады — мекенжайды енгізіңіз',
+  );
+  static String get detectCheckHouse => t(
+    'Проверьте дом. Не тот? Выберите рядом:',
+    'Үйді тексеріңіз. Басқа ма? Жақыннан таңдаңыз:',
+  );
 
   // ── Документы ──
   static String get document => t('Документ', 'Құжат');

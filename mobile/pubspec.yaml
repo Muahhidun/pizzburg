@@ -46,6 +46,7 @@ dependencies:
   in_app_review: ^2.0.12
   firebase_crashlytics: ^5.4.1
   qr_flutter: ^4.1.0
+  geolocator: ^14.1.2
 
 dev_dependencies:
   flutter_test:
