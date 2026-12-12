@@ -836,10 +836,10 @@ export default function CourierPage() {
             </button>
           )}
           {(me.cash.cashOrders?.length ?? 0) > 0 && (
-            <details className="mt-3 text-sm">
-              <summary className="cursor-pointer opacity-70">
-                Клиент заплатил не наличными? Отметьте заказ
-              </summary>
+            // Раскрыто сразу (Дом, 12.12.2026): в свёрнутой строке курьеры
+            // кнопку не находили, и долг за заказ по карте висел на них
+            <div className="mt-3 text-sm">
+              <div className="font-medium">Клиент заплатил картой или Kaspi? Нажмите у заказа</div>
               <ul className="mt-2 space-y-2">
                 {me.cash.cashOrders!.map((o) => (
                   <li key={o.taskId} className="flex flex-wrap items-center justify-between gap-2">
@@ -880,7 +880,7 @@ export default function CourierPage() {
                   </li>
                 ))}
               </ul>
-            </details>
+            </div>
           )}
         </Card>
       )}

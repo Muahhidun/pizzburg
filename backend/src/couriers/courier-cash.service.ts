@@ -95,6 +95,9 @@ type CashOrder = {
  * Отправленные кассиру показываем со статусом, подтверждённые — нет: сумма
  * уже снята.
  */
+/** За сколько дней курьер видит свои наличные заказы с «оплатил иначе» */
+export const CASH_ORDERS_DAYS = 7;
+
 export function stillOnHand(orders: CashOrder[], available: number): CashOrder[] {
   let left = available;
   const out: CashOrder[] = [];
@@ -255,17 +258,19 @@ export class CourierCashService implements OnModuleInit {
   }
 
   /**
-   * Заказы за наличные за последние сутки, по которым можно сказать
+   * Заказы за наличные за последнюю неделю, по которым можно сказать
    * «клиент оплатил иначе». Только те, чьи деньги ещё на курьере: сданные
    * кассиру и вошедшие в расчёт смены не показываем (27.11.2026 курьер
    * отметил «картой» уже сданные заказы, и наличка ушла в минус 22 510 ₸).
    */
   private async cashOrders(courierId: string) {
-    const since = new Date(Date.now() - 24 * 3_600_000);
+    // Неделя, а не сутки (Дом, 12.12.2026): смену закрывают не каждый день,
+    // и наличка от позавчерашнего заказа висела на курьере без кнопки
+    const since = new Date(Date.now() - CASH_ORDERS_DAYS * 86_400_000);
     const collected = await this.prisma.courierCashEntry.findMany({
       where: { courierId, type: 'COLLECTED', status: 'CONFIRMED', createdAt: { gte: since }, taskId: { not: null } },
       orderBy: { createdAt: 'desc' },
-      take: 20,
+      take: 40,
       include: { task: { include: { order: { select: { number: true } } } } },
     });
     if (collected.length === 0) return [];
