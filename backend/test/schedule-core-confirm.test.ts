@@ -52,6 +52,13 @@ function world() {
         entries
           .filter((e) => e.date === where.date && e.status === where.status)
           .filter((e) => (where.askedAt === null ? !e.askedAt : true))
+          .filter((e) =>
+            where.OR
+              ? where.OR.some((o: any) =>
+                  o.askedAt === null ? !e.askedAt : !!e.askedAt && !e.dayAnswer && !e.remindedAt,
+                )
+              : true,
+          )
           .map((e) => ({ ...e, courier })),
       findFirst: async ({ where }: any) => {
         const e = entries.find((x) => x.id === where.id);
@@ -103,6 +110,23 @@ test('19:00 — «выходите завтра?» всем в графике, �
   assert.deepEqual(w.sent[0].reply_markup.inline_keyboard.map((r: any) => r[0].callback_data), ['sd:y:a', 'sd:n:a']);
   assert.ok(w.entries[0].askedAt);
   assert.equal(await w.svc.askTomorrow(false, now), 0);
+});
+
+test('21:00 — повтор молчащим и первый вопрос тем, кого поставили после 19:00', async () => {
+  const w = world();
+  const now = new Date('2026-11-29T16:00:00Z'); // 21:00 по Экибастузу
+  const asked = new Date('2026-11-29T14:00:00Z');
+  w.entries.push(
+    { id: 'silent', courierId: 'c1', date: '2026-11-30', startHour: 12, endHour: 18, status: 'CONFIRMED', askedAt: asked, remindedAt: null, dayAnswer: null },
+    { id: 'late', courierId: 'c1', date: '2026-11-30', startHour: 18, endHour: 22, status: 'CONFIRMED', askedAt: null, remindedAt: null, dayAnswer: null },
+    { id: 'yes', courierId: 'c1', date: '2026-11-30', startHour: 10, endHour: 14, status: 'CONFIRMED', askedAt: asked, remindedAt: null, dayAnswer: 'YES' },
+  );
+  assert.equal(await w.svc.askTomorrow(true, now), 2);
+  assert.match(w.sent[0].text, /без ответа кассе сложно/);
+  assert.match(w.sent[1].text, /Если планы изменились/);
+  const by = (id: string) => w.entries.find((e) => e.id === id);
+  assert.ok(by('silent').remindedAt && by('late').askedAt && by('late').remindedAt);
+  assert.equal(await w.svc.askTomorrow(true, now), 0);
 });
 
 test('«Нет, планы изменились» — запись снята, кассирам сообщение, курьерам вызов на эти часы', async () => {

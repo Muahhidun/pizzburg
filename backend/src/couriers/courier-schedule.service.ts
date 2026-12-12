@@ -956,18 +956,25 @@ export class CourierScheduleService implements OnModuleInit {
       const { timezone } = await this.tz(tenantId);
       const tomorrow = addDaysYmd(localYmd(now, timezone), 1);
       const entries = await this.prisma.courierScheduleEntry.findMany({
+        // В 21:00 — и тем, кого система поставила после 19:00: их ещё не спрашивали
         where: remind
-          ? { tenantId, date: tomorrow, status: 'CONFIRMED', dayAnswer: null, askedAt: { not: null }, remindedAt: null }
+          ? {
+              tenantId,
+              date: tomorrow,
+              status: 'CONFIRMED',
+              OR: [{ dayAnswer: null, askedAt: { not: null }, remindedAt: null }, { askedAt: null }],
+            }
           : { tenantId, date: tomorrow, status: 'CONFIRMED', askedAt: null },
         include: { courier: { select: { telegramUserId: true } } },
       });
       for (const e of entries) {
+        const again = remind && !!e.askedAt;
         const { error } = await this.telegram.call(tenantId, 'sendMessage', {
           chat_id: e.courier.telegramUserId,
           parse_mode: 'HTML',
           text:
             `📅 <b>Завтра ${dayLabel(e.date)}, ${hoursLabel(e.startHour, e.endHour)} — выходите?</b>\n` +
-            (remind ? 'Ответьте, пожалуйста: без ответа кассе сложно планировать смену.' : 'Если планы изменились — скажите сейчас, мы найдём замену.'),
+            (again ? 'Ответьте, пожалуйста: без ответа кассе сложно планировать смену.' : 'Если планы изменились — скажите сейчас, мы найдём замену.'),
           reply_markup: {
             inline_keyboard: [
               [{ text: '✅ Да, выйду', callback_data: `${CB_DAY_YES}${e.id}` }],
@@ -978,7 +985,8 @@ export class CourierScheduleService implements OnModuleInit {
         if (error) continue;
         await this.prisma.courierScheduleEntry.update({
           where: { id: e.id },
-          data: remind ? { remindedAt: now } : { askedAt: now },
+          // Спросили впервые в 21:00 — повтора уже не будет
+          data: again ? { remindedAt: now } : remind ? { askedAt: now, remindedAt: now } : { askedAt: now },
         });
         sent++;
       }
