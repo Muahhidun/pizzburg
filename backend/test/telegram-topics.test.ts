@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { TelegramService } from '../src/telegram/telegram.service';
+import { pickTopicIcons, TelegramService } from '../src/telegram/telegram.service';
 import { unwrapTopicReply } from '../src/orders/telegram-replies.controller';
 
 /** Темы в группах (Дом, 13.12.2026) */
@@ -66,9 +66,9 @@ test('«Создать темы»: без включённых тем — пон
   const cash = report.find((r) => r.chat === 'Группа кассы')!;
   const owner = report.find((r) => r.chat === 'Группа руководства')!;
   assert.equal(cash.ok, true);
-  assert.deepEqual(cash.kept, ['🧾 Заказы']);
+  assert.deepEqual(cash.kept, ['Заказы']);
   assert.equal(cash.created.length, 5);
-  assert.ok(!cash.created.includes('📊 Отчёты и действия кассиров'));
+  assert.ok(!cash.created.includes('Отчёты и действия кассиров'));
   assert.equal(owner.ok, false);
   assert.match(owner.error!, /не включены «Темы»/);
   assert.equal(w.settings.telegram.topics['-100CASH'].orders, 12);
@@ -92,4 +92,31 @@ test('сообщение в теме — не «ответ»: команды п�
   const real: any = { text: '15000', reply_to_message: { message_id: 7 } };
   unwrapTopicReply(real);
   assert.equal(real.reply_to_message.message_id, 7);
+});
+
+test('значки: из набора Telegram, без повторов; названия без эмодзи', () => {
+  const icons = pickTopicIcons([
+    { emoji: '📝', custom_emoji_id: 'note' },
+    { emoji: '❗️', custom_emoji_id: 'bang' },
+    { emoji: '💰', custom_emoji_id: 'bag' },
+    { emoji: '🚗', custom_emoji_id: 'car' },
+    { emoji: '🗣', custom_emoji_id: 'talk' },
+  ]);
+  // «Заказы» без 🛒/🛍/📦 берут 📝, тогда стоп-листу 📝 уже не достаётся
+  assert.deepEqual(icons, { orders: 'note', customers: 'talk', alerts: 'bang', money: 'bag', couriers: 'car' });
+});
+
+test('уже созданные темы переименовываются и получают значок', async () => {
+  const w = world({ '-100CASH': { orders: 12, alerts: 9 } }, (method) => {
+    if (method === 'getChat') return { ok: true, result: { is_forum: true } };
+    if (method === 'getForumTopicIconStickers') return { ok: true, result: [{ emoji: '🛒', custom_emoji_id: 'cart' }] };
+    if (method === 'createForumTopic') return { ok: true, result: { message_thread_id: 50 } };
+    return { ok: true, result: true };
+  });
+  w.settings.telegram.chatId = '-100CASH';
+  await w.service.setupTopics('t');
+  const edits = w.calls.filter((c) => c.method === 'editForumTopic').map((c) => c.body);
+  assert.deepEqual(edits.find((b) => b.message_thread_id === 12), { chat_id: '-100CASH', message_thread_id: 12, name: 'Заказы', icon_custom_emoji_id: 'cart' });
+  assert.deepEqual(edits.find((b) => b.message_thread_id === 9), { chat_id: '-100CASH', message_thread_id: 9, name: 'Тревоги' });
+  assert.ok(w.calls.filter((c) => c.method === 'createForumTopic').every((c) => !/\p{Extended_Pictographic}/u.test(c.body.name)));
 });
