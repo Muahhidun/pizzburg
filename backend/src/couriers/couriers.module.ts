@@ -20,6 +20,7 @@ import { CustomerNoticesService } from './customer-notices.service';
 import { DeliveryForecastService } from './delivery-forecast.service';
 import { CourierRosterService } from './courier-roster.service';
 import { CourierScheduleService } from './courier-schedule.service';
+import { CourierLiveCallService } from './courier-live-call';
 import { CourierLiveService } from './courier-live.service';
 import { CourierRatingService } from './courier-rating.service';
 /**
@@ -41,6 +42,7 @@ import { CourierRatingService } from './courier-rating.service';
     DeliveryForecastService,
     CourierRosterService,
     CourierScheduleService,
+    CourierLiveCallService,
     CourierRatingService,
     CourierLiveService,
     PosterImportService,

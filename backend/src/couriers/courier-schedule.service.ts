@@ -33,6 +33,8 @@ const HORIZON_DAYS = 7;
 const ACTIVE = ['SIGNED', 'CONFIRMED'];
 /** Кто решает в автографике и чьи вызовы система принимает сама */
 export const AUTO_WHO = 'Система';
+/** Срочный вызов днём (задержки): отклики принимаются сразу, без прогноза */
+export const LIVE_WHO = 'Система: задержки';
 /** Курьеру ушло мягкое предупреждение о надёжности */
 export const RELIABILITY_EVENT = 'RELIABILITY_WARN';
 /** Был в графике и за весь день не вышел */
@@ -662,6 +664,7 @@ export class CourierScheduleService implements OnModuleInit {
       ? all.filter((c) => score(c.id) >= (opts.minScore ?? 0)).sort((a, b) => score(b.id) - score(a.id))
       : all;
     const auto = who === AUTO_WHO;
+    const live = who === LIVE_WHO;
     const url = courierAppUrl(slug);
     let sent = 0;
     for (const c of couriers) {
@@ -669,10 +672,13 @@ export class CourierScheduleService implements OnModuleInit {
       const { error } = await this.telegram.call(tenantId, 'sendMessage', {
         chat_id: c.telegramUserId,
         parse_mode: 'HTML',
-        text:
-          `🛵 <b>Нужен курьер: ${dayLabel(date)}, ${hoursLabel(startHour, endHour)}</b>\n` +
-          'Сможете выйти? Если только на часть времени — нажмите «Смогу часть» и выберите часы.' +
-          (auto ? ' Ответ придёт в течение 15 минут.' : ''),
+        text: live
+          ? `🛵 <b>Срочно нужен курьер: сегодня, ${hoursLabel(startHour, endHour)}</b>\n` +
+            'Заказы ждут курьера. Сможете приехать сейчас? Кто первым ответит «смогу» — сразу в графике. ' +
+            'Если только на часть времени — нажмите «Смогу часть».'
+          : `🛵 <b>Нужен курьер: ${dayLabel(date)}, ${hoursLabel(startHour, endHour)}</b>\n` +
+            'Сможете выйти? Если только на часть времени — нажмите «Смогу часть» и выберите часы.' +
+            (auto ? ' Ответ придёт в течение 15 минут.' : ''),
         reply_markup: {
           inline_keyboard: [
             [{ text: '✅ Смогу всё время', callback_data: `${CB_YES}${call.id}` }],
@@ -690,7 +696,9 @@ export class CourierScheduleService implements OnModuleInit {
   async respond(tenantId: string, courierId: string, callId: string, can: boolean, startHour?: number, endHour?: number) {
     const call = await this.prisma.courierCall.findFirst({ where: { id: callId, tenantId } });
     if (!call) throw new NotFoundException('Вызов не найден');
-    if (call.closedAt) throw new BadRequestException('Этот вызов уже закрыт');
+    if (call.closedAt) {
+      throw new BadRequestException(call.createdBy === LIVE_WHO ? 'Спасибо! Курьер уже нашёлся' : 'Этот вызов уже закрыт');
+    }
     const start = can ? startHour ?? call.startHour : null;
     const end = can ? endHour ?? call.endHour : null;
     if (can && (start! < call.startHour || end! > call.endHour || end! - start! < 1)) {
@@ -701,7 +709,69 @@ export class CourierScheduleService implements OnModuleInit {
       create: { callId, courierId, answer: can ? 'CAN' : 'CANNOT', startHour: start, endHour: end },
       update: { answer: can ? 'CAN' : 'CANNOT', startHour: start, endHour: end, status: 'PENDING', decidedBy: null },
     });
-    return { ok: true, call };
+    // Вызов «прямо сейчас» (задержки): кто первым ответил — тот и едет
+    const accepted = can && call.createdBy === LIVE_WHO ? await this.liveAccept(call, courierId, start!, end!) : false;
+    return { ok: true, call, accepted };
+  }
+
+  /**
+   * Срочный вызов днём (Дом, 13.12.2026): первые откликнувшиеся сразу в
+   * графике, без кассира — кто раньше ответил, тот раньше приедет. Набрали
+   * сколько нужно — вызов закрываем. Админам — отчёт в группу.
+   */
+  private async liveAccept(
+    call: { id: string; tenantId: string; date: string; needed: number },
+    courierId: string,
+    start: number,
+    end: number,
+  ) {
+    const taken = await this.prisma.courierCallResponse.count({ where: { callId: call.id, status: 'ACCEPTED' } });
+    if (taken >= call.needed) return false;
+    await this.prisma.courierCallResponse.update({
+      where: { callId_courierId: { callId: call.id, courierId } },
+      data: { status: 'ACCEPTED', decidedBy: LIVE_WHO },
+    });
+    const existing = await this.prisma.courierScheduleEntry.findUnique({
+      where: { courierId_date: { courierId, date: call.date } },
+    });
+    const keep = existing && existing.status !== 'CANCELLED';
+    const s = keep ? Math.min(existing!.startHour, start) : start;
+    const e = keep ? Math.max(existing!.endHour, end) : end;
+    await this.prisma.courierScheduleEntry.upsert({
+      where: { courierId_date: { courierId, date: call.date } },
+      create: { tenantId: call.tenantId, courierId, date: call.date, startHour: s, endHour: e, status: 'CONFIRMED', source: 'CALL', decidedBy: LIVE_WHO },
+      update: { startHour: s, endHour: e, status: 'CONFIRMED', source: 'CALL', decidedBy: LIVE_WHO },
+    });
+    const full = taken + 1 >= call.needed;
+    if (full) await this.closeCall(call.tenantId, call.id);
+    const courier = await this.prisma.courier.findUnique({ where: { id: courierId }, select: { fullName: true, telegramUserId: true } });
+    if (courier) {
+      await this.tell(
+        call.tenantId,
+        courier.telegramUserId,
+        `✅ <b>Ждём вас как можно скорее!</b> Вы в графике: сегодня, ${hoursLabel(s, e)}. Отметьтесь «Я на месте» у раздачи.`,
+      );
+    }
+    await this.telegram.notify(
+      call.tenantId,
+      liveAcceptText(courier?.fullName ?? 'Курьер', start, end, full ? 0 : call.needed - taken - 1),
+    );
+    return true;
+  }
+
+  /**
+   * Часы для вызова «прямо сейчас»: с текущего часа до закрытия. null —
+   * заведение закрыто или до закрытия меньше двух часов (звать поздно).
+   */
+  async hoursLeftToday(tenantId: string, now = new Date()) {
+    const { settings, timezone } = await this.tz(tenantId);
+    const date = localYmd(now, timezone);
+    const hours = this.openHours(settings, timezone, date);
+    const hourNow = Math.floor((now.getTime() - localDayStartUtc(date, timezone).getTime()) / 3_600_000);
+    if (!hours.includes(hourNow)) return null;
+    const endHour = hours[hours.length - 1] + 1;
+    if (endHour - hourNow < 2) return null;
+    return { date, startHour: hourNow, endHour };
   }
 
   /**
@@ -1572,9 +1642,16 @@ export class CourierScheduleService implements OnModuleInit {
     });
     if (!courier || courier.status !== 'ACTIVE') return answer('Нет доступа', true);
     try {
-      const { call } = await this.respond(tenantId, courier.id, callId, can);
+      const { call, accepted } = await this.respond(tenantId, courier.id, callId, can);
       const auto = call.createdBy === AUTO_WHO;
-      await answer(can ? (auto ? 'Спасибо! Ответ — в течение 15 минут' : 'Спасибо! Кассир подтвердит') : 'Понятно, спасибо');
+      const live = call.createdBy === LIVE_WHO;
+      await answer(
+        can
+          ? live
+            ? accepted ? 'Ждём вас!' : 'Спасибо! Курьер уже нашёлся'
+            : auto ? 'Спасибо! Ответ — в течение 15 минут' : 'Спасибо! Кассир подтвердит'
+          : 'Понятно, спасибо',
+      );
       if (cb.message) {
         await this.telegram.call(tenantId, 'editMessageText', {
           chat_id: cb.message.chat.id,
@@ -1583,7 +1660,11 @@ export class CourierScheduleService implements OnModuleInit {
           text:
             `🛵 <b>${dayLabel(call.date)}, ${hoursLabel(call.startHour, call.endHour)}</b>\n` +
             (can
-              ? auto
+              ? live
+                ? accepted
+                  ? '✅ Вы ответили: смогу. Вы в графике — ждём вас!'
+                  : 'Спасибо, что откликнулись! Курьер уже нашёлся.'
+                : auto
                 ? '✅ Вы ответили: смогу. Ответ придёт в течение 15 минут.'
                 : '✅ Вы ответили: смогу. Ждите подтверждения кассира.'
               : '✖ Вы ответили: не смогу.'),
@@ -1602,6 +1683,14 @@ export class CourierScheduleService implements OnModuleInit {
       this.logger.warn(`Курьеру ${chatId} не ушло про график: ${e instanceof Error ? e.message : e}`);
     }
   }
+}
+
+/** Группе админов: курьер откликнулся на срочный вызов */
+export function liveAcceptText(fullName: string, start: number, end: number, left: number): string {
+  return (
+    `🛵 <b>${esc(shortName(fullName))} едет на вызов</b> — в графике сегодня ${hoursLabel(start, end)}.\n` +
+    (left > 0 ? `Нужен ещё ${left}, вызов открыт.` : 'Курьеров хватает, вызов закрыт.')
+  );
 }
 
 function statusText(status: string, date: string, start: number, end: number) {
