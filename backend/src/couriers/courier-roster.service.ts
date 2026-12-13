@@ -45,6 +45,10 @@ export interface RosterCourier {
   /** Основной курьер и его обычная неделя */
   isCore: boolean;
   weeklyTemplate: Record<string, [number, number]> | null;
+  /** На паузе до (последний день паузы — накануне) */
+  pausedUntil: string | null;
+  /** Последний ответ на «Вы ещё работаете?» */
+  activityAnswer: string | null;
 }
 
 /**
@@ -70,7 +74,16 @@ export class CourierRosterService {
     const [couriers, shifts, delivered, payouts, applications] = await Promise.all([
       this.prisma.courier.findMany({
         where: { tenantId, status: 'ACTIVE' },
-        select: { id: true, fullName: true, phone: true, selfieFileId: true, isCore: true, weeklyTemplate: true },
+        select: {
+          id: true,
+          fullName: true,
+          phone: true,
+          selfieFileId: true,
+          isCore: true,
+          weeklyTemplate: true,
+          pausedUntil: true,
+          activityAnswer: true,
+        },
       }),
       this.prisma.courierShift.findMany({
         where: { tenantId, OR: [{ endedAt: null }, { startedAt: { gte: dayStart } }, { endedAt: { gte: dayStart } }] },
@@ -153,6 +166,8 @@ export class CourierRosterService {
         lastShiftAt: lastShiftAt.get(c.id)?.toISOString() ?? null,
         isCore: !!c.isCore,
         weeklyTemplate: (c.weeklyTemplate as Record<string, [number, number]> | null) ?? null,
+        pausedUntil: c.pausedUntil && c.pausedUntil > now ? c.pausedUntil.toISOString() : null,
+        activityAnswer: c.activityAnswer,
       });
     }
 
@@ -242,7 +257,8 @@ export class CourierRosterService {
     await this.prisma.$transaction([
       this.prisma.courier.update({
         where: { id: courierId },
-        data: { status: 'DISABLED', isCore: false, weeklyTemplate: Prisma.DbNull },
+        // «Основной» и обычная неделя остаются: вернём из архива — всё как было
+        data: { status: 'DISABLED', disabledAt: now },
       }),
       // Будущие дни в графике снимаем, прошлые остаются для отчётов
       this.prisma.courierScheduleEntry.updateMany({
@@ -251,6 +267,71 @@ export class CourierRosterService {
       }),
     ]);
     return { ok: true };
+  }
+
+  /** Архив (Дом, 13.12.2026): удалённые курьеры, их можно вернуть */
+  async archive(tenantId: string) {
+    const couriers = await this.prisma.courier.findMany({
+      where: { tenantId, status: 'DISABLED' },
+      orderBy: { disabledAt: 'desc' },
+      select: { id: true, fullName: true, disabledAt: true, isCore: true, activityAnswer: true },
+    });
+    const ids = couriers.map((c) => c.id);
+    const [last, delivered] = await Promise.all([
+      this.prisma.courierShift.groupBy({ by: ['courierId'], where: { courierId: { in: ids } }, _max: { startedAt: true } }),
+      this.prisma.deliveryTask.groupBy({ by: ['courierId'], where: { courierId: { in: ids }, status: 'DELIVERED' }, _count: { _all: true } }),
+    ]);
+    return couriers.map((c) => ({
+      id: c.id,
+      name: c.fullName,
+      isCore: c.isCore,
+      archivedAt: c.disabledAt?.toISOString() ?? null,
+      lastShiftAt: last.find((l) => l.courierId === c.id)?._max.startedAt?.toISOString() ?? null,
+      deliveries: delivered.find((d) => d.courierId === c.id)?._count._all ?? 0,
+      answer: c.activityAnswer,
+    }));
+  }
+
+  /** Вернуть из архива: снова в списках и вызовах, основной — со своей неделей */
+  async restore(tenantId: string, courierId: string) {
+    const c = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId, status: 'DISABLED' } });
+    if (!c) throw new NotFoundException('В архиве такого курьера нет');
+    await this.prisma.courier.update({
+      where: { id: courierId },
+      data: { status: 'ACTIVE', disabledAt: null, pausedUntil: null, activityAnswer: null, activityAskedAt: new Date() },
+    });
+    return { ok: true, isCore: c.isCore };
+  }
+
+  /**
+   * Пауза до дня `until` включительно (Дом, 13.12.2026: основной курьер
+   * разбил машину). Не зовём, не напоминаем, дни паузы в графике снимаем.
+   * `until` пусто — снять паузу.
+   */
+  async pause(tenantId: string, courierId: string, until: string | null, who: string, now = new Date()) {
+    const c = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId, status: 'ACTIVE' } });
+    if (!c) throw new NotFoundException('Курьер не найден');
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { settings: true } });
+    const timezone: string = (tenant?.settings as any)?.timezone ?? DEFAULT_TIMEZONE;
+    const today = localYmd(now, timezone);
+    if (until === null) {
+      await this.prisma.courier.update({ where: { id: courierId }, data: { pausedUntil: null } });
+      return { ok: true, pausedUntil: null, isCore: c.isCore };
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(until) || until < today) throw new BadRequestException('Укажите дату не раньше сегодня');
+    const end = new Date(localDayStartUtc(until, timezone).getTime() + 86_400_000);
+    await this.prisma.$transaction([
+      this.prisma.courier.update({ where: { id: courierId }, data: { pausedUntil: end } }),
+      this.prisma.courierScheduleEntry.updateMany({
+        where: { courierId, date: { gte: today, lte: until }, status: { not: 'CANCELLED' } },
+        data: { status: 'CANCELLED', decidedBy: `пауза: ${who}` },
+      }),
+    ]);
+    return { ok: true, pausedUntil: end.toISOString(), isCore: c.isCore };
+  }
+
+  zeroNegative(tenantId: string, courierId: string, who: string) {
+    return this.cash.zeroNegative(tenantId, courierId, who);
   }
 
   writeOffOld(tenantId: string, courierId: string, who: string) {

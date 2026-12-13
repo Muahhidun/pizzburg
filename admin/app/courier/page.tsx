@@ -820,19 +820,17 @@ export default function CourierPage() {
         </Card>
       )}
 
-      {(me.cash.balance > 0 ||
-          me.cash.pendingHandover ||
-          me.cash.cashOrders?.some((o) => o.paidOtherwise?.status === 'PENDING')) && (
+      {(me.cash.balance > 0 || me.cash.pendingHandover || (me.cash.cashOrders?.length ?? 0) > 0) && (
         <Card>
           <div className="flex items-baseline justify-between">
             <span className="opacity-70">Наличные на руках</span>
-            <span className="text-xl font-bold">{tenge(me.cash.balance)}</span>
+            <span className="text-xl font-bold">{tenge(Math.max(me.cash.balance, 0))}</span>
           </div>
           {me.cash.pendingHandover ? (
             <div className="mt-2 text-sm">
               Ждём, когда кассир подтвердит {tenge(me.cash.pendingHandover.amount)}
             </div>
-          ) : (
+          ) : me.cash.balance <= 0 ? null : (
             <button
               disabled={busy}
               onClick={() => act('/cash/hand-in')}

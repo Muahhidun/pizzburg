@@ -1,3 +1,4 @@
+import { CourierActivityService } from './courier-activity.service';
 import { Module } from '@nestjs/common';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PosterModule } from '../poster/poster.module';
@@ -32,6 +33,7 @@ import { CourierRatingService } from './courier-rating.service';
   imports: [PosterModule, NotificationsModule, OrdersModule],
   controllers: [DispatchController, CourierAppController],
   providers: [
+    CourierActivityService,
     AssignmentService,
     CourierAppService,
     CourierAlertsService,
@@ -53,6 +55,7 @@ import { CourierRatingService } from './courier-rating.service';
     DispatchDeviceGuard,
   ],
   exports: [
+    CourierActivityService,
     HousePointsService,
     CourierLiveService,
     CourierRatingService,

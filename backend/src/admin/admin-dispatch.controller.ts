@@ -20,6 +20,7 @@ import { CourierLiveService } from '../couriers/courier-live.service';
 import { HousePointsService } from '../couriers/house-points';
 import { CourierRatingService } from '../couriers/courier-rating.service';
 import { CourierRosterService } from '../couriers/courier-roster.service';
+import { CourierActivityService } from '../couriers/courier-activity.service';
 import { CourierScheduleService } from '../couriers/courier-schedule.service';
 import { DispatchBoardService } from '../couriers/dispatch-board.service';
 import { AdminActor, AdminActorValue, AdminRoles } from './admin-actor';
@@ -136,6 +137,11 @@ class DecisionDto {
   @IsBoolean() approve: boolean;
 }
 
+class PauseDto {
+  /** Последний день паузы YYYY-MM-DD; пусто — снять паузу */
+  @IsOptional() @IsString() @Length(10, 10) until?: string | null;
+}
+
 /**
  * «Касса» → «Курьеры» (Дом, 28.11.2026): кто на смене и отработал,
  * наличные и расчёт, новые заявки. Кнопки — те же действия, что в
@@ -150,7 +156,47 @@ export class AdminCouriersController {
     private readonly ratings: CourierRatingService,
     private readonly live: CourierLiveService,
     private readonly housePoints: HousePointsService,
+    private readonly activity: CourierActivityService,
   ) {}
+
+  /** Архив удалённых курьеров (только владелец) */
+  @Get('archive')
+  @AdminRoles(StaffRole.OWNER)
+  archive(@AdminActor() actor: AdminActorValue) {
+    return this.roster.archive(actor.tenantId);
+  }
+
+  /** Вернуть из архива */
+  @Post(':id/restore')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  restore(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    return this.activity.restore(actor.tenantId, id);
+  }
+
+  /** Пауза до даты: не звать и не ставить в график */
+  @Post(':id/pause')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  pause(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: PauseDto) {
+    return this.activity.pause(actor.tenantId, id, dto.until ?? null, actor.displayName);
+  }
+
+  /** Счёт наличных в минусе — обнулить после проверки */
+  @Post(':id/cash/zero')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  zeroCash(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    return this.roster.zeroNegative(actor.tenantId, id, actor.displayName);
+  }
+
+  /** Кого бот спросил бы «Вы ещё работаете?» сейчас */
+  @Get('activity/candidates')
+  @AdminRoles(StaffRole.OWNER)
+  async activityCandidates(@AdminActor() actor: AdminActorValue) {
+    const list = await this.activity.candidates(actor.tenantId);
+    return list.map((c) => ({ id: c.id, name: c.fullName, lastShiftAt: c.lastShiftAt, askedAt: c.activityAskedAt }));
+  }
 
   /** Точки домов по отметкам курьеров: пересчитать сейчас (только владелец) */
   @Post('house-points/rebuild')

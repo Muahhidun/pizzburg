@@ -34,6 +34,14 @@ const ACTIVE = ['SIGNED', 'CONFIRMED'];
 /** Кто решает в автографике и чьи вызовы система принимает сама */
 export const AUTO_WHO = 'Система';
 /** Срочный вызов днём (задержки): отклики принимаются сразу, без прогноза */
+/**
+ * Не на паузе (Дом, 13.12.2026): курьер разбил машину или занят — его не
+ * зовём, не напоминаем и не ставим в график, пока пауза не кончится.
+ */
+export function notPaused(now = new Date()): Prisma.CourierWhereInput {
+  return { OR: [{ pausedUntil: null }, { pausedUntil: { lte: now } }] };
+}
+
 export const LIVE_WHO = 'Система: задержки';
 /** Курьеру ушло мягкое предупреждение о надёжности */
 export const RELIABILITY_EVENT = 'RELIABILITY_WARN';
@@ -449,7 +457,7 @@ export class CourierScheduleService implements OnModuleInit {
 
   async remindCore(now = new Date()) {
     const couriers = await this.prisma.courier.findMany({
-      where: { isCore: true, status: 'ACTIVE' },
+      where: { isCore: true, status: 'ACTIVE', ...notPaused(now) },
       select: { id: true, tenantId: true, telegramUserId: true, tenant: { select: { slug: true } } },
     });
     let sent = 0;
@@ -655,7 +663,7 @@ export class CourierScheduleService implements OnModuleInit {
     });
     const skip = new Set([...busy.map((b) => b.courierId), ...(opts.skip ?? [])]);
     const all = await this.prisma.courier.findMany({
-      where: { tenantId, status: 'ACTIVE' },
+      where: { tenantId, status: 'ACTIVE', ...notPaused() },
       select: { id: true, telegramUserId: true },
     });
     // Автовызов: первыми — надёжные; подводящих в первую волну не зовём
@@ -786,7 +794,7 @@ export class CourierScheduleService implements OnModuleInit {
     const today = localYmd(new Date(), timezone);
     const dates = Array.from({ length: HORIZON_DAYS }, (_, i) => addDaysYmd(today, i));
     const couriers = await this.prisma.courier.findMany({
-      where: { tenantId, status: 'ACTIVE' },
+      where: { tenantId, status: 'ACTIVE', ...notPaused() },
       select: { id: true, telegramUserId: true },
     });
     const filled = await this.prisma.courierScheduleEntry.groupBy({
@@ -916,12 +924,14 @@ export class CourierScheduleService implements OnModuleInit {
     const today = localYmd(new Date(), timezone);
     const couriers = await this.prisma.courier.findMany({
       where: { tenantId, status: 'ACTIVE', isCore: true, ...(courierId ? { id: courierId } : {}) },
-      select: { id: true, weeklyTemplate: true },
+      select: { id: true, weeklyTemplate: true, pausedUntil: true },
     });
     let added = 0;
     for (const c of couriers) {
       for (let i = 0; i < HORIZON_DAYS; i++) {
         const date = addDaysYmd(today, i);
+        // На паузе — дни паузы не ставим, после неё неделя вернётся сама
+        if (c.pausedUntil && localDayStartUtc(date, timezone) < c.pausedUntil) continue;
         const day = templateHours(c.weeklyTemplate, date);
         if (!day) continue;
         const open = this.openHours(settings, timezone, date);

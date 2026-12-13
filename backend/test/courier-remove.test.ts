@@ -29,10 +29,10 @@ function world(o: { open?: number; cash?: number; settlement?: number; card?: nu
   return { svc, courier, entries };
 }
 
-test('удалить: отключён, не «основной», будущие дни сняты, прошлые остались', async () => {
+test('в архив: отключён, будущие дни сняты, прошлые остались', async () => {
   const w = world();
   await w.svc.remove('t', 'c1', 'Дом', new Date('2026-12-13T08:00:00Z'));
-  assert.deepEqual([w.courier.status, w.courier.isCore], ['DISABLED', false]);
+  assert.equal(w.courier.status, 'DISABLED');
   assert.deepEqual(w.entries.map((e) => e.status), ['CONFIRMED', 'CANCELLED']);
 });
 
@@ -41,4 +41,11 @@ test('с открытой сменой, наличными, расчётом и�
   await assert.rejects(world({ cash: 1450 }).svc.remove('t', 'c1', 'Дом'), /наличные/);
   await assert.rejects(world({ settlement: 1 }).svc.remove('t', 'c1', 'Дом'), /расчёт/);
   await assert.rejects(world({ card: 3290 }).svc.remove('t', 'c1', 'Дом'), /картой/);
+});
+
+test('в архиве «основной» и неделя остаются — вернём как было', async () => {
+  const w = world();
+  await w.svc.remove('t', 'c1', 'Дом', new Date('2026-12-13T08:00:00Z'));
+  assert.equal(w.courier.isCore, true);
+  assert.deepEqual(w.courier.weeklyTemplate, { mon: [10, 22] });
 });

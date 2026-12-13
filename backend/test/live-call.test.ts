@@ -119,8 +119,10 @@ test('задержки — в группу «Вызвать курьера? Да
 });
 
 test('свободный курьер у раздачи или заказы недавние — не спрашиваем', async () => {
-  assert.equal(await world({ free: 1 }).svc.check(), 0);
-  assert.equal(await world({ ages: [10, 12] }).svc.check(), 0);
+  const free = world({ free: 1 });
+  assert.equal(await free.svc.check(free.now), 0);
+  const recent = world({ ages: [10, 12] });
+  assert.equal(await recent.svc.check(recent.now), 0);
 });
 
 test('«Да» — вызов курьерам (кроме тех, кто на смене), второе нажатие — «Уже решено»', async () => {

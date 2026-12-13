@@ -140,3 +140,16 @@ test('список «оплатил иначе»: только то, что ум
   assert.deepEqual(stillOnHand(list, 5500).map((x) => x.taskId), ['new', 'wait', 'mid']);
   assert.deepEqual(stillOnHand(list, 0).map((x) => x.taskId), ['wait']);
 });
+
+test('«картой», пока ждёт карточка «сдаёт» — карточка заменяется на новую сумму (13.12.2026)', async () => {
+  const w = world();
+  (w as any).service['telegram'].linkOrders = async (_t: string, s: string) => s;
+  w.entries.push(
+    { id: 'col2', tenantId: 't', courierId: 'c1', taskId: 'k2', type: 'COLLECTED', status: 'CONFIRMED', amount: 3000, createdAt: new Date() },
+    { id: 'h1', tenantId: 't', courierId: 'c1', taskId: null, type: 'HANDED_IN', status: 'PENDING', amount: -8000, claimedAmount: 8000, createdAt: new Date() },
+  );
+  await w.service.requestPaidOtherwise('t', w.courier, 'k', 'CARD');
+  assert.equal(w.entries.find((e) => e.id === 'h1').status, 'REJECTED');
+  const fresh = w.entries.filter((e) => e.type === 'HANDED_IN' && e.status === 'PENDING');
+  assert.deepEqual(fresh.map((e) => e.claimedAmount), [3000]);
+});

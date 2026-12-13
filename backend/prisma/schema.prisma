@@ -1357,6 +1357,14 @@ model Courier {
   /// Обычная неделя основного курьера: { "mon": [12, 18], ... }; нет дня —
   /// выходной
   weeklyTemplate   Json?
+  /// Пауза (Дом, 13.12.2026): до этого времени курьера не зовём и не ставим
+  /// в график — разбил машину, занят месяц. Потом всё возвращается само
+  pausedUntil      DateTime?
+  /// Опрос «Вы ещё работаете?» для давно не выходивших: когда спросили,
+  /// что ответил (YES / PAUSE / NO / BLOCKED / SILENT / KEEP) и когда
+  activityAskedAt    DateTime?
+  activityAnswer     String?
+  activityAnsweredAt DateTime?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 

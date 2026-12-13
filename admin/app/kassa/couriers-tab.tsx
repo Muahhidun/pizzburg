@@ -41,6 +41,9 @@ type Courier = {
   isCore: boolean;
   /** Дни недели { mon: [10, 22] } или смены по кругу { cycle: {...} } */
   weeklyTemplate: Template | null;
+  /** Пауза: не зовём до этого времени */
+  pausedUntil: string | null;
+  activityAnswer: string | null;
 };
 
 type Roster = {
@@ -219,7 +222,7 @@ export function CouriersTab() {
                   {c.phone ?? '—'} · последняя смена {dm(c.lastShiftAt)}
                 </div>
                 <CoreRow c={c} onSaved={load} />
-                <RemoveCourier c={c} onDone={load} />
+                <OwnerTools c={c} onDone={load} />
               </div>
               {c.cashOnHand > 0 && (
                 <span className="text-sm text-amber-700 dark:text-amber-400">на руках {formatTenge(c.cashOnHand)}</span>
@@ -228,6 +231,8 @@ export function CouriersTab() {
           ))}
         </Group>
       )}
+
+      <ArchiveSection onChanged={load} />
     </div>
   );
 }
@@ -297,7 +302,7 @@ function CourierCard({
       </div>
 
       <CoreRow c={c} onSaved={reload} />
-      <RemoveCourier c={c} onDone={reload} />
+      <OwnerTools c={c} onDone={reload} />
 
       {h && (
         <div className="mt-3 rounded-xl bg-amber-50 p-3 text-sm dark:bg-amber-950/40">
@@ -777,20 +782,31 @@ function CardBlock({
   );
 }
 
+/** Последний день паузы: pausedUntil — начало дня возвращения */
+const pauseLastDay = (iso: string) => dm(new Date(new Date(iso).getTime() - 86_400_000).toISOString());
+
 /**
- * «Удалить курьера» (Дом, 13.12.2026) — только владелец. Курьер пропадает
- * из списков и вызовов, войти больше не может; его доставки и деньги в
- * отчётах остаются. С открытой сменой или долгом сервер не даст.
+ * Пауза, минус по наличным и «В архив» (Дом, 13.12.2026). Пауза видна
+ * всем, кнопки — только владельцу. Архив: курьер пропадает из списков и
+ * вызовов, войти не может; доставки и расчёты в отчётах остаются, вернуть
+ * можно из «Архива» внизу. С открытой сменой или долгом сервер не даст.
  */
-function RemoveCourier({ c, onDone }: { c: { id: string; name: string }; onDone: () => void }) {
+function OwnerTools({
+  c,
+  onDone,
+}: {
+  c: { id: string; name: string; pausedUntil?: string | null; cashOnHand?: number; isCore?: boolean };
+  onDone: () => void;
+}) {
   const isOwner = useIsOwner();
   const [busy, setBusy] = useState(false);
-  if (!isOwner) return null;
-  const remove = async () => {
-    if (!confirm(`Удалить курьера ${c.name}? Он пропадёт из списка и вызовов и не сможет войти. Доставки и расчёты в отчётах останутся.`)) return;
+  const [pausing, setPausing] = useState(false);
+  const [until, setUntil] = useState(() => ymdLocal(new Date(Date.now() + 14 * 86_400_000)));
+  const run = async (path: string, body?: unknown) => {
     setBusy(true);
     try {
-      await api.post(`/admin/couriers/${c.id}/remove`);
+      await api.post(path, body);
+      setPausing(false);
       onDone();
     } catch (e) {
       alert(e instanceof Error ? e.message : String(e));
@@ -798,9 +814,156 @@ function RemoveCourier({ c, onDone }: { c: { id: string; name: string }; onDone:
       setBusy(false);
     }
   };
+  const paused = c.pausedUntil ? (
+    <div className="mt-1 text-xs text-sky-700 dark:text-sky-400">⏸ Пауза по {pauseLastDay(c.pausedUntil)} включительно — не зовём</div>
+  ) : null;
+  if (!isOwner) return paused;
+  const negative = (c.cashOnHand ?? 0) < 0;
   return (
-    <button disabled={busy} onClick={remove} className="mt-1 text-xs text-red-600 underline dark:text-red-400">
-      Удалить курьера
-    </button>
+    <div className="mt-1 text-xs">
+      {paused}
+      {negative && (
+        <div className="mt-1 text-red-600 dark:text-red-400">
+          Счёт наличных в минусе: {formatTenge(-(c.cashOnHand ?? 0))} — сдал больше, чем числилось.{' '}
+          <button
+            disabled={busy}
+            className="underline"
+            onClick={() => {
+              if (confirm(`Обнулить минус ${formatTenge(-(c.cashOnHand ?? 0))} у ${c.name}? Делайте, если курьеру ничего не должны.`))
+                run(`/admin/couriers/${c.id}/cash/zero`);
+            }}
+          >
+            Обнулить
+          </button>
+        </div>
+      )}
+      {pausing ? (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <span>Пауза по</span>
+          <input
+            type="date"
+            value={until}
+            min={ymdLocal(new Date())}
+            onChange={(e) => setUntil(e.target.value)}
+            className="rounded border px-1 py-0.5 dark:bg-neutral-800"
+          />
+          <button disabled={busy || !until} className="underline" onClick={() => run(`/admin/couriers/${c.id}/pause`, { until })}>
+            Поставить
+          </button>
+          <button className="text-neutral-500 underline" onClick={() => setPausing(false)}>
+            Отмена
+          </button>
+        </div>
+      ) : (
+        <div className="mt-1 flex flex-wrap gap-3">
+          {c.pausedUntil ? (
+            <button
+              disabled={busy}
+              className="text-sky-700 underline dark:text-sky-400"
+              onClick={() => run(`/admin/couriers/${c.id}/pause`, { until: null })}
+            >
+              Снять паузу
+            </button>
+          ) : (
+            <button disabled={busy} className="text-sky-700 underline dark:text-sky-400" onClick={() => setPausing(true)}>
+              Пауза
+            </button>
+          )}
+          <button
+            disabled={busy}
+            className="text-red-600 underline dark:text-red-400"
+            onClick={() => {
+              if (
+                confirm(
+                  `Убрать ${c.name} в архив? Пропадёт из списка и вызовов и не сможет войти. Доставки и расчёты останутся, вернуть можно из «Архива» внизу.`,
+                )
+              )
+                run(`/admin/couriers/${c.id}/remove`);
+            }}
+          >
+            В архив
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Archived = {
+  id: string;
+  name: string;
+  isCore: boolean;
+  archivedAt: string | null;
+  lastShiftAt: string | null;
+  deliveries: number;
+  answer: string | null;
+};
+
+const ANSWER: Record<string, string> = {
+  NO: 'сам сказал, что не работает',
+  SILENT: 'не ответил боту',
+  BLOCKED: 'заблокировал бота',
+};
+
+/** Архив курьеров (Дом, 13.12.2026): откуда можно вернуть */
+function ArchiveSection({ onChanged }: { onChanged: () => void }) {
+  const isOwner = useIsOwner();
+  const [open, setOpen] = useState(false);
+  const [list, setList] = useState<Archived[] | null>(null);
+  const [busy, setBusy] = useState('');
+  const load = useCallback(async () => {
+    try {
+      setList(await api.get<Archived[]>('/admin/couriers/archive'));
+    } catch {
+      setList([]);
+    }
+  }, []);
+  useEffect(() => {
+    if (isOwner) load();
+  }, [isOwner, load]);
+  if (!isOwner || !list) return null;
+  const restore = async (a: Archived) => {
+    if (!confirm(`Вернуть ${a.name} из архива? Снова сможет войти и получать вызовы${a.isCore ? ', обычная неделя встанет в график' : ''}.`)) return;
+    setBusy(a.id);
+    try {
+      await api.post(`/admin/couriers/${a.id}/restore`);
+      await load();
+      onChanged();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy('');
+    }
+  };
+  return (
+    <section>
+      <button className="mb-2 font-semibold underline" onClick={() => setOpen(!open)}>
+        Архив · {list.length} {open ? '▲' : '▼'}
+      </button>
+      {open &&
+        (list.length === 0 ? (
+          <p className="rounded-2xl bg-white p-4 text-sm text-neutral-500 dark:bg-neutral-900">Пусто</p>
+        ) : (
+          <ul className="space-y-2">
+            {list.map((a) => (
+              <li key={a.id} className="flex items-center gap-3 rounded-2xl bg-white p-3 dark:bg-neutral-900">
+                <div className="flex-1">
+                  <div className="font-medium">
+                    {a.isCore && '⭐ '}
+                    {a.name}
+                  </div>
+                  <div className="text-xs text-neutral-500">
+                    в архиве с {dm(a.archivedAt)} · последняя смена {dm(a.lastShiftAt)} · {a.deliveries} дост.
+                    {a.answer && ANSWER[a.answer] ? ` · ${ANSWER[a.answer]}` : ''}
+                  </div>
+                </div>
+                <button disabled={busy === a.id} className="btn-secondary px-3 py-1 text-sm" onClick={() => restore(a)}>
+                  Вернуть
+                </button>
+              </li>
+            ))}
+          </ul>
+        ))}
+    </section>
   );
 }

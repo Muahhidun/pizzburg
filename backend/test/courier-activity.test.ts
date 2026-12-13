@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { ACTIVITY_DEFAULTS, isBlocked, shouldAsk } from '../src/couriers/courier-activity.service';
+import { stillOnHand } from '../src/couriers/courier-cash.service';
+
+/** «Вы ещё работаете?», пауза и кнопка «Картой» при минусе (Дом, 13.12.2026) */
+
+const now = new Date('2026-12-13T07:00:00Z');
+const daysAgo = (d: number) => new Date(now.getTime() - d * 86_400_000);
+const base = {
+  id: 'c',
+  approvedAt: daysAgo(60),
+  createdAt: daysAgo(60),
+  lastShiftAt: daysAgo(10),
+  pausedUntil: null,
+  activityAskedAt: null,
+  hasPlans: false,
+};
+
+test('спрашиваем, кто не выходил неделю; не чаще раза в 30 дней', () => {
+  assert.equal(shouldAsk(base, ACTIVITY_DEFAULTS, now), true);
+  assert.equal(shouldAsk({ ...base, lastShiftAt: daysAgo(3) }, ACTIVITY_DEFAULTS, now), false);
+  assert.equal(shouldAsk({ ...base, activityAskedAt: daysAgo(12) }, ACTIVITY_DEFAULTS, now), false);
+  assert.equal(shouldAsk({ ...base, activityAskedAt: daysAgo(31) }, ACTIVITY_DEFAULTS, now), true);
+});
+
+test('не спрашиваем записанных, на паузе и неделю после паузы; новичка — с одобрения', () => {
+  assert.equal(shouldAsk({ ...base, hasPlans: true }, ACTIVITY_DEFAULTS, now), false);
+  assert.equal(shouldAsk({ ...base, pausedUntil: daysAgo(-5) }, ACTIVITY_DEFAULTS, now), false);
+  assert.equal(shouldAsk({ ...base, pausedUntil: daysAgo(3) }, ACTIVITY_DEFAULTS, now), false);
+  assert.equal(shouldAsk({ ...base, pausedUntil: daysAgo(8) }, ACTIVITY_DEFAULTS, now), true);
+  assert.equal(shouldAsk({ ...base, lastShiftAt: null, approvedAt: daysAgo(2) }, ACTIVITY_DEFAULTS, now), false);
+  assert.equal(shouldAsk({ ...base, lastShiftAt: null, approvedAt: daysAgo(9) }, ACTIVITY_DEFAULTS, now), true);
+});
+
+test('заблокированный бот — видно по ошибке Telegram', () => {
+  assert.equal(isBlocked('Forbidden: bot was blocked by the user'), true);
+  assert.equal(isBlocked('Bad Request: chat not found'), true);
+  assert.equal(isBlocked('Forbidden: user is deactivated'), true);
+  assert.equal(isBlocked('Too Many Requests: retry after 3'), false);
+  assert.equal(isBlocked(null), false);
+});
+
+test('счёт в минусе: заказы после сдачи всё равно с кнопкой «Картой»', () => {
+  const o = (taskId: string, amount: number, fresh: boolean, status?: string) => ({
+    taskId,
+    number: taskId,
+    amount,
+    fresh,
+    paidOtherwise: status ? { status, paidBy: 'CARD' } : null,
+  });
+  // −8 550 до смены, сегодня два наличных заказа 4 000 и 3 000: счёт −1 550
+  const list = [o('new', 4000, true), o('mid', 3000, true), o('old', 2500, false)];
+  assert.deepEqual(stillOnHand(list, -1550).map((x) => x.taskId), ['new', 'mid']);
+  // Положительный счёт: старые — по остатку после свежих
+  assert.deepEqual(stillOnHand(list, 9500).map((x) => x.taskId), ['new', 'mid', 'old']);
+  assert.deepEqual(stillOnHand(list, 8000).map((x) => x.taskId), ['new', 'mid']);
+  // Подтверждённый «картой» — не показываем, ждущий — показываем
+  assert.deepEqual(stillOnHand([o('a', 4000, true, 'CONFIRMED'), o('b', 3000, true, 'PENDING')], -4000).map((x) => x.taskId), ['b']);
+});
