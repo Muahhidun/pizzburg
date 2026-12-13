@@ -13,10 +13,10 @@ const VENUE = { lat: 51.7, lng: 75.3 };
 const HOME = { lat: 51.73, lng: 75.32 };
 const north = (m: number) => ({ lat: HOME.lat + m / 111_195, lng: HOME.lng });
 
-function world(opts: { pilot?: boolean; live?: boolean; trace?: [number, number][] } = {}) {
+function world(opts: { pilot?: boolean; live?: boolean; trace?: [number, number][]; auto?: boolean } = {}) {
   const pilot = opts.pilot ?? true;
   const courier = { id: 'c1', status: 'ACTIVE', fullName: 'Силуянов Александр', telegramUserId: '555' };
-  const settings = { couriers: { livePilot: pilot ? ['c1'] : [] } };
+  const settings = { couriers: { livePilot: pilot ? ['c1'] : [], traceAuto: opts.auto ?? true } };
   const task: any = {
     id: 'k1',
     kind: 'DELIVERY',
@@ -99,6 +99,13 @@ test('ещё у дома — только «Я на месте» и пуш кл�
   assert.deepEqual(w.events.map((e) => e.type), ['ARRIVED', 'PUSH_ARRIVED']);
   await w.svc.traceTick(sec(800));
   assert.equal(w.events.filter((e) => e.type === 'ARRIVED').length, 1);
+});
+
+test('автоотметки выключены — трек ничего не отмечает сам (Дом, 13.12.2026)', async () => {
+  const w = world({ trace: TRIP, auto: false });
+  await w.svc.traceTick(sec(900));
+  assert.equal(w.task.status, 'PICKED_UP');
+  assert.deepEqual(w.events.filter((e) => ['ARRIVED', 'DELIVERED'].includes(e.type)), []);
 });
 
 test('не из пробы — трек не трогаем', async () => {

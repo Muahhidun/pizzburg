@@ -439,8 +439,9 @@ export class CourierAppService implements OnModuleInit {
 
     const now = new Date();
     const pilot = this.isPilot(actor);
-    // Пилот трансляции: забыл «Доставлен», а по треку отдал — закрываем сами
-    if (pilot) await this.closeCarriedByTrace(actor, now);
+    // Пилот трансляции: забыл «Доставлен», а по треку отдал — закрываем сами.
+    // Только при включённых автоотметках (пока у адресов нет координат — выкл.)
+    if (pilot && traceAutoOn(actor.tenantSettings)) await this.closeCarriedByTrace(actor, now);
     const busy = await this.prisma.deliveryTask.findFirst({
       where: { courierId: courier.id, status: 'PICKED_UP' },
       include: { order: { select: { number: true } } },
@@ -985,7 +986,7 @@ export class CourierAppService implements OnModuleInit {
       const tenants = await this.prisma.tenant.findMany({ select: { id: true, slug: true, settings: true } });
       for (const t of tenants) {
         const pilot = livePilot(t.settings);
-        if (pilot.length === 0) continue;
+        if (pilot.length === 0 || !traceAutoOn(t.settings)) continue;
         const tasks = await this.prisma.deliveryTask.findMany({
           where: { tenantId: t.id, status: 'PICKED_UP', courierId: { in: pilot } },
           include: { order: { select: { number: true } }, courier: true },
@@ -1549,4 +1550,17 @@ export function batchOrderWarnText(first: string | number, second: string | numb
     'считает, кого везти первым, чтобы оба клиента получили заказ вовремя. ' +
     '«Доставлен» нажимайте сразу у каждого клиента.'
   );
+}
+
+/**
+ * Автоотметки по треку: «Я на месте» и «Доставлен» без нажатия курьера.
+ *
+ * Выключены (Дом, 13.12.2026): у половины адресов ещё нет координат, и
+ * курьер не знает, отметится заказ сам или нет. Пока не наберём точки
+ * домов, курьеры отмечают сами; трансляция и точки при этом пишутся.
+ * Включить — `settings.couriers.traceAuto = true`.
+ */
+export function traceAutoOn(settings: unknown): boolean {
+  const couriers = ((settings ?? {}) as { couriers?: { traceAuto?: unknown } }).couriers;
+  return couriers?.traceAuto === true;
 }

@@ -467,6 +467,29 @@ function nextCycleDays(c: Cycle, count = 4): string[] {
  * «Основной» курьер и его обычная неделя (Дом, 29.11.2026): неделя сама
  * ставится в график на 7 дней вперёд, его место никто не займёт.
  */
+/**
+ * «Основной» меняет только владелец (Дом, 13.12.2026). Кассир нажимала
+ * «Сделать основным», чтобы поставить курьера на день, а получалась
+ * постоянная неделя 10–22: к 13.12 «основных» стало 17, и в воскресенье
+ * с утра вышли пятеро вместо двух. Роль спрашиваем один раз на страницу.
+ */
+let ownerCheck: Promise<boolean> | null = null;
+function useIsOwner() {
+  const [owner, setOwner] = useState(false);
+  useEffect(() => {
+    ownerCheck ??= api
+      .get<{ role: string }>('/admin/auth/me')
+      .then((me) => me.role === 'OWNER')
+      .catch(() => false);
+    let alive = true;
+    ownerCheck.then((v) => alive && setOwner(v));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return owner;
+}
+
 export function CoreRow({
   c,
   onSaved,
@@ -481,6 +504,7 @@ export function CoreRow({
   const [cycle, setCycle] = useState<Cycle>({ from: ymdLocal(new Date()), on: 2, off: 2, start: 10, end: 22 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const isOwner = useIsOwner();
   const saved = c.weeklyTemplate?.cycle;
   const summary = saved
     ? `${saved.on}/${saved.off}, ${saved.start}–${saved.end} · ближайшие: ${nextCycleDays(saved, 2).map(dmLabel).join(', ')}`
@@ -514,6 +538,11 @@ export function CoreRow({
     }
   };
 
+  if (!isOwner) {
+    return c.isCore ? (
+      <div className="mt-1 text-xs text-neutral-500">⭐ Основной{summary ? ` · ${summary}` : ''}</div>
+    ) : null;
+  }
   if (!edit) {
     return (
       <button onClick={open} className="mt-1 text-left text-xs text-neutral-500 underline-offset-2 hover:underline">

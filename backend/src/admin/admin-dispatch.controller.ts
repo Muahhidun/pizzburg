@@ -309,6 +309,7 @@ export class AdminScheduleController {
 
   /** Основной курьер и его обычная неделя — сама ставится в график */
   @Post('couriers/:id/core')
+  @AdminRoles(StaffRole.OWNER)
   @HttpCode(200)
   core(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: CoreDto) {
     return this.schedule.setCore(actor.tenantId, id, dto.isCore, dto.template ?? {});
