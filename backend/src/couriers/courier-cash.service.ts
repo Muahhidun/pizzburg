@@ -454,12 +454,21 @@ export class CourierCashService implements OnModuleInit {
    * причиной — строка остаётся для истории (Дом, 13.12.2026).
    */
   async voidEntry(tenantId: string, entryId: string, who: string, reason: string) {
-    const e = await this.prisma.courierCashEntry.findFirst({ where: { id: entryId, tenantId, status: 'CONFIRMED' } });
+    // Действующая запись или висящая отметка «оплачен иначе» (05.12.2026:
+    // карточка кассиру осталась без ответа, а наличные уже сданы)
+    const e = await this.prisma.courierCashEntry.findFirst({
+      where: { id: entryId, tenantId, OR: [{ status: 'CONFIRMED' }, { status: 'PENDING', type: 'ADJUSTMENT' }] },
+    });
     if (!e) throw new BadRequestException('Запись не найдена или уже не действует');
     await this.prisma.courierCashEntry.update({
       where: { id: e.id },
-      data: { status: 'REJECTED', note: `${e.note ? `${e.note} · ` : ''}Убрано: ${reason} (${who})` },
+      data: {
+        status: 'REJECTED',
+        note: `${e.note ? `${e.note} · ` : ''}Убрано: ${reason} (${who})`,
+        ...(e.status === 'PENDING' ? { resolvedBy: who, resolvedAt: new Date() } : {}),
+      },
     });
+    if (e.status === 'PENDING') await this.closeCard(tenantId, e.cardChatId, e.cardMessageId, `↩️ Закрыто: ${esc(reason)}`);
     return { ok: true, balance: await this.balance(e.courierId) };
   }
 
