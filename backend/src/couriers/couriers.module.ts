@@ -21,6 +21,7 @@ import { DeliveryForecastService } from './delivery-forecast.service';
 import { CourierRosterService } from './courier-roster.service';
 import { CourierScheduleService } from './courier-schedule.service';
 import { CourierLiveCallService } from './courier-live-call';
+import { HousePointsService } from './house-points';
 import { CourierLiveService } from './courier-live.service';
 import { CourierRatingService } from './courier-rating.service';
 /**
@@ -43,6 +44,7 @@ import { CourierRatingService } from './courier-rating.service';
     CourierRosterService,
     CourierScheduleService,
     CourierLiveCallService,
+    HousePointsService,
     CourierRatingService,
     CourierLiveService,
     PosterImportService,
@@ -51,6 +53,7 @@ import { CourierRatingService } from './courier-rating.service';
     DispatchDeviceGuard,
   ],
   exports: [
+    HousePointsService,
     CourierLiveService,
     CourierRatingService,
     CourierRegistrationService,

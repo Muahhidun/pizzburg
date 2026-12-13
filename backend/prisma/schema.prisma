@@ -56,6 +56,7 @@ model Tenant {
   cashiers               Cashier[]
   courierScheduleEntries CourierScheduleEntry[]
   courierCalls           CourierCall[]
+  housePoints            HousePoint[]
 }
 
 /// Отдельный доступ каждого сотрудника в админку.
@@ -1819,4 +1820,29 @@ model CourierCallResponse {
   updatedAt DateTime    @updatedAt
 
   @@unique([callId, courierId])
+}
+
+/// Точка дома по отметкам курьеров (Дом, 13.12.2026): «Я на месте» и
+/// «Доставлен» с геолокацией, ≥2 доставки в пределах 60 м. Скрыто: клиенты
+/// и курьеры её не видят, справочник адресов не меняем. Пересчёт ночью.
+model HousePoint {
+  id        String   @id @default(cuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// Улица и дом в нормальном виде: «Кунаева 134» и «Қонаев 134» — один дом
+  key       String
+  street    String
+  house     String
+  lat       Float
+  lng       Float
+  /// Сколько доставок совпало и как далеко самая дальняя от центра, м
+  samples   Int
+  spreadM   Int
+  /// Сколько всего доставок с геолокацией по дому
+  total     Int
+  /// В справочнике у дома есть точка; насколько она далеко от нашей, м
+  bookDistM Int?
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, key])
 }

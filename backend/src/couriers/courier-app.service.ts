@@ -14,6 +14,7 @@ import { CourierPhotoService } from './courier-photo.service';
 import { CourierRegistrationService } from './courier-registration.service';
 import { courierSettings, queueOrderBy } from './courier-settings';
 import { CustomerNoticesService } from './customer-notices.service';
+import { HousePointsService } from './house-points';
 import { CourierScheduleService } from './courier-schedule.service';
 import { verifyQrToken } from './dispatch-qr';
 import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-completion';
@@ -60,6 +61,7 @@ export class CourierAppService implements OnModuleInit {
     private readonly alerts?: CourierAlertsService,
     private readonly notices?: CustomerNoticesService,
     private readonly schedule?: CourierScheduleService,
+    private readonly housePoints?: HousePointsService,
   ) {}
 
   private readonly logger = new Logger(CourierAppService.name);
@@ -557,6 +559,12 @@ export class CourierAppService implements OnModuleInit {
 
   async handIn(actor: CourierActorValue) {
     await this.cash.requestHandover(actor.tenantId, actor.courier, 'COURIER');
+    return this.me(actor);
+  }
+
+  /** «Сдаю чеки картой» (Дом, 13.12.2026) */
+  async handInCard(actor: CourierActorValue) {
+    await this.cash.requestCardHandover(actor.tenantId, actor.courier, 'COURIER');
     return this.me(actor);
   }
 
@@ -1064,8 +1072,14 @@ export class CourierAppService implements OnModuleInit {
       include: { order: { select: { number: true, address: true } } },
     });
     const addr = await this.withCoords(actor.tenantSlug, orderOf(full ?? task).address);
-    if (!addr || typeof addr.lat !== 'number' || typeof addr.lng !== 'number') return null;
-    const target = { lat: addr.lat, lng: addr.lng };
+    // Нет точки в справочнике — точка дома по отметкам курьеров (только
+    // для трека: проверка «вы в N м от адреса» её не использует)
+    const learned =
+      addr && (typeof addr.lat !== 'number' || typeof addr.lng !== 'number')
+        ? await this.housePoints?.learned(actor.tenantId, actor.tenantSlug, addr.street ?? '', addr.house ?? '').catch(() => null)
+        : null;
+    if (!addr || ((typeof addr.lat !== 'number' || typeof addr.lng !== 'number') && !learned)) return null;
+    const target = learned ?? { lat: addr.lat as number, lng: addr.lng as number };
     // Клиент у самой раздачи: стоя у кассы, курьер «у дома» — трек не поможет
     const venue = await this.prisma.venue.findUnique({
       where: { id: task.venueId },

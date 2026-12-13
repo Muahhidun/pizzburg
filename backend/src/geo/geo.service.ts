@@ -117,6 +117,12 @@ export class GeoService {
    * Координаты дома. В заказе хранится только улица и дом, а курьеру нужен
    * маршрут в 2ГИС в одно касание — берём точку из справочника.
    */
+  /** Дом справочника по адресу «как попало» — с точкой или без */
+  async entryOf(tenantSlug: string, street: string, house: string): Promise<AddressEntry | null> {
+    if (!street.trim() || !house.trim()) return null;
+    return findLoose(await this.book(tenantSlug), street, house);
+  }
+
   async coordsOf(
     tenantSlug: string,
     street: string,
