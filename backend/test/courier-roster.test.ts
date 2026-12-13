@@ -44,7 +44,7 @@ function service() {
           : null,
     },
   };
-  const cash: any = { onHand: async (id: string) => ({ a: 15000, b: 8000, c: 0 } as any)[id] };
+  const cash: any = { onHand: async (id: string) => ({ a: 15000, b: 8000, c: 0 } as any)[id], cardState: async () => ({ orders: [], amount: 0, pending: null }) };
   return new CourierRosterService(prisma, cash, {} as any, {} as any);
 }
 
@@ -79,7 +79,7 @@ test('итог для конца смены: кто не рассчитан и �
 
 test('долги прошлых смен — наверх и в итог «не рассчитаны»', async () => {
   const svc: any = service();
-  svc.cash = { onHand: async (id: string) => ({ a: 0, b: 0, c: 8520 } as any)[id] };
+  svc.cash = { onHand: async (id: string) => ({ a: 0, b: 0, c: 8520 } as any)[id], cardState: async () => ({ orders: [], amount: 0, pending: null }) };
   const r = await svc.today('t', NOW);
   assert.deepEqual(r.debts.map((c: any) => [c.name, c.cashOnHand]), [['Ислам О.', 8520]]);
   assert.deepEqual(r.others, []);

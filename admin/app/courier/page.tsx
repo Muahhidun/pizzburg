@@ -93,6 +93,12 @@ interface Me {
       paidOtherwise: { status: 'PENDING' | 'CONFIRMED' | 'REJECTED'; paidBy: 'CARD' | 'KASPI' | null } | null;
     }[];
     settlement: { earned: number; cashHeld: number; courierPays: number; venuePays: number } | null;
+    /** Оплаты картой: сдать чеки кассиру, как наличные (Дом, 13.12.2026) */
+    card?: {
+      orders: { taskId: string; number: string; amount: number }[];
+      amount: number;
+      pending: { id: string; amount: number; orders: { taskId: string; number: string; amount: number }[]; createdAt: string } | null;
+    };
   };
   pending?: boolean;
   /** Заказы с последнего расчёта — для сверки, без данных клиента */
@@ -880,6 +886,37 @@ export default function CourierPage() {
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {me.cash.card && (me.cash.card.amount > 0 || me.cash.card.pending) && (
+        <Card>
+          <div className="flex items-baseline justify-between">
+            <span className="opacity-70">Оплаты картой — сдать чеки</span>
+            <span className="text-xl font-bold">
+              {tenge(me.cash.card.pending ? me.cash.card.pending.amount : me.cash.card.amount)}
+            </span>
+          </div>
+          <ul className="mt-2 space-y-1 text-sm">
+            {(me.cash.card.pending ? me.cash.card.pending.orders : me.cash.card.orders).map((o) => (
+              <li key={o.taskId} className="flex justify-between">
+                <span>№{o.number}</span>
+                <span>{tenge(o.amount)}</span>
+              </li>
+            ))}
+          </ul>
+          {me.cash.card.pending ? (
+            <div className="mt-2 text-sm">Ждём, когда кассир сверит {tenge(me.cash.card.pending.amount)}</div>
+          ) : (
+            <button disabled={busy} onClick={() => act('/cash/card-hand-in')} className="btn-secondary mt-3 w-full">
+              Сдаю чеки картой {tenge(me.cash.card.amount)}
+            </button>
+          )}
+          {me.cash.card.pending && me.cash.card.amount > 0 && (
+            <div className="mt-1 text-xs opacity-70">
+              Новые оплаты картой {tenge(me.cash.card.amount)} — сдадите после этой сверки
             </div>
           )}
         </Card>

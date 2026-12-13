@@ -35,7 +35,44 @@ const CB = {
   payNo: 'pay:no:',
   cardOk: 'card:ok:',
   cardNo: 'card:no:',
+  slipOk: 'slip:ok:',
+  slipNo: 'slip:no:',
 };
+
+/**
+ * Сдача оплат картой — как наличных (Дом, 13.12.2026): кассиры вели
+ * тетрадь «какой заказ оплачен». Курьер жмёт «Сдаю чеки картой», кассе —
+ * одна карточка со списком заказов, кассир сверяет с терминалом. Событие
+ * без заказа, всё состояние в meta; у каждого заказа — CARD_CHECK.sent со
+ * ссылкой на сдачу, чтобы заказ не попал в сдачу дважды.
+ */
+export const CARD_HANDOVER = 'CARD_HANDOVER';
+/** С этого дня считаем, что оплаты картой ещё на курьере (раньше — тетрадь) */
+const CARD_SINCE = new Date('2026-12-12T00:00:00+05:00');
+const CARD_DAYS = 7;
+
+export type CardOrder = { taskId: string; number: string; amount: number };
+export type CardHandoverMeta = {
+  courierId: string;
+  orders: CardOrder[];
+  amount: number;
+  status: 'PENDING' | 'OK' | 'NO';
+  source: 'COURIER' | 'ARRIVAL' | 'SHIFT_END' | 'CASHIER';
+  chatId?: string | null;
+  messageId?: number | null;
+  by?: string;
+};
+
+/** Сумма картой по заказу: у снимка Poster — его «картой», у нашего — к оплате */
+export function cardAmount(t: { order?: { total?: number } | null; external?: unknown }): number {
+  const ext = t.order ? null : (t.external as { card?: number; total?: number } | null);
+  if (ext) return ext.card && ext.card > 0 ? ext.card : ext.total ?? 0;
+  return t.order?.total ?? 0;
+}
+
+export function cardHandoverLines(orders: CardOrder[]): string {
+  return `За заказы:\n${orders.map((o) => `• №${o.number} — ${tenge(o.amount)}`).join('\n')}`;
+}
 
 /** Касса проверяет оплату картой у курьера (Дом, 12.12.2026) */
 export const CARD_CHECK = { sent: 'CARD_CHECK_SENT', ok: 'CARD_CHECK_OK', no: 'CARD_CHECK_NO' } as const;
@@ -222,16 +259,18 @@ export class CourierCashService implements OnModuleInit {
 
   /** Блок «Наличка» для экрана курьера */
   async summary(courierId: string) {
-    const [balance, pending, settlement, cashOrders] = await Promise.all([
+    const [balance, pending, settlement, cashOrders, card] = await Promise.all([
       this.balance(courierId),
       this.prisma.courierCashEntry.findFirst({
         where: { courierId, type: 'HANDED_IN', status: 'PENDING' },
       }),
       this.prisma.courierSettlement.findFirst({ where: { courierId, status: 'PENDING' } }),
       this.cashOrders(courierId),
+      this.cardState(courierId),
     ]);
     return {
       cashOrders,
+      card,
       balance,
       pendingHandover: pending
         ? { amount: pending.claimedAmount ?? -pending.amount, createdAt: pending.createdAt.toISOString() }
@@ -542,6 +581,198 @@ export class CourierCashService implements OnModuleInit {
     return true;
   }
 
+
+  // ─── Сдача оплат картой (Дом, 13.12.2026) ─────────────────────────
+
+  /**
+   * Оплаты картой, которые ещё «на курьере»: доставлен, оплата терминалом,
+   * касса ещё не сверяла — ни сдачей, ни отдельной карточкой, и это не
+   * заказ «за наличные», который касса уже перевела в «картой».
+   */
+  async cardOnHand(courierId: string, now = new Date()): Promise<CardOrder[]> {
+    const since = new Date(Math.max(CARD_SINCE.getTime(), now.getTime() - CARD_DAYS * 86_400_000));
+    const tasks = await this.prisma.deliveryTask.findMany({
+      where: { courierId, status: 'DELIVERED', needsTerminal: true, deliveredAt: { gte: since } },
+      include: {
+        order: { select: { number: true, total: true } },
+        events: {
+          where: { type: { in: [CARD_CHECK.sent, CARD_CHECK.ok, CARD_CHECK.no, 'PAYMENT_CHANGED'] } },
+          select: { id: true },
+        },
+      },
+      orderBy: { deliveredAt: 'asc' },
+    });
+    return tasks
+      .filter((t) => t.events.length === 0)
+      .map((t) => ({ taskId: t.id, number: orderOf(t).number, amount: cardAmount(t) }));
+  }
+
+  private async pendingCardHandover(courierId: string) {
+    const rows = await this.prisma.deliveryTaskEvent.findMany({
+      where: { courierId, type: CARD_HANDOVER, taskId: null },
+      orderBy: { at: 'desc' },
+      take: 5,
+    });
+    return rows.find((r) => (r.meta as CardHandoverMeta | null)?.status === 'PENDING') ?? null;
+  }
+
+  /** Блок «Картой» для экрана курьера и «Кассы» */
+  async cardState(courierId: string) {
+    const [orders, pending] = await Promise.all([this.cardOnHand(courierId), this.pendingCardHandover(courierId)]);
+    const meta = pending?.meta as CardHandoverMeta | undefined;
+    return {
+      orders,
+      amount: orders.reduce((s, o) => s + o.amount, 0),
+      pending: pending && meta ? { id: pending.id, amount: meta.amount, orders: meta.orders, createdAt: pending.at.toISOString() } : null,
+    };
+  }
+
+  /**
+   * «Сдаю чеки картой»: карточка в чат кассы со списком заказов. Уже ждёт
+   * сверки — новые заказы не добавляем, вторую карточку не шлём.
+   */
+  async requestCardHandover(tenantId: string, courier: Courier, source: CardHandoverMeta['source']) {
+    try {
+      if (await this.pendingCardHandover(courier.id)) {
+        if (source === 'COURIER') throw new BadRequestException('Уже отправлено кассиру, ждём сверки');
+        return null;
+      }
+      const orders = await this.cardOnHand(courier.id);
+      if (orders.length === 0) {
+        if (source === 'COURIER') throw new BadRequestException('Оплат картой на сдачу нет');
+        return null;
+      }
+      const amount = orders.reduce((s, o) => s + o.amount, 0);
+      const meta: CardHandoverMeta = { courierId: courier.id, orders, amount, status: 'PENDING', source };
+      const ev = await this.prisma.deliveryTaskEvent.create({
+        data: { tenantId, courierId: courier.id, type: CARD_HANDOVER, actor: source === 'COURIER' ? `COURIER:${courier.id}` : 'SYSTEM', meta },
+      });
+      await this.prisma.deliveryTaskEvent.createMany({
+        data: orders.map((o) => ({
+          tenantId,
+          taskId: o.taskId,
+          courierId: courier.id,
+          type: CARD_CHECK.sent,
+          actor: 'SYSTEM',
+          meta: { handoverId: ev.id, total: o.amount },
+        })),
+      });
+      // Кассир сверил сам в «Кассе» — карточка в чате не нужна
+      const chat = source === 'CASHIER' ? null : await this.telegram.cashierTargetChat(tenantId);
+      if (chat) {
+        const lines = await this.telegram.linkOrders(tenantId, cardHandoverLines(orders));
+        const { result } = await this.telegram.call(tenantId, 'sendMessage', {
+          chat_id: chat,
+          parse_mode: 'HTML',
+          text:
+            `💳 <b>${esc(shortName(courier.fullName))} сдаёт оплаты картой: ${tenge(amount)}</b>\n${lines}\n` +
+            (source === 'SHIFT_END'
+              ? 'Смена закончена. Сверьте с терминалом и чеками и подтвердите.'
+              : source === 'ARRIVAL'
+                ? 'Курьер приехал. Сверьте с терминалом и чеками и подтвердите.'
+                : 'Курьер нажал «Сдаю». Сверьте с терминалом и чеками и подтвердите.'),
+          reply_markup: {
+            inline_keyboard: [
+              [
+                { text: '✅ Всё сходится', callback_data: `${CB.slipOk}${ev.id}` },
+                { text: '✖ Не сходится', callback_data: `${CB.slipNo}${ev.id}` },
+              ],
+            ],
+          },
+        });
+        if (result?.message_id) {
+          await this.prisma.deliveryTaskEvent.update({
+            where: { id: ev.id },
+            data: { meta: { ...meta, chatId: chat, messageId: result.message_id } },
+          });
+        }
+      }
+      if (source === 'ARRIVAL') {
+        await this.assignment.sendToCourier(
+          tenantId,
+          courier.telegramUserId,
+          `💳 Сдайте кассиру чеки по оплатам картой: ${tenge(amount)}. Кассир сверит у себя.`,
+        );
+      }
+      return ev;
+    } catch (e) {
+      if (source === 'COURIER') throw e;
+      this.logger.warn(`Сдача оплат картой: ${e instanceof Error ? e.message : e}`);
+      return null;
+    }
+  }
+
+  /**
+   * «Всё сходится» — все заказы сдачи сверены. «Не сходится» — по каждому
+   * заказу отдельная карточка «Оплата есть / нет»: кассир отметит, какого
+   * не хватает, и руководство узнает, как сейчас.
+   */
+  async resolveCardHandover(tenantId: string, eventId: string, who: string, ok: boolean) {
+    const ev = await this.prisma.deliveryTaskEvent.findFirst({ where: { id: eventId, tenantId, type: CARD_HANDOVER } });
+    const meta = ev?.meta as CardHandoverMeta | null;
+    if (!ev || !meta || meta.status !== 'PENDING') return false;
+    const claimed = await this.prisma.deliveryTaskEvent.updateMany({
+      where: { id: ev.id, meta: { equals: meta } },
+      data: { meta: { ...meta, status: ok ? 'OK' : 'NO', by: who } },
+    });
+    if (claimed.count === 0) return false;
+    const courier = await this.prisma.courier.findUnique({ where: { id: meta.courierId } });
+    if (ok) {
+      await this.prisma.deliveryTaskEvent.createMany({
+        data: meta.orders.map((o) => ({
+          tenantId,
+          taskId: o.taskId,
+          courierId: meta.courierId,
+          type: CARD_CHECK.ok,
+          actor: `CASHIER:${who}`,
+          meta: { handoverId: ev.id },
+        })),
+      });
+      await this.closeCard(tenantId, meta.chatId ?? null, meta.messageId ?? null, `✅ Сверил(а) ${tenge(meta.amount)}: ${esc(who)}`);
+      if (courier) {
+        await this.assignment.sendToCourier(tenantId, courier.telegramUserId, `Кассир сверил оплаты картой: ${tenge(meta.amount)}. Спасибо!`);
+      }
+      return true;
+    }
+    await this.closeCard(tenantId, meta.chatId ?? null, meta.messageId ?? null, `✖ Не сходится: ${esc(who)} — отметьте по каждому заказу ниже`);
+    for (const o of meta.orders) {
+      const r = await this.telegram.notifyCashier(
+        tenantId,
+        cardCheckText(courier?.fullName ?? 'Курьер', o.number, o.amount),
+        [[
+          { text: '✅ Оплата есть', callback_data: `${CB.cardOk}${o.taskId}` },
+          { text: '✖ Оплаты нет', callback_data: `${CB.cardNo}${o.taskId}` },
+        ]],
+        { links: false },
+      );
+      // Карточку заказа привязываем к его отметке «отправлено»: по ней
+      // «Оплата есть / нет» закроет кнопки
+      await this.prisma.deliveryTaskEvent.updateMany({
+        where: { tenantId, taskId: o.taskId, type: CARD_CHECK.sent },
+        data: { meta: { handoverId: ev.id, total: o.amount, chatId: r.chatId ?? null, messageId: r.messageId ?? null } },
+      });
+    }
+    return true;
+  }
+
+  /** «Касса»: кассир сверил сам, без кнопки курьера */
+  async acceptCard(tenantId: string, courierId: string, who: string) {
+    const courier = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId } });
+    if (!courier) return false;
+    const pending = await this.pendingCardHandover(courierId);
+    if (pending) return this.resolveCardHandover(tenantId, pending.id, who, true);
+    const ev = await this.requestCardHandover(tenantId, courier, 'CASHIER');
+    return ev ? this.resolveCardHandover(tenantId, ev.id, who, true) : false;
+  }
+
+  private async cardPendingFor(tenantId: string, settlementId: string): Promise<boolean> {
+    const s = await this.prisma.courierSettlement.findFirst({
+      where: { id: settlementId, tenantId, status: 'PENDING' },
+      select: { courierId: true },
+    });
+    return !!s && !!(await this.pendingCardHandover(s.courierId));
+  }
+
   // ─── Сдача налички ─────────────────────────────────────────────
 
   /**
@@ -660,8 +891,14 @@ export class CourierCashService implements OnModuleInit {
 
   /** При отметке «Я на месте»: новичок сдаёт всё, остальные — от порога */
   async onArrival(tenantId: string, tenantSettings: unknown, courier: Courier) {
-    await this.cardChecks(tenantId, courier);
     const cfg = courierSettings(tenantSettings);
+    // Картой — по тому же правилу, что наличные: новичок сдаёт сразу,
+    // остальные — от порога (Дом, 13.12.2026: «всё то же самое»)
+    const card = await this.cardOnHand(courier.id);
+    const cardSum = card.reduce((s, o) => s + o.amount, 0);
+    if (cardSum > 0 && (courier.completedShifts < cfg.newbieShifts || cardSum >= cfg.cashRemindThreshold)) {
+      await this.requestCardHandover(tenantId, courier, 'ARRIVAL');
+    }
     const amount = await this.balance(courier.id);
     if (amount <= 0) return;
     const newbie = courier.completedShifts < cfg.newbieShifts;
@@ -678,7 +915,7 @@ export class CourierCashService implements OnModuleInit {
     shiftId: string | null,
     closedBy: 'COURIER' | 'DISPATCH' | 'AUTO' = 'COURIER',
   ) {
-    await this.cardChecks(tenantId, courier);
+    await this.requestCardHandover(tenantId, courier, 'SHIFT_END');
     // Дом, 28.11.2026: сначала сдача всех наличных — своей карточкой,
     // потом отдельно оплата за доставки. Карточка «сдаёт» на всю сумму на
     // руках: старая на меньшую сумму заменяется новой.
@@ -774,7 +1011,7 @@ export class CourierCashService implements OnModuleInit {
 
   async handle(tenantId: string, update: TgUpdate): Promise<boolean> {
     const cb = update.callback_query;
-    if (cb?.data && /^(cash|settle|pay|card):/.test(cb.data)) {
+    if (cb?.data && /^(cash|settle|pay|card|slip):/.test(cb.data)) {
       await this.onButton(tenantId, cb);
       return true;
     }
@@ -799,6 +1036,9 @@ export class CourierCashService implements OnModuleInit {
       if (ok && (await this.handoverPendingFor(tenantId, id))) {
         return answer('Сначала примите наличные — карточка «сдаёт» выше');
       }
+      if (ok && (await this.cardPendingFor(tenantId, id))) {
+        return answer('Сначала сверьте оплаты картой — карточка выше');
+      }
       const done = ok ? await this.confirmSettlement(tenantId, id, who) : await this.disputeSettlement(tenantId, id, who);
       return answer(done ? (ok ? 'Расчёт закрыт' : 'Отправлено руководству') : 'Уже обработано');
     }
@@ -807,6 +1047,12 @@ export class CourierCashService implements OnModuleInit {
       const ok = data.startsWith(CB.cardOk);
       const done = await this.resolveCardCheck(tenantId, id, who, ok);
       return answer(done ? (ok ? 'Оплата есть' : 'Отправлено руководству') : 'Уже обработано');
+    }
+
+    if (data.startsWith(CB.slipOk) || data.startsWith(CB.slipNo)) {
+      const ok = data.startsWith(CB.slipOk);
+      const done = await this.resolveCardHandover(tenantId, id, who, ok);
+      return answer(done ? (ok ? 'Сверено' : 'Карточки по заказам — ниже') : 'Уже обработано');
     }
 
     if (data.startsWith(CB.payOk) || data.startsWith(CB.payNo)) {

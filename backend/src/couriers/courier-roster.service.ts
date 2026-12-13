@@ -23,6 +23,12 @@ export interface RosterCourier {
   earnedToday: number;
   /** Наличные на руках прямо сейчас */
   cashOnHand: number;
+  /** Оплаты картой: ещё не сданы и ждут сверки (Дом, 13.12.2026) */
+  card: {
+    orders: { taskId: string; number: string; amount: number }[];
+    amount: number;
+    pending: { id: string; amount: number; orders: { taskId: string; number: string; amount: number }[]; createdAt: string } | null;
+  };
   /** Курьер нажал «Сдаю» — ждёт кассира */
   handover: { entryId: string; amount: number; createdAt: string } | null;
   /** Расчёт смены ждёт подтверждения */
@@ -101,7 +107,7 @@ export class CourierRosterService {
       const own = shifts.filter((s) => s.courierId === c.id);
       const open = own.find((s) => !s.endedAt) ?? null;
       const latest = own[0] ?? null;
-      const [cashOnHand, handover, settlement] = await Promise.all([
+      const [cashOnHand, handover, settlement, card] = await Promise.all([
         this.cash.onHand(c.id),
         this.prisma.courierCashEntry.findFirst({
           where: { courierId: c.id, type: 'HANDED_IN', status: 'PENDING' },
@@ -111,6 +117,7 @@ export class CourierRosterService {
           where: { courierId: c.id, status: 'PENDING' },
           orderBy: { createdAt: 'desc' },
         }),
+        this.cash.cardState(c.id),
       ]);
       list.push({
         id: c.id,
@@ -124,6 +131,7 @@ export class CourierRosterService {
         deliveriesToday: deliveredBy.get(c.id) ?? 0,
         earnedToday: earnedBy.get(c.id) ?? 0,
         cashOnHand,
+        card,
         handover: handover
           ? {
               entryId: handover.id,
@@ -149,7 +157,7 @@ export class CourierRosterService {
 
     // Работал сегодня — есть смена, начатая или закончившаяся сегодня, или открытая
     const own = (c: RosterCourier) => shifts.some((s) => s.courierId === c.id);
-    const owes = (c: RosterCourier) => c.cashOnHand > 0 || !!c.handover || !!c.settlement;
+    const owes = (c: RosterCourier) => c.cashOnHand > 0 || !!c.handover || !!c.settlement || c.card.amount > 0 || !!c.card.pending;
     const onShift = list.filter((c) => c.onShift).sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''));
     const finished = list.filter((c) => !c.onShift && own(c));
     // С прошлых смен ещё с наличными или без расчёта — наверх (Дом, 29.11.2026)
@@ -180,7 +188,13 @@ export class CourierRosterService {
         cashOnHand: today.reduce((s, c) => s + Math.max(0, c.cashOnHand), 0),
         open: [...debts, ...today]
           .filter(owes)
-          .map((c) => ({ id: c.id, name: c.name, cashOnHand: c.cashOnHand, waiting: !!(c.handover || c.settlement) })),
+          .map((c) => ({
+            id: c.id,
+            name: c.name,
+            cashOnHand: c.cashOnHand,
+            card: c.card.amount + (c.card.pending?.amount ?? 0),
+            waiting: !!(c.handover || c.settlement || c.card.pending),
+          })),
       },
     };
   }
@@ -211,6 +225,14 @@ export class CourierRosterService {
 
   acceptHandover(tenantId: string, entryId: string, who: string, received: number | null) {
     return this.cash.resolveHandover(tenantId, entryId, who, received);
+  }
+
+  acceptCard(tenantId: string, courierId: string, who: string) {
+    return this.cash.acceptCard(tenantId, courierId, who);
+  }
+
+  resolveCard(tenantId: string, eventId: string, who: string, ok: boolean) {
+    return this.cash.resolveCardHandover(tenantId, eventId, who, ok);
   }
 
   confirmSettlement(tenantId: string, id: string, who: string) {

@@ -43,9 +43,9 @@ function world() {
         _sum: { amount: entries.filter((e) => match(e, where)).reduce((n, e) => n + e.amount, 0) },
       }),
     },
-    deliveryTask: { update: async ({ data }: any) => Object.assign(task, data) },
+    deliveryTask: { update: async ({ data }: any) => Object.assign(task, data), findMany: async () => [] },
     courierSettlement: { findFirst: async () => null },
-    deliveryTaskEvent: { create: async ({ data }: any) => events.push(data) },
+    deliveryTaskEvent: { create: async ({ data }: any) => events.push(data), findMany: async () => [] },
   };
   const telegram: any = {
     cashierTargetChat: async () => '-100',

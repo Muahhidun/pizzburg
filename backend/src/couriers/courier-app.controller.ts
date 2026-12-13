@@ -186,6 +186,13 @@ export class CourierAppController {
     return this.app.handIn(actor);
   }
 
+  /** «Сдаю чеки картой»: кассир сверяет с терминалом */
+  @Post('cash/card-hand-in')
+  @HttpCode(200)
+  handInCard(@CourierActor() actor: CourierActorValue) {
+    return this.app.handInCard(actor);
+  }
+
   /** «Клиент оплатил иначе» (картой, Kaspi): подтверждает кассир */
   @Post('tasks/:id/paid-otherwise')
   @HttpCode(200)

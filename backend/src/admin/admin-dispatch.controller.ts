@@ -17,6 +17,7 @@ import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Max, Min } from '
 import { CourierReportService } from '../couriers/courier-report.service';
 import { DeliveryForecastService } from '../couriers/delivery-forecast.service';
 import { CourierLiveService } from '../couriers/courier-live.service';
+import { HousePointsService } from '../couriers/house-points';
 import { CourierRatingService } from '../couriers/courier-rating.service';
 import { CourierRosterService } from '../couriers/courier-roster.service';
 import { CourierScheduleService } from '../couriers/courier-schedule.service';
@@ -148,7 +149,23 @@ export class AdminCouriersController {
     private readonly roster: CourierRosterService,
     private readonly ratings: CourierRatingService,
     private readonly live: CourierLiveService,
+    private readonly housePoints: HousePointsService,
   ) {}
+
+  /** Точки домов по отметкам курьеров: пересчитать сейчас (только владелец) */
+  @Post('house-points/rebuild')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  rebuildHousePoints(@AdminActor() actor: AdminActorValue) {
+    return this.housePoints.rebuildFor(actor.tenantId);
+  }
+
+  /** Сколько домов получили точку и где справочник спорит с курьерами */
+  @Get('house-points/report')
+  @AdminRoles(StaffRole.OWNER)
+  housePointsReport(@AdminActor() actor: AdminActorValue) {
+    return this.housePoints.reportFor(actor.tenantId);
+  }
 
   /** Проба трансляции геопозиции: включить курьеру (только владелец) */
   @Post(':id/live-pilot')
@@ -212,6 +229,24 @@ export class AdminCouriersController {
   async acceptCash(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: AcceptCashDto) {
     const done = await this.roster.acceptCash(actor.tenantId, id, dto.amount, actor.displayName);
     if (!done) throw new BadRequestException('Курьер не найден');
+    return { ok: true };
+  }
+
+  /** Кассир сверил оплаты картой курьера в «Кассе» */
+  @Post(':id/card/accept')
+  @HttpCode(200)
+  async acceptCard(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    const done = await this.roster.acceptCard(actor.tenantId, id, actor.displayName);
+    if (!done) throw new BadRequestException('Оплат картой на сверку нет');
+    return { ok: true };
+  }
+
+  /** «Всё сходится» / «Не сходится» по сдаче оплат картой */
+  @Post('card/:eventId/handover')
+  @HttpCode(200)
+  async cardHandover(@AdminActor() actor: AdminActorValue, @Param('eventId') eventId: string, @Body() dto: DecisionDto) {
+    const done = await this.roster.resolveCard(actor.tenantId, eventId, actor.displayName, dto.approve);
+    if (!done) throw new BadRequestException('Сдачу уже обработали');
     return { ok: true };
   }
 

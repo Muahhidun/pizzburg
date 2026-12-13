@@ -22,6 +22,12 @@ type Courier = {
   deliveriesToday: number;
   earnedToday: number;
   cashOnHand: number;
+  /** Оплаты картой: не сданы и ждут сверки (Дом, 13.12.2026) */
+  card: {
+    orders: { taskId: string; number: string; amount: number }[];
+    amount: number;
+    pending: { id: string; amount: number; orders: { taskId: string; number: string; amount: number }[]; createdAt: string } | null;
+  };
   handover: { entryId: string; amount: number; createdAt: string } | null;
   settlement: {
     id: string;
@@ -48,7 +54,7 @@ type Roster = {
     worked: number;
     deliveries: number;
     cashOnHand: number;
-    open: { id: string; name: string; cashOnHand: number; waiting: boolean }[];
+    open: { id: string; name: string; cashOnHand: number; card?: number; waiting: boolean }[];
   };
 };
 
@@ -167,7 +173,11 @@ export function CouriersTab() {
           <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">
             Не рассчитаны:{' '}
             {s.open
-              .map((o) => `${o.name}${o.cashOnHand > 0 ? ` — ${formatTenge(o.cashOnHand)}` : ''}${o.waiting ? ' (ждёт вас)' : ''}`)
+              .map(
+                (o) =>
+                  `${o.name}${o.cashOnHand > 0 ? ` — ${formatTenge(o.cashOnHand)}` : ''}` +
+                  `${o.card ? ` · картой ${formatTenge(o.card)}` : ''}${o.waiting ? ' (ждёт вас)' : ''}`,
+              )
               .join(', ')}
           </p>
         )}
@@ -277,6 +287,11 @@ function CourierCard({
           <div className={c.cashOnHand > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-neutral-500'}>
             {c.cashOnHand > 0 ? `на руках ${formatTenge(c.cashOnHand)}` : 'наличных нет'}
           </div>
+          {(c.card.amount > 0 || c.card.pending) && (
+            <div className="text-sky-700 dark:text-sky-400">
+              картой {formatTenge(c.card.amount + (c.card.pending?.amount ?? 0))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -357,6 +372,8 @@ function CourierCard({
           </div>
         </div>
       )}
+
+      <CardBlock c={c} busy={busy} act={act} />
 
       {st && (
         <div className="mt-3 rounded-xl bg-sky-50 p-3 text-sm dark:bg-sky-950/40">
@@ -698,6 +715,61 @@ export function CoreRow({
         <button onClick={() => setEdit(false)} className="px-2 py-1.5 text-neutral-500">
           Отмена
         </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Оплаты картой — как наличные (Дом, 13.12.2026): кассир сверяет с
+ * терминалом и чеками и отмечает здесь, вместо тетради.
+ */
+function CardBlock({
+  c,
+  busy,
+  act,
+}: {
+  c: Courier;
+  busy: string;
+  act: (key: string, path: string, body?: unknown) => Promise<void>;
+}) {
+  const p = c.card.pending;
+  const orders = p ? p.orders : c.card.orders;
+  if (orders.length === 0) return null;
+  const sum = p ? p.amount : c.card.amount;
+  return (
+    <div className="mt-3 rounded-xl bg-sky-50 p-3 text-sm dark:bg-sky-950/40">
+      <div>
+        {p ? 'Сдаёт оплаты картой' : 'Оплаты картой — не сверены'}: <b>{formatTenge(sum)}</b>
+        {p && <span className="text-neutral-500"> ({hm(p.createdAt)})</span>}
+      </div>
+      <div className="mt-1 text-neutral-600 dark:text-neutral-300">
+        {orders.map((o) => `№${o.number} — ${formatTenge(o.amount)}`).join(' · ')}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button
+          disabled={!!busy}
+          onClick={() =>
+            p
+              ? act(`k${p.id}`, `/admin/couriers/card/${p.id}/handover`, { approve: true })
+              : act(`k${c.id}`, `/admin/couriers/${c.id}/card/accept`)
+          }
+          className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white"
+        >
+          Всё сходится {formatTenge(sum)}
+        </button>
+        {p && (
+          <button
+            disabled={!!busy}
+            onClick={() => {
+              if (confirm('Не сходится? В чат кассы придёт карточка по каждому заказу — отметите, какого нет.'))
+                act(`k${p.id}`, `/admin/couriers/card/${p.id}/handover`, { approve: false });
+            }}
+            className="text-neutral-500 underline"
+          >
+            Не сходится
+          </button>
+        )}
       </div>
     </div>
   );
