@@ -488,7 +488,7 @@ export class DispatchBoardService implements OnModuleInit {
       device.tenantId,
       `🔀 <b>№${orderOf(task).number} отмечен «Готов» не по очереди</b>\n` +
         `Ещё не готовы заказы, которые раньше по сроку: ${list}.\n` +
-        'Либо кухня готовит не по порядку, либо раздача придерживает заказ.',
+        'Либо кухня готовит не по порядку, либо раздача придерживает заказ.', 'alerts',
     );
   }
 
@@ -909,14 +909,14 @@ export class DispatchBoardService implements OnModuleInit {
     await this.event(device.tenantId, task.id, 'EXTRA_TRIP_CREATED', `DEVICE:${device.id}`, { reason });
     const text = `↩️ <b>Довоз к №${number}</b>: ${esc(reason.trim())}`;
     // Руководству — для разбора, кто ошибся
-    await this.telegram.notify(device.tenantId, text);
+    await this.telegram.notify(device.tenantId, text, 'alerts');
     // Кассирам — карточкой, как заказ (Дом, 06.12.2026): ошибочный довоз
     // отменяют кнопкой, а не ждут, пока он уйдёт курьеру
     await this.telegram.notifyCashier(
       device.tenantId,
       `${text}\nДовоз появился на планшете раздачи. Создан по ошибке — отмените.`,
       [[{ text: '✖ Отменить довоз', callback_data: `${CB_EXTRA_CANCEL}${task.id}` }]],
-      { links: false, fallbackToOwner: false },
+      { topic: 'orders', links: false, fallbackToOwner: false },
     );
     return { id: task.id };
   }

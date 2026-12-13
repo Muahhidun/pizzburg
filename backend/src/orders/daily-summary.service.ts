@@ -230,7 +230,7 @@ export class DailySummaryService {
         }).format(now);
         await this.telegram.notify(
           tenant.id,
-          buildDailySummary(orders as SummaryOrder[], refunds, dateLabel),
+          buildDailySummary(orders as SummaryOrder[], refunds, dateLabel), 'reports',
         );
       } catch (error) {
         this.logger.warn(`Сводка дня не отправлена: ${String(error)}`);

@@ -168,7 +168,7 @@ export class CourierRatingService {
           `🏁 <b>Рейтинг скорости · ${r.week.label}</b>\n` +
             ranked.map((x) => `${medal(x.place!)} ${esc(x.name)} — ${indexText(x.percent)} · ${x.trips} поездок`).join('\n') +
             `\n\nИндекс 100 — средняя скорость всех курьеров на таких расстояниях, выше — быстрее.` +
-            `\nБез места (меньше ${MIN_TRIPS} одиночных поездок или меньше ${MIN_DAYS} дней): ${r.rows.length - ranked.length}`,
+            `\nБез места (меньше ${MIN_TRIPS} одиночных поездок или меньше ${MIN_DAYS} дней): ${r.rows.length - ranked.length}`, 'reports',
         );
         const couriers = await this.prisma.courier.findMany({
           where: { id: { in: r.rows.map((x) => x.courierId) }, status: 'ACTIVE' },

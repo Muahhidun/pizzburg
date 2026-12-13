@@ -417,6 +417,8 @@ export interface TelegramSettings {
   cashierChatId: string;
   botTokenSet: boolean;
   botTokenHint: string;
+  /** Сколько тем уже создано в группе руководства и в группе кассы */
+  topics?: { owner: number; cashier: number };
 }
 
 /**

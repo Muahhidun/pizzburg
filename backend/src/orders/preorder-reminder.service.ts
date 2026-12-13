@@ -63,7 +63,7 @@ export class PreorderReminderService {
       try {
         await this.telegram.notifyCashier(
           o.tenantId,
-          preorderReminderText(o.number, minutes, preorderLabel(at, tz), o.type),
+          preorderReminderText(o.number, minutes, preorderLabel(at, tz), o.type), undefined, { topic: 'alerts' },
         );
       } catch (e) {
         this.logger.warn(`Напоминание о предзаказе №${o.number} не отправлено: ${e}`);

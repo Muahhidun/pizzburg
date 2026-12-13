@@ -790,6 +790,11 @@ export class AdminService {
     return this.telegram.detectChat(tenant.id);
   }
 
+  async telegramTopics(force: boolean) {
+    const tenant = await this.tenant();
+    return this.telegram.setupTopics(tenant.id, force);
+  }
+
   async telegramTest(target: 'OWNER' | 'CASHIER') {
     const tenant = await this.tenant();
     return this.telegram.sendTest(tenant.id, target);

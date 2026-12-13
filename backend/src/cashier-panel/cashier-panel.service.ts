@@ -301,6 +301,7 @@ export class CashierPanelService implements OnModuleInit, OnApplicationBootstrap
   private async send(c: Ctx, text: string, markup?: unknown, replyTo?: number) {
     const { result } = await this.telegram.call(c.tenantId, 'sendMessage', {
       chat_id: c.chatId,
+      topic: 'menu',
       parse_mode: 'HTML',
       text,
       ...(markup ? { reply_markup: markup } : {}),

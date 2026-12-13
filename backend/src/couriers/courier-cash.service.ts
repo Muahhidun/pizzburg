@@ -514,6 +514,7 @@ export class CourierCashService implements OnModuleInit {
     if (chat) {
       const { result } = await this.telegram.call(tenantId, 'sendMessage', {
         chat_id: chat,
+        topic: 'money',
         parse_mode: 'HTML',
         text:
           `💳 <b>${esc(shortName(courier.fullName))}: №${esc(number)} оплачен ${PAID_BY_TEXT[paidBy]}</b>\n` +
@@ -655,7 +656,7 @@ export class CourierCashService implements OnModuleInit {
             { text: '✅ Оплата есть', callback_data: `${CB.cardOk}${t.id}` },
             { text: '✖ Оплаты нет', callback_data: `${CB.cardNo}${t.id}` },
           ]],
-          { links: false },
+          { topic: 'money', links: false },
         );
         if (!r.sent) continue;
         await this.prisma.deliveryTaskEvent.create({
@@ -712,7 +713,7 @@ export class CourierCashService implements OnModuleInit {
       await this.telegram.notify(
         tenantId,
         `⚠️ <b>Нет оплаты картой: №${esc(o.number)}${sum}</b>\n` +
-          `Отвёз ${esc(name)}. Кассир (${esc(who)}) не нашёл оплату на терминале — разберитесь с курьером и клиентом.`,
+          `Отвёз ${esc(name)}. Кассир (${esc(who)}) не нашёл оплату на терминале — разберитесь с курьером и клиентом.`, 'money',
       );
       if (sentEv.task.courier) {
         await this.assignment.sendToCourier(
@@ -807,6 +808,7 @@ export class CourierCashService implements OnModuleInit {
         const lines = await this.telegram.linkOrders(tenantId, cardHandoverLines(orders));
         const { result } = await this.telegram.call(tenantId, 'sendMessage', {
           chat_id: chat,
+          topic: 'money',
           parse_mode: 'HTML',
           text:
             `💳 <b>${esc(shortName(courier.fullName))} сдаёт оплаты картой: ${tenge(amount)}</b>\n${lines}\n` +
@@ -887,7 +889,7 @@ export class CourierCashService implements OnModuleInit {
           { text: '✅ Оплата есть', callback_data: `${CB.cardOk}${o.taskId}` },
           { text: '✖ Оплаты нет', callback_data: `${CB.cardNo}${o.taskId}` },
         ]],
-        { links: false },
+        { topic: 'money', links: false },
       );
       // Карточку заказа привязываем к его отметке «отправлено»: по ней
       // «Оплата есть / нет» закроет кнопки
@@ -964,6 +966,7 @@ export class CourierCashService implements OnModuleInit {
       );
       const { result } = await this.telegram.call(tenantId, 'sendMessage', {
         chat_id: chat,
+        topic: 'money',
         parse_mode: 'HTML',
         text:
           `💵 <b>${esc(name)} сдаёт ${tenge(amount)}</b>\n` +
@@ -1115,6 +1118,7 @@ export class CourierCashService implements OnModuleInit {
     if (chat) {
       const { result } = await this.telegram.call(tenantId, 'sendMessage', {
         chat_id: chat,
+        topic: 'money',
         parse_mode: 'HTML',
         text:
           closedBy === 'AUTO'
@@ -1215,6 +1219,7 @@ export class CourierCashService implements OnModuleInit {
     if (data.startsWith(CB.other)) {
       const { result } = await this.telegram.call(tenantId, 'sendMessage', {
         chat_id: cb.message!.chat.id,
+        topic: 'money',
         parse_mode: 'HTML',
         text:
           `✏️ <a href="tg://user?id=${cb.from.id}">${esc(cb.from.first_name ?? 'Кассир')}</a>, ` +
@@ -1252,6 +1257,7 @@ export class CourierCashService implements OnModuleInit {
     if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) {
       await this.telegram.call(tenantId, 'sendMessage', {
         chat_id: m.chat.id,
+        topic: 'money',
         reply_to_message_id: m.message_id,
         text: 'Не понял сумму. Ответьте на подсказку одним числом, например 15000.',
       });
@@ -1409,8 +1415,8 @@ export class CourierCashService implements OnModuleInit {
             .map((d) => `${esc(d.name)}${d.cash > 0 ? ` — наличные ${tenge(d.cash)}` : ''}${d.settlement ? ', ждёт оплату за доставки' : ''}`)
             .join('\n') +
           '\n\nПримите наличные и рассчитайтесь: «Касса» → «Курьеры».';
-        await this.telegram.notifyCashier(t.id, text, undefined, { links: false });
-        await this.telegram.notify(t.id, text);
+        await this.telegram.notifyCashier(t.id, text, undefined, { topic: 'money', links: false });
+        await this.telegram.notify(t.id, text, 'money');
       }
     } catch (e) {
       this.logger.error(`Утренняя проверка долгов: ${e instanceof Error ? e.message : String(e)}`);
@@ -1497,7 +1503,7 @@ export class CourierCashService implements OnModuleInit {
       tenantId,
       `⚠️ <b>Расчёт с курьером не сошёлся</b>\n${esc(s.courier.fullName)}\n` +
         settlementText({ name: s.courier.fullName, ...s }) +
-        `\n\nОтметил(а): ${esc(who)}`,
+        `\n\nОтметил(а): ${esc(who)}`, 'money',
     );
     return true;
   }
@@ -1529,6 +1535,7 @@ export class CourierCashService implements OnModuleInit {
           if (e.cardChatId) {
             await this.telegram.call(t.id, 'sendMessage', {
               chat_id: e.cardChatId,
+              topic: 'money',
               text: `⏰ Сдача ${amount} от ${shortName(e.courier.fullName)} всё ещё не подтверждена.`,
               reply_to_message_id: e.cardMessageId ?? undefined,
               allow_sending_without_reply: true,
@@ -1627,7 +1634,7 @@ export class CourierCashService implements OnModuleInit {
           SELECT pg_try_advisory_xact_lock(hashtext(${lockKey})) AS locked
         `;
         if (!lock.locked || await tx.courierDayReport.findUnique({ where: { tenantId_date_chatId: key } })) return;
-        const sent = await this.telegram.notify(tenantId, report);
+        const sent = await this.telegram.notify(tenantId, report, 'reports');
         if (sent.sent) await tx.courierDayReport.create({ data: key });
       }, { timeout: 20_000 });
     }
@@ -1790,6 +1797,7 @@ export class CourierCashService implements OnModuleInit {
     });
     await this.telegram.call(tenantId, 'sendMessage', {
       chat_id: chatId,
+      topic: 'money',
       parse_mode: 'HTML',
       text: verdict,
       reply_to_message_id: messageId,

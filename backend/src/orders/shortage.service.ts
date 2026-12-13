@@ -305,7 +305,7 @@ export class ShortageService {
       order.tenantId,
       `❗️ <b>Кассир отметил позицию отсутствующей</b>\n` +
         `Заказ №${order.number}: «${names}».` +
-        (actorName ? `\nСотрудник: ${actorName}` : ''),
+        (actorName ? `\nСотрудник: ${actorName}` : ''), 'alerts',
     );
 
     return this.state(order.id);
@@ -378,7 +378,7 @@ export class ShortageService {
         order.tenantId,
         `⚠️ <b>Заказ №${order.number}: ${names} отклонил свою часть</b>\n` +
           `${others.join(', ')} — ваша часть в силе, но состав меняется.\n` +
-          `Спрашиваем клиента, везти ли остальное (${SHORTAGE_WINDOW_MINUTES} мин).`,
+          `Спрашиваем клиента, везти ли остальное (${SHORTAGE_WINDOW_MINUTES} мин).`, undefined, { topic: 'alerts' },
       );
     }
     try {
@@ -671,7 +671,7 @@ export class ShortageService {
           await this.telegram.notifyCashier(
             order.tenantId,
             `🚫 <b>Заказ №${order.number}</b>: в части «${d.posterAccount.name}» ` +
-              `не осталось позиций.\nОтклоните чек №${d.posterOrderId} на планшете.`,
+              `не осталось позиций.\nОтклоните чек №${d.posterOrderId} на планшете.`, undefined, { topic: 'alerts' },
           );
           // Замыкаем контур на планшете: за время разбирательства отдел
           // получает ровно одно из двух — исправленный чек или этот.
@@ -730,7 +730,7 @@ export class ShortageService {
           `${SHORTAGE_WINDOW_MINUTES} мин.\nВезём без «${names}», ` +
           `к оплате ${totals.total} ₸.` +
           (refunded ? `\nРазница ${moneyBack} ₸ возвращается на Kaspi сама.` : '') +
-          `\nПозвоните клиенту и предупредите.`,
+          `\nПозвоните клиенту и предупредите.`, undefined, { topic: 'alerts' },
       );
     }
     await this.notifications.sendOrderEvent(

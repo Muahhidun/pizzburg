@@ -133,6 +133,7 @@ export class TelegramRepliesService {
       const mention = `<a href="tg://user?id=${q.from.id}">${esc(whoOf(q.from))}</a>`;
       const { result } = await this.telegram.call(tenantId, 'sendMessage', {
         chat_id: message.telegramChatId,
+        topic: 'customers',
         parse_mode: 'HTML',
         text: `✍️ ${mention}, напишите ответ клиенту по заказу №${message.order.number} — ответом на это сообщение`,
         reply_to_message_id: message.telegramMessageId ?? undefined,
@@ -175,6 +176,7 @@ export class TelegramRepliesService {
     if (message.answeredAt) {
       await this.telegram.call(tenantId, 'sendMessage', {
         chat_id: chatId,
+        topic: 'customers',
         reply_to_message_id: m.message_id,
         text: 'На этот вопрос уже ответили — клиенту ушёл первый ответ.',
       });
@@ -226,6 +228,7 @@ export class TelegramRepliesController {
     if (!token || secret !== webhookSecret(token, tenant.id)) {
       throw new ForbiddenException();
     }
+    unwrapTopicReply(update.message);
     try {
       // Сперва другие модули (регистрация курьеров), потом ответы кассира
       if (await this.updates.dispatch(tenant.id, update as any)) return { ok: true };
@@ -288,4 +291,14 @@ export class TelegramWebhookBootstrap implements OnApplicationBootstrap {
       );
     }
   }
+}
+
+/**
+ * В группе с темами Telegram присылает каждое сообщение в теме как «ответ»
+ * на её заголовок. Это не ответ кассира: иначе «стоп …» в теме не сработал
+ * бы как команда пульта. Убираем такой reply_to_message.
+ */
+export function unwrapTopicReply(m?: { reply_to_message?: unknown } | null) {
+  const r = m?.reply_to_message as { forum_topic_created?: unknown } | undefined;
+  if (r && r.forum_topic_created) delete (m as { reply_to_message?: unknown }).reply_to_message;
 }

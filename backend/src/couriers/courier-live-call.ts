@@ -223,6 +223,7 @@ export class CourierLiveCallService implements OnModuleInit {
     });
     const { error, result } = await this.telegram.call(tenantId, 'sendMessage', {
       chat_id: chatId,
+      topic: 'alerts',
       parse_mode: 'HTML',
       text,
       reply_markup: {
@@ -301,7 +302,7 @@ export class CourierLiveCallService implements OnModuleInit {
         e.tenantId,
         `⚠️ <b>На вызов за ${cfg.quietMin} мин никто не откликнулся</b>\n` +
           `Сообщение ушло ${meta.sent ?? 0} курьерам${no ? `, «не смогу» — ${no}` : ''}. Вызов открыт ещё ` +
-          `${Math.round(LIVE_CALL_TTL_MS / 3_600_000)} ч. Если задержки останутся — через ${cfg.repeatMin} мин спрошу снова.`,
+          `${Math.round(LIVE_CALL_TTL_MS / 3_600_000)} ч. Если задержки останутся — через ${cfg.repeatMin} мин спрошу снова.`, 'alerts',
       );
     }
   }

@@ -67,7 +67,7 @@ export class OrderingService {
       ? `✅ <b>Приём заказов возобновлён</b>\nСотрудник: ${safeActor}`
       : `${mode === 'CLOSED' ? '🛑 <b>Приём заказов приостановлен</b>' : '🚗 <b>Доставка приостановлена, остался самовывоз</b>'}` +
         `\nНа ${durationMinutes} мин. Сотрудник: ${safeActor}${safeReason}`;
-    await this.telegram.notify(tenantId, text);
+    await this.telegram.notify(tenantId, text, 'menu');
     return this.availability.getState(updated.settings, now);
   }
 
@@ -87,8 +87,8 @@ export class OrderingService {
       cleared += 1;
       const text = '✅ Временное ограничение истекло — приём заказов возобновлён автоматически.';
       await Promise.all([
-        this.telegram.notify(tenant.id, text),
-        this.telegram.notifyCashier(tenant.id, text),
+        this.telegram.notify(tenant.id, text, 'menu'),
+        this.telegram.notifyCashier(tenant.id, text, undefined, { topic: 'menu' }),
       ]);
     }
     if (cleared) this.logger.log(`Возобновлено заведений: ${cleared}`);

@@ -31,7 +31,32 @@ export interface TelegramSettings {
    * канал станет фоном и важное в нём потеряется.
    */
   cashierChatId: string;
+  /**
+   * Темы групп (Дом, 13.12.2026): id темы по чату и разделу —
+   * { "-100…": { "orders": 12, "money": 15 } }. Нет темы — в «General».
+   */
+  topics: Record<string, Partial<Record<TgTopic, number>>>;
 }
+
+/**
+ * Разделы для тем в группах: кассиру одним взглядом видно своё, и
+ * сообщение не теряется среди сотни других. Каждое сообщение в группу
+ * помечено разделом (`topic`), бот сам кладёт его в нужную тему.
+ */
+export type TgTopic = 'orders' | 'customers' | 'alerts' | 'money' | 'couriers' | 'menu' | 'reports';
+
+export const TOPICS: { key: TgTopic; name: string; color: number; cashier: boolean; admin: boolean }[] = [
+  { key: 'orders', name: '🧾 Заказы', color: 0x6fb9f0, cashier: true, admin: false },
+  { key: 'customers', name: '💬 Обращения клиентов', color: 0xcb86db, cashier: true, admin: true },
+  { key: 'alerts', name: '🚨 Тревоги', color: 0xfb6f5f, cashier: true, admin: true },
+  { key: 'money', name: '💰 Взаиморасчёты', color: 0x8eee98, cashier: true, admin: true },
+  { key: 'couriers', name: '🛵 Курьеры и график', color: 0xffd67e, cashier: true, admin: true },
+  { key: 'menu', name: '📋 Стоп-лист и приём заказов', color: 0xff93b2, cashier: true, admin: true },
+  { key: 'reports', name: '📊 Отчёты и действия кассиров', color: 0x6fb9f0, cashier: false, admin: true },
+];
+
+/** Тема удалена или закрыта — отправить в «General», чем потерять */
+const THREAD_GONE = /thread not found|TOPIC_DELETED|TOPIC_CLOSED|topic.*(closed|deleted)/i;
 
 const API = 'https://api.telegram.org';
 
@@ -52,6 +77,7 @@ export class TelegramService {
       botToken: String(raw.botToken ?? ''),
       chatId: String(raw.chatId ?? ''),
       cashierChatId: String(raw.cashierChatId ?? ''),
+      topics: raw.topics && typeof raw.topics === 'object' ? raw.topics : {},
     };
   }
 
@@ -66,6 +92,10 @@ export class TelegramService {
       // нужный токен, можно и так, а светить его в браузере незачем.
       botTokenSet: s.botToken.length > 0,
       botTokenHint: s.botToken ? `…${s.botToken.slice(-6)}` : '',
+      topics: {
+        owner: Object.keys(s.topics[s.chatId] ?? {}).length,
+        cashier: Object.keys(s.topics[s.cashierChatId] ?? {}).length,
+      },
     };
   }
 
@@ -91,6 +121,7 @@ export class TelegramService {
             botToken: patch.botToken?.trim() || current.botToken,
             chatId: patch.chatId?.trim() ?? current.chatId,
             cashierChatId: patch.cashierChatId?.trim() ?? current.cashierChatId,
+            topics: patch.topics ?? current.topics,
           },
         } as object,
       },
@@ -169,10 +200,11 @@ export class TelegramService {
   async notify(
     tenantId: string,
     text: string,
+    topic?: TgTopic,
   ): Promise<{ sent: boolean; chatId?: string; messageId?: number }> {
     const s = await this.settings(tenantId);
     if (!s.enabled || !s.botToken || !s.chatId) return { sent: false };
-    const { error, messageId } = await this.deliver(s, await this.linkOrders(tenantId, text));
+    const { error, messageId } = await this.deliver(s, await this.linkOrders(tenantId, text), topic ? { topic } : undefined);
     if (error) {
       this.logger.warn(`Телеграм не принял сообщение: ${error}`);
       return { sent: false };
@@ -194,7 +226,7 @@ export class TelegramService {
     tenantId: string,
     text: string,
     keyboard?: InlineButton[][],
-    opts: { links?: boolean; silent?: boolean; fallbackToOwner?: boolean } = {},
+    opts: { links?: boolean; silent?: boolean; fallbackToOwner?: boolean; topic?: TgTopic } = {},
   ): Promise<{ sent: boolean; chatId?: string; messageId?: number }> {
     const s = await this.settings(tenantId);
     if (!s.enabled || !s.botToken || !s.cashierChatId) return { sent: false };
@@ -206,6 +238,7 @@ export class TelegramService {
       {
         ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
         ...(opts.silent ? { disable_notification: true } : {}),
+        ...(opts.topic ? { topic: opts.topic } : {}),
       },
     );
     if (error) {
@@ -216,6 +249,7 @@ export class TelegramService {
         await this.deliver(
           s,
           `⚠️ <b>Не дошло до группы кассиров</b> (${esc(error)}):\n\n${text}`,
+          { topic: 'alerts' },
         );
       }
       return { sent: false };
@@ -231,7 +265,81 @@ export class TelegramService {
   ): Promise<{ error: string | null; result?: any }> {
     const s = await this.settings(tenantId);
     if (!s.botToken) return { error: 'Не задан токен бота' };
-    return this.request(s.botToken, method, payload);
+    return this.routed(s, method, payload);
+  }
+
+  /**
+   * `topic` в запросе → `message_thread_id` темы этого чата. Тема пропала
+   * (удалили, закрыли) — повторяем без неё: сообщение уйдёт в «General».
+   */
+  private async routed(s: TelegramSettings, method: string, payload: Record<string, unknown>) {
+    const { topic, ...rest } = payload as Record<string, unknown> & { topic?: TgTopic };
+    const thread = topic ? s.topics[String(rest.chat_id)]?.[topic] : undefined;
+    if (!thread) return this.request(s.botToken, method, rest);
+    const first = await this.request(s.botToken, method, { ...rest, message_thread_id: thread });
+    if (first.error && THREAD_GONE.test(first.error)) {
+      this.logger.warn(`Тема «${topic}» в чате ${rest.chat_id} недоступна (${first.error}) — шлём в General`);
+      return this.request(s.botToken, method, rest);
+    }
+    return first;
+  }
+
+  /**
+   * Создать темы в группах (Дом, 13.12.2026). В группе должны быть включены
+   * «Темы», бот — админ с правом «Управление темами». Уже созданные не
+   * трогаем; `force` — создать заново (если темы удалили руками).
+   */
+  async setupTopics(tenantId: string, force = false) {
+    const s = await this.settings(tenantId);
+    if (!s.botToken) throw new BadRequestException('Не задан токен бота');
+    const chats = [
+      { chatId: s.cashierChatId, label: 'Группа кассы', pick: (t: (typeof TOPICS)[number]) => t.cashier },
+      { chatId: s.chatId, label: 'Группа руководства', pick: (t: (typeof TOPICS)[number]) => t.admin },
+    ].filter((c, i, all) => c.chatId && all.findIndex((x) => x.chatId === c.chatId) === i);
+    const topics = { ...s.topics };
+    const report: { chat: string; ok: boolean; created: string[]; kept: string[]; error?: string }[] = [];
+    for (const c of chats) {
+      // Один чат на обе роли — все темы в нём
+      const both = s.chatId === s.cashierChatId;
+      const info = await this.request(s.botToken, 'getChat', { chat_id: c.chatId });
+      if (info.error || !info.result?.is_forum) {
+        report.push({
+          chat: c.label,
+          ok: false,
+          created: [],
+          kept: [],
+          error: info.error ?? 'В группе не включены «Темы» (Настройки группы → Темы)',
+        });
+        continue;
+      }
+      const mine: Partial<Record<TgTopic, number>> = force ? {} : { ...(topics[c.chatId] ?? {}) };
+      const created: string[] = [];
+      const kept: string[] = [];
+      let error: string | undefined;
+      for (const t of TOPICS.filter((t) => both || c.pick(t))) {
+        if (mine[t.key]) {
+          kept.push(t.name);
+          continue;
+        }
+        const r = await this.request(s.botToken, 'createForumTopic', { chat_id: c.chatId, name: t.name, icon_color: t.color });
+        if (r.error || !r.result?.message_thread_id) {
+          error = r.error ?? 'Телеграм не вернул id темы';
+          break;
+        }
+        mine[t.key] = r.result.message_thread_id;
+        created.push(t.name);
+      }
+      topics[c.chatId] = mine;
+      report.push({
+        chat: c.label,
+        ok: !error,
+        created,
+        kept,
+        ...(error ? { error: /not enough rights|CHAT_ADMIN_REQUIRED|RIGHT_FORBIDDEN/i.test(error) ? 'У бота нет права «Управление темами» — сделайте его админом с этим правом' : error } : {}),
+      });
+    }
+    await this.saveSettings(tenantId, { topics });
+    return report;
   }
 
   /**
@@ -340,7 +448,7 @@ export class TelegramService {
     text: string,
     extra?: Record<string, unknown>,
   ): Promise<{ error: string | null; messageId?: number }> {
-    const { error, result } = await this.request(s.botToken, 'sendMessage', {
+    const { error, result } = await this.routed(s, 'sendMessage', {
       chat_id: s.chatId,
       text,
       parse_mode: 'HTML',

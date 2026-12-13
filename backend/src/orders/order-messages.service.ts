@@ -263,7 +263,7 @@ export class OrderMessagesService {
     const posted = await this.telegram.notifyCashier(
       order.tenantId,
       questionText(order.number, label, text, order.customer?.phone, where),
-      replyKeyboard(message.id, input.topic),
+      replyKeyboard(message.id, input.topic), { topic: 'customers' },
     );
     if (posted.messageId) {
       await this.prisma.orderMessage.update({

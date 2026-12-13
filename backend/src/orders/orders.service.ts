@@ -660,7 +660,7 @@ export class OrdersService {
           `🚫 <b>Заказ №${order.number} отменён ${who}</b>` +
             (order.cancelReason ? `\nПричина: ${order.cancelReason}` : "") +
             `\nСумма: ${order.total} ₸` +
-            moneyLine(order),
+            moneyLine(order), 'alerts',
         );
       }
 
@@ -684,7 +684,7 @@ export class OrdersService {
           `\n\nОтклоните на планшете:\n` +
           live
             .map((d) => `• ${d.posterAccount.name} — чек №${d.posterOrderId}`)
-            .join("\n"),
+            .join("\n"), undefined, { topic: 'alerts' },
       );
 
       // И тем же сообщением — на сам планшет. Телеграм кассир может не
@@ -736,7 +736,7 @@ export class OrdersService {
           tenantId,
           `♻️ <b>Похоже на перезаказ</b>\nКлиент ${phone} оформил ` +
             `№${orderNumber}, а у него уже ${others.length === 1 ? "есть заказ" : "есть заказы"} ` +
-            `№${others.join(", №")}.\nУточните, что готовить, лишний отмените.`,
+            `№${others.join(", №")}.\nУточните, что готовить, лишний отмените.`, undefined, { topic: 'alerts' },
         );
       }
     } catch (e) {
@@ -1124,7 +1124,7 @@ export class OrdersService {
           order.tenantId,
           newOrderMessage(order, liveItems),
           actionsButton(order.id),
-          { links: false, silent: order.scheduledAt == null },
+          { topic: 'orders', links: false, silent: order.scheduledAt == null },
         );
         // Запоминаем, где лежит сообщение: «№N» в других сообщениях бота
         // будет вести прямо на него
@@ -1674,7 +1674,7 @@ export class OrdersService {
         order.tenantId,
         text,
         dispatchFailedKeyboard(order.id),
-        { links: false },
+        { topic: 'orders', links: false },
       );
       // Сообщения о заказе нет — «№N» в других сообщениях ведёт сюда
       if (fullItems && posted.messageId && posted.chatId) {
@@ -1686,7 +1686,7 @@ export class OrdersService {
       await this.telegram.notify(
         order.tenantId,
         `⚠️ <b>Заказ №${order.number} не дошёл до Poster ${esc(names)}</b>\n` +
-          `Ошибка Poster: ${reason}\nКассирам написали.`,
+          `Ошибка Poster: ${reason}\nКассирам написали.`, 'alerts',
       );
     } catch (e) {
       this.logger.warn(`Сообщение о сбое отправки №${order.number} не ушло: ${e}`);
@@ -1762,7 +1762,7 @@ export class OrdersService {
       await this.telegram.notify(
         order.tenantId,
         `⚠️ <b>Заказ №${order.number}</b>: не удалось вернуть ${amount} ₸ ` +
-          `за отсутствующие позиции. Верните вручную в карточке заказа.`,
+          `за отсутствующие позиции. Верните вручную в карточке заказа.`, 'money',
       );
       return null;
     }

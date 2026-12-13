@@ -360,7 +360,7 @@ export class CourierScheduleService implements OnModuleInit {
       await this.telegram.notify(
         actor.tenantId,
         `⚠️ <b>${esc(shortName(actor.courier.fullName))} снял выход: ${dayLabel(date)}, ${hoursLabel(was.startHour, was.endHour)}</b>\n` +
-          'День был в графике. Если людей не хватит, система позовёт других.',
+          'День был в графике. Если людей не хватит, система позовёт других.', 'couriers',
       );
     }
     return this.myWeek(actor);
@@ -387,6 +387,7 @@ export class CourierScheduleService implements OnModuleInit {
     if (!chat) throw new BadRequestException('Не задана группа админов — сообщите администратору');
     const { error } = await this.telegram.call(actor.tenantId, 'sendMessage', {
       chat_id: chat,
+      topic: 'couriers',
       parse_mode: 'HTML',
       text: coreSubmitText(actor.courier.fullName, entries),
       reply_markup: {
@@ -762,7 +763,7 @@ export class CourierScheduleService implements OnModuleInit {
     }
     await this.telegram.notify(
       call.tenantId,
-      liveAcceptText(courier?.fullName ?? 'Курьер', start, end, full ? 0 : call.needed - taken - 1),
+      liveAcceptText(courier?.fullName ?? 'Курьер', start, end, full ? 0 : call.needed - taken - 1), 'alerts',
     );
     return true;
   }
@@ -1072,7 +1073,7 @@ export class CourierScheduleService implements OnModuleInit {
           });
           await this.telegram.notify(
             tenantId,
-            noShowText(e.courier.fullName, e.courier.phone, e.startHour, e.dayAnswer === 'YES'),
+            noShowText(e.courier.fullName, e.courier.phone, e.startHour, e.dayAnswer === 'YES'), 'alerts',
           );
           // И самому курьеру: «вы едете?» (Дом, 12.12.2026)
           await this.telegram.call(tenantId, 'sendMessage', {
@@ -1202,7 +1203,7 @@ export class CourierScheduleService implements OnModuleInit {
           ? 'Курьерам отправлен вызов на эти часы — ответы в «Кассе» → «График».'
           : 'Найдите замену в «Кассе» → «График» → «Вызвать курьеров».'),
       undefined,
-      { links: false },
+      { topic: 'alerts', links: false },
     );
     return { entry: e, called };
   }
@@ -1389,7 +1390,7 @@ export class CourierScheduleService implements OnModuleInit {
           await edit(`🛵 <b>Ждём вас с ${e.startHour}:00!</b> Отметьтесь «Я на месте» у раздачи, как приедете.`);
           return;
         }
-        await this.telegram.notify(tenantId, `🛵 <b>${esc(shortName(courier.fullName))} едет</b> — ответил, что скоро будет.`);
+        await this.telegram.notify(tenantId, `🛵 <b>${esc(shortName(courier.fullName))} едет</b> — ответил, что скоро будет.`, 'alerts');
         await answer('Ждём вас!');
         await edit('🛵 <b>Ждём вас!</b> Отметьтесь «Я на месте» у раздачи, как приедете.');
         return;
@@ -1607,11 +1608,11 @@ export class CourierScheduleService implements OnModuleInit {
           tenantId,
           `⚠️ <b>График на ${dayLabel(date)} собрать не получилось</b>\n` +
             `Не хватает: ${hoursList(spans)}.\n${list ? `В графике:\n${list}\n` : ''}` +
-            'Вызовы курьерам открыты — отклики примите в «Кассе» → «График» или позовите курьеров сами.',
+            'Вызовы курьерам открыты — отклики примите в «Кассе» → «График» или позовите курьеров сами.', 'couriers',
         );
         await this.remindCashiers('tomorrow', now, tenantId);
       } else if (team.length) {
-        await this.telegram.notify(tenantId, `📅 <b>График на ${dayLabel(date)} собран</b>\n${list}`);
+        await this.telegram.notify(tenantId, `📅 <b>График на ${dayLabel(date)} собран</b>\n${list}`, 'couriers');
       }
     }
     return { date, confirmed, spans };

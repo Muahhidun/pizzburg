@@ -386,6 +386,12 @@ export class AdminController {
     return this.admin.telegramDetectChat();
   }
 
+  /** Темы в группах (Дом, 13.12.2026): создать недостающие */
+  @Post('settings/telegram/topics')
+  telegramTopics(@Query('force') force?: string) {
+    return this.admin.telegramTopics(force === '1');
+  }
+
   @Post('settings/telegram/test')
   telegramTest(@Query('target') target?: string) {
     return this.admin.telegramTest(target === 'cashier' ? 'CASHIER' : 'OWNER');

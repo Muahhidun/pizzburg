@@ -105,13 +105,13 @@ export class WdrinkOpsService {
           await this.telegram.notifyCashier(
             d.order.tenantId,
             `⏰ <b>Напитки по заказу №${d.order.number} не приняты ${minutes} мин</b>\n` +
-              `Касса ${name} не нажала «Принять». Загляните к ним.`,
+              `Касса ${name} не нажала «Принять». Загляните к ним.`, undefined, { topic: 'alerts' },
           );
         } else {
           await this.telegram.notify(
             d.order.tenantId,
             `⏰ <b>Напитки по заказу №${d.order.number} не приняты уже ${minutes} мин</b>\n` +
-              `Касса ${name} молчит — проверьте, на связи ли моноблок.`,
+              `Касса ${name} молчит — проверьте, на связи ли моноблок.`, 'alerts',
           );
         }
       } catch (e) {
@@ -161,7 +161,7 @@ export class WdrinkOpsService {
           acc.name,
           orders.map((o) => ({ number: o.number, paymentMethod: o.paymentMethod, lines: o.items })),
         );
-        if (text) await this.telegram.notifyCashier(acc.tenantId, text);
+        if (text) await this.telegram.notifyCashier(acc.tenantId, text, undefined, { topic: 'money' });
       } catch (e) {
         this.logger.warn(`Расчёт с ${acc.name} не отправлен: ${e}`);
       }

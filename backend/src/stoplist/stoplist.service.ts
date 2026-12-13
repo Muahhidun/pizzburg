@@ -125,7 +125,7 @@ export class StopListService {
         `⛔️ <b>Стоп-лист</b>\n«${label}» снята с продажи до ` +
           `${await this.localLabel(tenantId, until)}` +
           (note ? `\nПричина: ${note}` : '') +
-          (actorName ? `\nСотрудник: ${actorName}` : ''),
+          (actorName ? `\nСотрудник: ${actorName}` : ''), 'menu',
       );
       return { name: label, until };
     }
@@ -156,7 +156,7 @@ export class StopListService {
         `⛔️ <b>Стоп-лист: целая категория</b>\n«${category.name}» снята с продажи до ` +
           `${await this.localLabel(tenantId, until)}` +
           (note ? `\nПричина: ${note}` : '') +
-          (actorName ? `\nСотрудник: ${actorName}` : ''),
+          (actorName ? `\nСотрудник: ${actorName}` : ''), 'menu',
       );
       return { name: category.name, until };
     }
@@ -289,7 +289,7 @@ export class StopListService {
           tenantId,
           `↩️ <b>Вернулись в продажу:</b> ${names.map(escapeHtml).join(', ')}
 ` +
-            'Если ещё нет — поставьте на стоп снова: Пульт → 📋 Стоп-лист.',
+            'Если ещё нет — поставьте на стоп снова: Пульт → 📋 Стоп-лист.', undefined, { topic: 'menu' },
         )
         .catch((e) => this.logger.warn(`Сообщение о возврате со стопа не ушло: ${e}`));
     }

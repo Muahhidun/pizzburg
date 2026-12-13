@@ -106,8 +106,8 @@ export class ReviewsService {
         (text ? `\n\nКомментарий: «${esc(text)}»` : '') +
         (order.customer?.phone ? `\n\n📞 Клиент: ${order.customer.phone}` : '');
       await Promise.all([
-        this.telegram.notifyCashier(order.tenantId, message),
-        this.telegram.notify(order.tenantId, message),
+        this.telegram.notifyCashier(order.tenantId, message, undefined, { topic: 'customers' }),
+        this.telegram.notify(order.tenantId, message, 'customers'),
       ]);
     }
 

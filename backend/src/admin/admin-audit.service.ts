@@ -41,7 +41,7 @@ export class AdminAuditService {
       await this.telegram.notify(
         actor.tenantId,
         `👤 <b>Действие кассира</b>\n` +
-          `${safe(actor.displayName)}: ${safe(entry.summary)}`,
+          `${safe(actor.displayName)}: ${safe(entry.summary)}`, 'reports',
       );
     }
     return saved;

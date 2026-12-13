@@ -277,6 +277,7 @@ export class CourierRegistrationService implements OnModuleInit {
       if (courier.selfieFileId) {
         await this.tg(tenantId, 'sendPhoto', {
           chat_id: chat,
+          topic: 'couriers',
           photo: courier.selfieFileId,
           caption,
           parse_mode: 'HTML',
@@ -285,6 +286,7 @@ export class CourierRegistrationService implements OnModuleInit {
       } else {
         await this.tg(tenantId, 'sendMessage', {
           chat_id: chat,
+          topic: 'couriers',
           text: caption,
           parse_mode: 'HTML',
           reply_markup,

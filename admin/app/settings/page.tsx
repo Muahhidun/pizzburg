@@ -756,6 +756,37 @@ function TelegramSection() {
         </button>
       </div>
 
+      {/* Темы в группах (Дом, 13.12.2026) */}
+      <div className="mt-4 rounded-xl bg-black/[.03] px-3 py-2 text-sm dark:bg-white/5">
+        <div className="font-medium">Темы в группах</div>
+        <p className="mt-1 text-neutral-500">
+          Сообщения раскладываются по темам: заказы, обращения клиентов, тревоги, взаиморасчёты, курьеры, стоп-лист, отчёты.
+          Сначала в Telegram включите «Темы» в настройках каждой группы и дайте боту права администратора с «Управлением
+          темами», потом нажмите кнопку.{' '}
+          {state.topics && (state.topics.owner || state.topics.cashier)
+            ? `Сейчас тем: руководство — ${state.topics.owner}, касса — ${state.topics.cashier}.`
+            : 'Темы ещё не созданы — всё идёт в общий чат.'}
+        </p>
+        <button
+          onClick={() =>
+            run('topics', async () => {
+              const res = await api.post<{ chat: string; ok: boolean; created: string[]; kept: string[]; error?: string }[]>(
+                '/admin/settings/telegram/topics',
+              );
+              const bad = res.filter((r) => !r.ok);
+              if (bad.length) throw new Error(bad.map((r) => `${r.chat}: ${r.error}`).join('\n'));
+              return res
+                .map((r) => `${r.chat}: ${r.created.length ? `создано ${r.created.length}` : 'новых нет'}${r.kept.length ? `, уже были ${r.kept.length}` : ''}`)
+                .join(' · ');
+            })
+          }
+          disabled={busy !== null || !state.botTokenSet}
+          className="mt-2 rounded-lg border border-black/10 px-3 py-1.5 text-sm disabled:opacity-50 dark:border-white/15"
+        >
+          {busy === 'topics' ? 'Создаём…' : 'Создать темы'}
+        </button>
+      </div>
+
       {courierLink && (
         <div className="mt-3 rounded-xl bg-black/[.03] px-3 py-2 text-sm dark:bg-white/5">
           Курьер открывает ссылку, жмёт «Старт» и проходит регистрацию. Заявка придёт

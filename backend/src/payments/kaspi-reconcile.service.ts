@@ -32,7 +32,7 @@ export class KaspiReconcileService {
       ]);
     }
     for (const [tenantId, findings] of byTenant) {
-      await this.telegram?.notify(tenantId, reconcileMessage(findings));
+      await this.telegram?.notify(tenantId, reconcileMessage(findings), 'money');
     }
     // Если Kaspi не ответил ни по одной покупке, руководство должно знать:
     // молчание сверки иначе выглядело бы как «всё сходится».

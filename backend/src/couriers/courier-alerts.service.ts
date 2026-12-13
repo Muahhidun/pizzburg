@@ -220,7 +220,7 @@ export class CourierAlertsService {
         });
         // Ссылки на номер ставим один раз: тот же текст потом дополняем итогом
         const text = await this.telegram.linkOrders(v.tenantId, alertText(alert, t, now, ctx.waitingNames));
-        const cashier = await this.telegram.notifyCashier(v.tenantId, text, undefined, {
+        const cashier = await this.telegram.notifyCashier(v.tenantId, text, undefined, { topic: 'alerts',
           links: false,
           fallbackToOwner: false,
         });
@@ -246,7 +246,7 @@ export class CourierAlertsService {
         const orders = noCourierForAdmin.map(({ number }) => `№${esc(number)}`).join(', ');
         await this.telegram.notify(v.tenantId,
           `🚨 <b>Нет свободных курьеров · заказов ${noCourierForAdmin.length}</b>\n` +
-          `Всё ещё ждут курьера: ${orders}.`,
+          `Всё ещё ждут курьера: ${orders}.`, 'alerts',
         );
       }
     }
@@ -265,7 +265,7 @@ export class CourierAlertsService {
     const event = await this.prisma.deliveryTaskEvent.findUnique({ where: { id }, select: { meta: true } });
     const meta = event?.meta as AlertMeta | null;
     if (!meta || meta.resolvedAt) return;
-    const sent = await this.telegram.notify(tenantId, meta.text);
+    const sent = await this.telegram.notify(tenantId, meta.text, 'alerts');
     if (!sent.sent || !sent.chatId || !sent.messageId) return;
     const message = { chatId: sent.chatId, messageId: sent.messageId };
     const current = await this.prisma.deliveryTaskEvent.findUnique({ where: { id }, select: { meta: true } });
@@ -380,8 +380,8 @@ export class CourierAlertsService {
           const text =
             `⏳ <b>№${n}: клиент не выходит уже ${waited} мин</b>\n` +
             `Курьер${who} на месте с ${hm(arrived!)}. Свяжитесь с курьером и подскажите, что делать.`;
-          await this.telegram.notifyCashier(raw.tenantId, await this.telegram.linkOrders(raw.tenantId, text), undefined, { links: false });
-          await this.telegram.notify(raw.tenantId, text);
+          await this.telegram.notifyCashier(raw.tenantId, await this.telegram.linkOrders(raw.tenantId, text), undefined, { topic: 'alerts', links: false });
+          await this.telegram.notify(raw.tenantId, text, 'alerts');
         }
       }
       sent++;
@@ -428,8 +428,8 @@ export class CourierAlertsService {
         data: { tenantId: first.tenantId, taskId: first.id, type: 'BATCH_REPORT', actor: 'SYSTEM' },
       });
       await Promise.all([
-        this.telegram.notify(first.tenantId, text),
-        this.telegram.notifyCashier(first.tenantId, text),
+        this.telegram.notify(first.tenantId, text, 'alerts'),
+        this.telegram.notifyCashier(first.tenantId, text, undefined, { topic: 'alerts' }),
       ]);
     } catch (e) {
       this.logger.warn(`Отчёт о связке не ушёл: ${e instanceof Error ? e.message : String(e)}`);

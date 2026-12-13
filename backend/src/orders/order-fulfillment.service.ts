@@ -81,6 +81,7 @@ export class OrderFulfillmentService {
     const mention = `<a href="tg://user?id=${userId}">${esc(who)}</a>`;
     const { result, error } = await this.telegram.call(tenantId, 'sendMessage', {
       chat_id: chatId,
+      topic: 'orders',
       parse_mode: 'HTML',
       text: `${mention}, напишите адрес для доставки №${order.number} ответом на это сообщение. Формат: улица, дом, квартира и подъезд.`,
       reply_markup: { force_reply: true, selective: true },
@@ -211,6 +212,7 @@ export class OrderFulfillmentService {
     ].join('\n');
     const { result, error } = await this.telegram.call(tenantId, 'sendMessage', {
       chat_id: change.chatId,
+      topic: 'orders',
       parse_mode: 'HTML',
       text,
       reply_markup: { inline_keyboard: [[{ text: poster ? '✅ Подтвердить правку' : '✅ Сменить способ получения', callback_data: `o:fc:${order.id}:${change.id}` }]] },

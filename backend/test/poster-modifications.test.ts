@@ -102,7 +102,7 @@ test('dispatch формирует правильный запрос Poster дл�
     { m: 52, a: 1 }, { m: 54, a: 2 }, { m: 55, a: 1 },
   ]);
   assert.equal(updates[0].data.status, 'SENT');
-  assert.deepEqual(options, [{ links: false, silent: true }]);
+  assert.deepEqual(options, [{ topic: 'orders', links: false, silent: true }]);
 });
 
 test('№357: чек не дошёл до Poster — касса получает весь заказ и кнопки, руководство — коротко', async () => {

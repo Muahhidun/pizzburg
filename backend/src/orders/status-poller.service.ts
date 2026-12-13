@@ -137,7 +137,7 @@ export class StatusPollerService {
         await this.telegram?.notifyCashier(
           o.tenantId,
           `❗️ <b>Заказ №${o.number}</b>: на кассе WeDrink нет напитков из заказа, ` +
-            'а без них в заказе ничего не остаётся. Свяжитесь с клиентом.',
+            'а без них в заказе ничего не остаётся. Свяжитесь с клиентом.', undefined, { topic: 'alerts' },
         );
       }
     }
@@ -294,12 +294,12 @@ export class StatusPollerService {
         o.tenantId,
         `❓ <b>Заказ №${o.number} оплачен Kaspi (${o.total} ₸), но за ${AUTO_CLOSE_HOURS} ч его так и не приняли</b>\n` +
           'Еду клиенту отдали — закройте как выданный. Не отдавали — отмените, деньги вернутся клиенту.',
-        staleOrderKeyboard(o.id),
+        staleOrderKeyboard(o.id), { topic: 'alerts' },
       );
       await this.telegram?.notify(
         o.tenantId,
         `❓ <b>Заказ №${o.number} (${o.total} ₸, Kaspi) не принят ${AUTO_CLOSE_HOURS} ч</b>\n` +
-          'Деньги сами не возвращаем — спросили кассиров, отдали ли еду.',
+          'Деньги сами не возвращаем — спросили кассиров, отдали ли еду.', 'alerts',
       );
       this.logger.log(`Заказ №${o.number}: оплачен и не принят ${AUTO_CLOSE_HOURS} ч — спросили кассу`);
     } catch (e) {

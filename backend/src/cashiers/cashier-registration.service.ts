@@ -130,6 +130,7 @@ export class CashierRegistrationService implements OnModuleInit {
     }
     await this.telegram.call(tenantId, 'sendMessage', {
       chat_id: chat,
+      topic: 'reports',
       parse_mode: 'HTML',
       text:
         '🧾 <b>Новый кассир просит доступ</b>\n' +

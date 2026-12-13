@@ -148,8 +148,8 @@ export class RushService {
    */
   private async announce(tenantId: string, text: string) {
     await Promise.all([
-      this.telegram.notifyCashier(tenantId, text),
-      this.telegram.notify(tenantId, text),
+      this.telegram.notifyCashier(tenantId, text, undefined, { topic: 'menu' }),
+      this.telegram.notify(tenantId, text, 'menu'),
     ]);
   }
 }

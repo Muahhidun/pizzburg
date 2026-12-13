@@ -791,6 +791,7 @@ export class CourierAppService implements OnModuleInit {
       if (!chat) return;
       const { error } = await this.telegram.call(actor.tenantId, 'sendMessage', {
         chat_id: chat,
+        topic: 'alerts',
         parse_mode: 'HTML',
         text: unverifiedText({
           number: orderOf(task).number,
@@ -918,6 +919,7 @@ export class CourierAppService implements OnModuleInit {
     if (chat) {
       await this.telegram.call(actor.tenantId, 'sendMessage', {
         chat_id: chat,
+        topic: 'alerts',
         parse_mode: 'HTML',
         text:
           `⚠️ <b>Курьер не смог доставить №${orderOf(task).number}</b>\n` +
@@ -1183,7 +1185,7 @@ export class CourierAppService implements OnModuleInit {
     try {
       const chat = await this.telegram.adminChatId(tenantId);
       if (!chat) return;
-      const { error } = await this.telegram.call(tenantId, 'sendMessage', { chat_id: chat, parse_mode: 'HTML', text });
+      const { error } = await this.telegram.call(tenantId, 'sendMessage', { chat_id: chat, topic: 'alerts', parse_mode: 'HTML', text });
       if (error) this.logger.warn(`Сообщение админам не ушло: ${error}`);
     } catch (e) {
       this.logger.warn(`Сообщение админам: ${e instanceof Error ? e.message : String(e)}`);
