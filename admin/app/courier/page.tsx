@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { MySchedule } from './schedule';
 import { SpeedRating } from './rating';
+import { AwayPause, WhatsNew } from './news';
 
 /**
  * Mini App курьера (docs/COURIER_SYSTEM_SPEC.md §5–7). Открывается кнопкой
@@ -67,7 +68,7 @@ interface Queue {
 }
 
 interface Me {
-  courier: { name: string; status: 'PENDING' | 'ACTIVE' };
+  courier: { name: string; status: 'PENDING' | 'ACTIVE'; pausedUntil?: string | null; newsSeen?: string | null };
   shift: {
     state: 'WAITING' | 'ASSIGNED' | 'ON_DELIVERY' | 'RETURNING' | 'ON_PAUSE' | 'AWAY';
     startedAt: string;
@@ -457,6 +458,11 @@ export default function CourierPage() {
       </header>
 
       {me.queue && <QueueStrip queue={me.queue} photos={photos} />}
+
+      {/* Что нового — не мешаем, пока везёт заказ */}
+      {me.courier.status === 'ACTIVE' && me.tasks.length === 0 && 'newsSeen' in me.courier && (
+        <WhatsNew seen={me.courier.newsSeen ?? null} request={request} />
+      )}
 
       {me.courier.status === 'PENDING' && (
         <Card tone="warn">
@@ -956,6 +962,9 @@ export default function CourierPage() {
 
       {me.courier.status === 'ACTIVE' && <MySchedule request={request} />}
       {me.courier.status === 'ACTIVE' && <SpeedRating request={request} />}
+      {me.courier.status === 'ACTIVE' && (
+        <AwayPause pausedUntil={me.courier.pausedUntil ?? null} onShift={!!me.shift} request={request} onChanged={load} />
+      )}
 
       {me.shift && me.tasks.length === 0 && (
         <button

@@ -422,6 +422,47 @@ export class CourierCashService implements OnModuleInit {
     return { ok: true, fixed: -balance };
   }
 
+  /** История наличных курьера — разбор минуса (только владелец) */
+  async ledger(tenantId: string, courierId: string, days = 21) {
+    const rows = await this.prisma.courierCashEntry.findMany({
+      where: { tenantId, courierId, createdAt: { gte: new Date(Date.now() - days * 86_400_000) } },
+      orderBy: { createdAt: 'asc' },
+      include: { task: { include: { order: { select: { number: true } } } } },
+    });
+    return {
+      balance: await this.balance(courierId),
+      onHand: await this.onHand(courierId),
+      entries: rows.map((r) => ({
+        id: r.id,
+        at: r.createdAt.toISOString(),
+        type: r.type,
+        status: r.status,
+        amount: r.amount,
+        claimed: r.claimedAmount,
+        order: r.task ? orderOf(r.task).number : null,
+        taskId: r.taskId,
+        paidBy: r.paidBy,
+        note: r.note,
+        resolvedAt: r.resolvedAt?.toISOString() ?? null,
+        resolvedBy: r.resolvedBy,
+      })),
+    };
+  }
+
+  /**
+   * Убрать из счёта ошибочную запись (дубль): статус «отклонено» с
+   * причиной — строка остаётся для истории (Дом, 13.12.2026).
+   */
+  async voidEntry(tenantId: string, entryId: string, who: string, reason: string) {
+    const e = await this.prisma.courierCashEntry.findFirst({ where: { id: entryId, tenantId, status: 'CONFIRMED' } });
+    if (!e) throw new BadRequestException('Запись не найдена или уже не действует');
+    await this.prisma.courierCashEntry.update({
+      where: { id: e.id },
+      data: { status: 'REJECTED', note: `${e.note ? `${e.note} · ` : ''}Убрано: ${reason} (${who})` },
+    });
+    return { ok: true, balance: await this.balance(e.courierId) };
+  }
+
   // ─── «Клиент оплатил иначе» ────────────────────────────────────
 
   /**

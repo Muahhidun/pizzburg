@@ -1,4 +1,5 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Courier } from '@prisma/client';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { esc, TelegramService } from '../telegram/telegram.service';
@@ -36,6 +37,9 @@ export function activityCfg(settings: unknown): ActivityCfg {
 }
 
 const DAY = 86_400_000;
+
+/** 2026-12-27 → 27.12 */
+const dmy = (ymd: string) => `${ymd.slice(8, 10)}.${ymd.slice(5, 7)}`;
 
 export type IdleCandidate = {
   id: string;
@@ -332,6 +336,38 @@ export class CourierActivityService implements OnModuleInit {
     }
     await done(`🗄 В архиве — ${esc(who)}. Вернуть: «Касса» → «Курьеры» → «Архив».`);
     return answer('Убрали в архив');
+  }
+
+  // ─── Из приложения курьера ───────────────────────────────────────
+
+  /**
+   * Курьер сам ставит паузу на `days` дней или снимает её (`null`).
+   * Админам — одна строка в группу, чтобы знали, кого не ждать.
+   */
+  async selfPause(tenantId: string, courier: Courier, days: number | null, now = new Date()) {
+    if (days !== null) {
+      const open = await this.prisma.courierShift.count({ where: { courierId: courier.id, endedAt: null } });
+      if (open) throw new BadRequestException('Сначала закончите смену');
+    }
+    const { timezone } = await this.cfg(tenantId);
+    const until = days === null ? null : addDaysYmd(localYmd(now, timezone), days - 1);
+    const r = await this.pause(tenantId, courier.id, until, 'курьер');
+    if (days !== null) {
+      await this.prisma.courier.update({ where: { id: courier.id }, data: { activityAnswer: 'PAUSE', activityAnsweredAt: now } });
+    }
+    const name = esc(courier.fullName);
+    await this.telegram.notify(
+      tenantId,
+      until
+        ? `⏸ <b>${name}</b> поставил себя на паузу по ${dmy(until)} включительно — не зовём.`
+        : `▶️ <b>${name}</b> снял паузу — снова может выходить.`,
+    );
+    return r;
+  }
+
+  async newsSeen(courierId: string, id: string) {
+    await this.prisma.courier.update({ where: { id: courierId }, data: { newsSeen: id } });
+    return { ok: true };
   }
 
   // ─── Из «Кассы» ──────────────────────────────────────────────────

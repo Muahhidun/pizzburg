@@ -58,3 +58,27 @@ test('счёт в минусе: заказы после сдачи всё рав
   // Подтверждённый «картой» — не показываем, ждущий — показываем
   assert.deepEqual(stillOnHand([o('a', 4000, true, 'CONFIRMED'), o('b', 3000, true, 'PENDING')], -4000).map((x) => x.taskId), ['b']);
 });
+
+test('пауза самим курьером: на смене нельзя, иначе — пауза и строка админам', async () => {
+  const { CourierActivityService } = await import('../src/couriers/courier-activity.service');
+  const notes: string[] = [];
+  const paused: any[] = [];
+  let open = 1;
+  const prisma: any = {
+    courierShift: { count: async () => open },
+    tenant: { findUnique: async () => ({ settings: { timezone: 'Asia/Almaty' }, name: 'PizzBurg' }) },
+    courier: { update: async () => ({}) },
+  };
+  const telegram: any = { notify: async (_t: string, text: string) => notes.push(text) };
+  const roster: any = { pause: async (...a: any[]) => (paused.push(a), { ok: true, pausedUntil: 'x', isCore: false }) };
+  const svc = new CourierActivityService(prisma, telegram, { register: () => undefined } as any, roster, {} as any);
+  const courier: any = { id: 'c1', fullName: 'Аллаберген Ж.' };
+  await assert.rejects(svc.selfPause('t', courier, 30, now), /закончите смену/);
+  open = 0;
+  await svc.selfPause('t', courier, 30, now);
+  assert.equal(paused[0][2], '2027-01-11');
+  assert.match(notes[0], /поставил себя на паузу по 11\.01 включительно/);
+  await svc.selfPause('t', courier, null, now);
+  assert.equal(paused[1][2], null);
+  assert.match(notes[1], /снял паузу/);
+});

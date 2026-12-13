@@ -1365,6 +1365,8 @@ model Courier {
   activityAskedAt    DateTime?
   activityAnswer     String?
   activityAnsweredAt DateTime?
+  /// Последняя прочитанная новость «Что нового» в приложении курьера
+  newsSeen           String?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
 

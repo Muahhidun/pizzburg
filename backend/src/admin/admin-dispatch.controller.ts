@@ -137,6 +137,10 @@ class DecisionDto {
   @IsBoolean() approve: boolean;
 }
 
+class VoidDto {
+  @IsString() @Length(3, 200) reason: string;
+}
+
 class PauseDto {
   /** Последний день паузы YYYY-MM-DD; пусто — снять паузу */
   @IsOptional() @IsString() @Length(10, 10) until?: string | null;
@@ -188,6 +192,21 @@ export class AdminCouriersController {
   @AdminRoles(StaffRole.OWNER)
   zeroCash(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
     return this.roster.zeroNegative(actor.tenantId, id, actor.displayName);
+  }
+
+  /** История наличных курьера за 3 недели — разбор минуса */
+  @Get(':id/cash/ledger')
+  @AdminRoles(StaffRole.OWNER)
+  cashLedger(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    return this.roster.cashLedger(actor.tenantId, id);
+  }
+
+  /** Убрать дубль из счёта наличных */
+  @Post('cash/:entryId/void')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  voidCash(@AdminActor() actor: AdminActorValue, @Param('entryId') entryId: string, @Body() dto: VoidDto) {
+    return this.roster.voidCash(actor.tenantId, entryId, actor.displayName, dto.reason);
   }
 
   /** Кого бот спросил бы «Вы ещё работаете?» сейчас */

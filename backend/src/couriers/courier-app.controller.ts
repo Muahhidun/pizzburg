@@ -27,6 +27,7 @@ import { CourierActor, CourierActorValue, CourierAuthGuard } from './courier-aut
 import { CourierAppService } from './courier-app.service';
 import { CourierScheduleService } from './courier-schedule.service';
 import { CourierRatingService } from './courier-rating.service';
+import { CourierActivityService } from './courier-activity.service';
 
 class QrDto {
   @IsString() @Length(10, 200) qr: string;
@@ -63,6 +64,15 @@ class PaidOtherwiseDto {
   @IsIn(['CARD', 'KASPI']) paidBy: 'CARD' | 'KASPI';
 }
 
+class AwayDto {
+  /** На сколько дней пауза; пусто — снять паузу */
+  @IsOptional() @IsInt() @Min(1) @Max(90) days?: number | null;
+}
+
+class NewsSeenDto {
+  @IsString() @Length(1, 40) id: string;
+}
+
 class FailedDto {
   @IsString() @Length(2, 300) reason: string;
 }
@@ -75,7 +85,22 @@ export class CourierAppController {
     private readonly app: CourierAppService,
     private readonly schedules: CourierScheduleService,
     private readonly ratings: CourierRatingService,
+    private readonly activity: CourierActivityService,
   ) {}
+
+  /** Пауза: «не могу выходить N дней» — сам, без кассира (Дом, 13.12.2026) */
+  @Post('away')
+  @HttpCode(200)
+  away(@CourierActor() actor: CourierActorValue, @Body() dto: AwayDto) {
+    return this.activity.selfPause(actor.tenantId, actor.courier, dto.days ?? null);
+  }
+
+  /** «Что нового» прочитано */
+  @Post('news-seen')
+  @HttpCode(200)
+  newsSeen(@CourierActor() actor: CourierActorValue, @Body() dto: NewsSeenDto) {
+    return this.activity.newsSeen(actor.courier.id, dto.id);
+  }
 
   /** Рейтинг скорости: эта неделя и итог прошлой (Дом, 06.12.2026) */
   @Get('rating')

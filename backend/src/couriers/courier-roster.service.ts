@@ -330,6 +330,14 @@ export class CourierRosterService {
     return { ok: true, pausedUntil: end.toISOString(), isCore: c.isCore };
   }
 
+  cashLedger(tenantId: string, courierId: string) {
+    return this.cash.ledger(tenantId, courierId);
+  }
+
+  voidCash(tenantId: string, entryId: string, who: string, reason: string) {
+    return this.cash.voidEntry(tenantId, entryId, who, reason);
+  }
+
   zeroNegative(tenantId: string, courierId: string, who: string) {
     return this.cash.zeroNegative(tenantId, courierId, who);
   }

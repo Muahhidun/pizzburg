@@ -257,7 +257,13 @@ export class CourierAppService implements OnModuleInit {
     });
 
     return {
-      courier: { name: courier.fullName, status: courier.status },
+      courier: {
+        name: courier.fullName,
+        status: courier.status,
+        // Пауза — курьер сам (Дом, 13.12.2026); «Что нового» — что уже прочитал
+        pausedUntil: courier.pausedUntil && courier.pausedUntil > new Date() ? courier.pausedUntil.toISOString() : null,
+        newsSeen: courier.newsSeen,
+      },
       cash: await this.cash.summary(courier.id),
       shift: shift
         ? {
