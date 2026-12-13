@@ -1724,6 +1724,50 @@ export class OrdersService {
    * Отмена заказа не должна откатиться из-за временной ошибки Kaspi.
    * Возврат имеет собственный durable-статус и будет повторён фоном.
    */
+  /**
+   * Возврат разницы, когда заказ подешевел из-за нехватки позиции.
+   *
+   * До 13.12.2026 сумма заказа уменьшалась, а деньги за пропавшие
+   * позиции оставались у нас: клиент заплатил Kaspi за то, чего не
+   * привезли. Ключ идемпотентности один на заказ — повторный пересчёт
+   * не вернёт разницу дважды.
+   */
+  async refundShortageDifference(orderId: string, amount: number, reason: string) {
+    if (!this.payments || !Number.isInteger(amount) || amount <= 0) return null;
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: { tenantId: true, number: true, paymentMethod: true, paymentStatus: true },
+    });
+    if (
+      !order ||
+      order.paymentMethod !== "KASPI_ONLINE" ||
+      !["PAID", "PARTIALLY_REFUNDED"].includes(order.paymentStatus)
+    ) {
+      return null;
+    }
+    try {
+      return await this.payments.requestRefund({
+        orderId,
+        tenantId: order.tenantId,
+        requestedBy: "SYSTEM",
+        reason: reason.slice(0, 300),
+        amount,
+        idempotencyKey: `shortage:${orderId}`,
+        processImmediately: false,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Заказ №${order.number}: возврат ${amount} ₸ за отсутствующие позиции не поставлен: ${String(error)}`,
+      );
+      await this.telegram.notify(
+        order.tenantId,
+        `⚠️ <b>Заказ №${order.number}</b>: не удалось вернуть ${amount} ₸ ` +
+          `за отсутствующие позиции. Верните вручную в карточке заказа.`,
+      );
+      return null;
+    }
+  }
+
   private async ensureKaspiRefund(
     orderId: string,
     refund: OperatorCancelRefund = { mode: "FULL" },

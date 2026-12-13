@@ -194,8 +194,15 @@ export class LoyaltyService {
       if (order.status !== 'CANCELLED' || !order.customerId || order.pointsSpent <= 0) {
         return 0;
       }
+      // Ищем именно возврат за отмену. Любая ADJUST не годится: при
+      // нехватке позиции часть баллов уже вернулась отдельной записью, и
+      // по ней отмена решала, что вернула всё, — остаток пропадал.
       const existing = await tx.loyaltyTransaction.findFirst({
-        where: { orderId: order.id, type: 'ADJUST' },
+        where: {
+          orderId: order.id,
+          type: 'ADJUST',
+          comment: { startsWith: 'Возврат баллов за отменённый заказ' },
+        },
       });
       if (existing) return 0;
       await tx.loyaltyTransaction.create({

@@ -592,7 +592,7 @@ export class WoltDriveService {
         'Для оплаты картой при получении нужен терминал заведения; у курьера Wolt его нет. Выберите собственного курьера',
       );
     }
-    if (order.paymentMethod === 'KASPI_ONLINE' && order.paymentStatus !== 'PAID') {
+    if (order.paymentMethod === 'KASPI_ONLINE' && !['PAID', 'PARTIALLY_REFUNDED'].includes(order.paymentStatus)) {
       throw new BadRequestException('Онлайн-оплата ещё не подтверждена');
     }
   }

@@ -686,7 +686,9 @@ export class ShortageService {
           data: {
             status: 'VOID',
             error: alreadyRejected
-              ? 'Часть отменена отделом, клиент согласился на остальное'
+              ? by === 'CUSTOMER'
+                ? 'Отдел отклонил свою часть, клиент согласился на остальное'
+                : `Отдел отклонил свою часть, клиент не ответил за ${SHORTAGE_WINDOW_MINUTES} мин — везём остальное`
               : d.posterOrderId
                 ? `Позиций этой части не осталось — отклоните чек №${d.posterOrderId} на планшете`
                 : 'Позиций этой части не осталось',
@@ -701,6 +703,19 @@ export class ShortageService {
     }
 
     const names = gone.map((i) => i.name).join(', ');
+    // Оплачено онлайн — разницу возвращаем на Kaspi сразу, без кассира.
+    // После исправленного чека, а не до: возврат не должен задержать кухню.
+    const moneyBack = order.total - totals.total;
+    const refunded =
+      moneyBack > 0
+        ? await this.orders.refundShortageDifference(
+            order.id,
+            moneyBack,
+            `Нет позиций в заказе №${order.number}: ${names}`,
+          )
+        : null;
+    const refundNote = refunded ? ` Вернём ${moneyBack} ₸ на Kaspi.` : '';
+    const refundNoteKk = refunded ? ` ${moneyBack} ₸ Kaspi-ге қайтарамыз.` : '';
     // Руководству итог разбирательства не отправляем: «везём без ролла»
     // ничего не меняет в работе отдела, а поток таких сообщений и есть
     // тот шум, из-за которого перестают замечать важное.
@@ -713,7 +728,9 @@ export class ShortageService {
         order.tenantId,
         `📞 <b>Заказ №${order.number}</b>: клиент не ответил за ` +
           `${SHORTAGE_WINDOW_MINUTES} мин.\nВезём без «${names}», ` +
-          `к оплате ${totals.total} ₸.\nПозвоните клиенту и предупредите.`,
+          `к оплате ${totals.total} ₸.` +
+          (refunded ? `\nРазница ${moneyBack} ₸ возвращается на Kaspi сама.` : '') +
+          `\nПозвоните клиенту и предупредите.`,
       );
     }
     await this.notifications.sendOrderEvent(
@@ -722,11 +739,11 @@ export class ShortageService {
         lang === 'kk'
           ? {
               title: `№${order.number} тапсырыс`,
-              body: `«${names}» жоқ, қалғанын әкелеміз. Төлемге ${totals.total} ₸`,
+              body: `«${names}» жоқ, қалғанын әкелеміз. Төлемге ${totals.total} ₸.${refundNoteKk}`,
             }
           : {
               title: `Заказ №${order.number}`,
-              body: `Везём без «${names}». К оплате ${totals.total} ₸`,
+              body: `Везём без «${names}». К оплате ${totals.total} ₸.${refundNote}`,
             },
       { type: 'order_shortage_resolved', decision: 'KEEP', resolvedBy: by },
     );

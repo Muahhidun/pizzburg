@@ -789,28 +789,25 @@ export class PaymentsService {
   private async refreshOrderRefundStatus(orderId: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      select: { total: true, paymentRefunds: true },
+      select: {
+        total: true,
+        status: true,
+        paymentRefunds: true,
+        paymentAttempts: {
+          where: { status: "PROCESSED" },
+          orderBy: { processedAt: "desc" },
+          take: 1,
+          select: { amount: true },
+        },
+      },
     });
     if (!order) return;
-    const succeeded = order.paymentRefunds
-      .filter((refund) => refund.status === "SUCCEEDED")
-      .reduce((sum, refund) => sum + refund.amount, 0);
-    const pending = order.paymentRefunds.some((refund) =>
-      ["PENDING", "PROCESSING", "RETRY_PENDING"].includes(refund.status),
-    );
-    const failed = order.paymentRefunds.some(
-      (refund) => refund.status === "FAILED",
-    );
-    const paymentStatus =
-      succeeded >= order.total
-        ? "REFUNDED"
-        : pending
-          ? "REFUND_PENDING"
-          : failed
-            ? "REFUND_FAILED"
-            : succeeded > 0
-              ? "PARTIALLY_REFUNDED"
-              : "PAID";
+    const paymentStatus = refundedPaymentStatus({
+      captured: order.paymentAttempts?.[0]?.amount ?? order.total,
+      orderTotal: order.total,
+      cancelled: order.status === "CANCELLED",
+      refunds: order.paymentRefunds,
+    });
     await this.prisma.order.update({
       where: { id: orderId },
       data: { paymentStatus },
@@ -905,7 +902,12 @@ export class PaymentsService {
                 ].includes(refund.status),
               )
               .reduce((sum, refund) => sum + refund.amount, 0);
-            const available = Math.max(0, order.total - reserved);
+            // Потолок — то, что Kaspi действительно списал, а не нынешняя
+            // сумма заказа. После нехватки позиции сумма заказа уменьшается,
+            // и считать от неё значило навсегда запереть разницу у нас:
+            // заказ №1418 (13.12.2026) оплачен на 10 977 ₸, после нехватки
+            // стал 2 517 ₸, и полный возврат при отмене вернул только их.
+            const available = Math.max(0, payment.amount - reserved);
             const amount = input.amount ?? available;
             if (!Number.isInteger(amount) || amount <= 0) {
               throw new BadRequestException(
@@ -1022,4 +1024,48 @@ export class PaymentsService {
       ? error.message.slice(0, 500)
       : String(error).slice(0, 500);
   }
+}
+
+/**
+ * Статус денег по заказу после возвратов.
+ *
+ * Считаем от списанной суммы, а не от нынешней суммы заказа: после
+ * нехватки позиции заказ дешевеет, и «вернули сумму заказа» ещё не
+ * значит «вернули всё».
+ *
+ * Живой заказ, у которого после возврата разницы остаток всё ещё
+ * покрывает его сумму, остаётся оплаченным: иначе возврат за пропавший
+ * ролл на минуту превращал заказ в «неоплаченный», и касса, курьер и
+ * Wolt Drive переставали его принимать.
+ */
+export function refundedPaymentStatus(input: {
+  captured: number;
+  orderTotal: number;
+  cancelled: boolean;
+  refunds: { amount: number; status: string }[];
+}) {
+  const sum = (statuses: string[]) =>
+    input.refunds
+      .filter((refund) => statuses.includes(refund.status))
+      .reduce((total, refund) => total + refund.amount, 0);
+  const succeeded = sum(["SUCCEEDED"]);
+  const reserved = sum(["PENDING", "PROCESSING", "RETRY_PENDING", "FAILED"]);
+  const pending = input.refunds.some((refund) =>
+    ["PENDING", "PROCESSING", "RETRY_PENDING"].includes(refund.status),
+  );
+  const failed = input.refunds.some((refund) => refund.status === "FAILED");
+  if (succeeded >= input.captured) return "REFUNDED";
+  if (
+    !input.cancelled &&
+    input.captured - succeeded - reserved >= input.orderTotal
+  ) {
+    return succeeded > 0 ? "PARTIALLY_REFUNDED" : "PAID";
+  }
+  return pending
+    ? "REFUND_PENDING"
+    : failed
+      ? "REFUND_FAILED"
+      : succeeded > 0
+        ? "PARTIALLY_REFUNDED"
+        : "PAID";
 }

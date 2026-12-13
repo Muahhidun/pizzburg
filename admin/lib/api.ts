@@ -269,6 +269,8 @@ export interface AdminOrder {
     qty: number;
     price: number;
     isGift: boolean;
+    /** Позиции не было — в сумме заказа её уже нет */
+    isUnavailable?: boolean;
     modifiers: unknown;
   }[];
   parts: OrderPart[];

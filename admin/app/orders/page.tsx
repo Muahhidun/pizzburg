@@ -71,7 +71,7 @@ const PART_RU: Record<string, string> = {
  */
 function partLabel(part: { status: string; posterStatus: string | null }) {
   if (part.status === 'PENDING') return 'ещё не отправлен';
-  if (part.status === 'VOID') return 'погашена';
+  if (part.status === 'VOID') return 'снята: позиций не осталось';
   if (part.status === 'FAILED') return 'ошибка отправки';
   return PART_RU[part.posterStatus ?? ''] ?? 'отправлен';
 }
@@ -217,9 +217,59 @@ export default function OrdersPage() {
   );
 }
 
+/**
+ * Деньги Kaspi одной строкой: сколько списали, сколько вернули и сколько
+ * осталось у нас. Раньше здесь был только статус «возвращено полностью» —
+ * по заказу №1418 он означал «вернули 2 517 ₸ из 10 977 ₸».
+ */
+function MoneySummary({ order }: { order: AdminOrder }) {
+  if (!order.payment || order.payment.status !== 'PROCESSED') {
+    return (
+      <p className="text-neutral-500">
+        Деньги: {PAYMENT_STATUS_RU[order.paymentStatus] ?? order.paymentStatus}
+      </p>
+    );
+  }
+  const paid = order.payment.amount;
+  const back = order.payment.refunds
+    .filter((r) => r.status === 'SUCCEEDED')
+    .reduce((sum, r) => sum + r.amount, 0);
+  const inFlight = order.payment.refunds
+    .filter((r) => ['PENDING', 'PROCESSING', 'RETRY_PENDING'].includes(r.status))
+    .reduce((sum, r) => sum + r.amount, 0);
+  const failed = order.payment.refunds.some((r) => r.status === 'FAILED');
+  const kept = paid - back - inFlight;
+  // Сколько должно остаться у нас: отменённый — ничего, живой — его сумма
+  const due = order.status === 'CANCELLED' ? 0 : order.total;
+  const owed = kept - due;
+  return (
+    <div className="text-neutral-500">
+      <p>
+        Деньги: Kaspi списал {formatTenge(paid)}
+        {back > 0 && <> · вернули {formatTenge(back)}</>}
+        {inFlight > 0 && <span className="text-amber-600"> · возвращаем {formatTenge(inFlight)}</span>}
+      </p>
+      {failed && <p className="font-medium text-red-600">Возврат не прошёл — нажмите «Повторить» ниже</p>}
+      {owed > 0 && (
+        <p className="font-medium text-red-600">
+          Недовозврат клиенту: {formatTenge(owed)} — оформите возврат ниже
+        </p>
+      )}
+      {owed === 0 && back > 0 && inFlight === 0 && (
+        <p className="text-emerald-600">
+          {order.status === 'CANCELLED' ? 'Клиенту вернули всё' : 'Разница за отсутствующие позиции возвращена'}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function OrderDetails({ order, onRefresh }: { order: AdminOrder; onRefresh: () => void }) {
   const [busy, setBusy] = useState(false);
   const addr = order.address as Record<string, string> | null;
+  const missing = order.items
+    .filter((i) => i.isUnavailable && !i.isGift)
+    .reduce((sum, i) => sum + i.price * i.qty, 0);
 
   async function syncStatus() {
     setBusy(true);
@@ -240,21 +290,49 @@ function OrderDetails({ order, onRefresh }: { order: AdminOrder; onRefresh: () =
           <ul className="space-y-1">
             {order.items.map((i, idx) => (
               <li key={idx} className="flex justify-between gap-2">
-                <span className={i.isGift ? 'text-emerald-600 dark:text-emerald-400' : ''}>
-                  {i.name} × {i.qty}
+                <span
+                  className={
+                    i.isUnavailable
+                      ? 'text-neutral-400'
+                      : i.isGift
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : ''
+                  }
+                >
+                  <span className={i.isUnavailable ? 'line-through' : ''}>
+                    {i.name} × {i.qty}
+                  </span>
+                  {i.isUnavailable && ' — не было в наличии'}
                   {i.isGift && ' — подарок по акции'}
                 </span>
-                <span className="shrink-0 text-neutral-500">
+                <span className={`shrink-0 text-neutral-500 ${i.isUnavailable ? 'line-through opacity-60' : ''}`}>
                   {i.isGift ? '0 ₸' : formatTenge(i.price * i.qty)}
                 </span>
               </li>
             ))}
           </ul>
           <div className="mt-2 space-y-0.5 border-t border-black/5 pt-2 text-neutral-500 dark:border-white/10">
-            <div className="flex justify-between">
-              <span>Товары</span>
-              <span>{formatTenge(order.subtotal)}</span>
-            </div>
+            {missing > 0 ? (
+              <>
+                <div className="flex justify-between">
+                  <span>Заказано</span>
+                  <span>{formatTenge(order.subtotal + missing)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Не было в наличии</span>
+                  <span>−{formatTenge(missing)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Товары к оплате</span>
+                  <span>{formatTenge(order.subtotal)}</span>
+                </div>
+              </>
+            ) : (
+              <div className="flex justify-between">
+                <span>Товары</span>
+                <span>{formatTenge(order.subtotal)}</span>
+              </div>
+            )}
             {order.deliveryFee > 0 && (
               <div className="flex justify-between">
                 <span>Доставка</span>
@@ -269,12 +347,17 @@ function OrderDetails({ order, onRefresh }: { order: AdminOrder; onRefresh: () =
             )}
             {order.pointsSpent > 0 && (
               <div className="flex justify-between text-sky-600 dark:text-sky-400">
-                <span>Оплачено баллами</span>
+                <span>
+                  Оплачено баллами
+                  {order.status === 'CANCELLED' && (
+                    <span className="text-neutral-400"> (вернулись при отмене)</span>
+                  )}
+                </span>
                 <span>−{formatTenge(order.pointsSpent)}</span>
               </div>
             )}
             <div className="flex justify-between font-semibold text-black dark:text-white">
-              <span>К оплате</span>
+              <span>{order.status === 'CANCELLED' ? 'Сумма заказа (отменён)' : 'К оплате'}</span>
               <span>{formatTenge(order.total)}</span>
             </div>
             {order.discount - order.pointsSpent > 0 && (
@@ -289,19 +372,7 @@ function OrderDetails({ order, onRefresh }: { order: AdminOrder; onRefresh: () =
         <div className="space-y-1.5">
           <h3 className="font-medium">Детали</h3>
           <p className="text-neutral-500">Оплата: {PAY_RU[order.paymentMethod]}</p>
-          {order.paymentMethod === 'KASPI_ONLINE' && (
-            <p
-              className={
-                order.paymentStatus === 'REFUND_FAILED'
-                  ? 'font-medium text-red-600'
-                  : order.paymentStatus === 'REFUND_PENDING'
-                    ? 'font-medium text-amber-600'
-                    : 'text-neutral-500'
-              }
-            >
-              Деньги: {PAYMENT_STATUS_RU[order.paymentStatus] ?? order.paymentStatus}
-            </p>
-          )}
+          {order.paymentMethod === 'KASPI_ONLINE' && <MoneySummary order={order} />}
           <p className="text-neutral-500">Статус: {STATUS_RU[order.status] ?? order.status}</p>
           {order.pointsEarned > 0 && (
             <p className="text-emerald-600">Начислено: {order.pointsEarned} баллов</p>
@@ -331,7 +402,13 @@ function OrderDetails({ order, onRefresh }: { order: AdminOrder; onRefresh: () =
               <p key={p.department} className="text-neutral-500">
                 {p.department}: чек №{p.posterOrderId ?? '—'} ·{' '}
                 {partLabel(p)}
-                {p.error && <span className="text-red-600"> · ошибка: {p.error}</span>}
+                {/* У снятой части это пояснение, а не ошибка */}
+                {p.error &&
+                  (p.status === 'VOID' ? (
+                    <span> · {p.error}</span>
+                  ) : (
+                    <span className="text-red-600"> · ошибка: {p.error}</span>
+                  ))}
               </p>
             ))}
           </div>
@@ -371,8 +448,10 @@ function PaymentPanel({
     .filter((r) => r.status !== 'FAILED')
     .reduce((sum, r) => sum + r.amount, 0);
   const remaining = Math.max(paid - refunded, 0);
+  // REFUNDED тоже: до 13.12.2026 «полный» возврат считался от уменьшенной
+  // суммы заказа, и у таких заказов деньги остались у нас при этом статусе.
   const canRefund =
-    ['PAID', 'PARTIALLY_REFUNDED'].includes(order.paymentStatus) && remaining > 0;
+    ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED'].includes(order.paymentStatus) && remaining > 0;
 
   async function refund() {
     const parsed = amount.trim() ? Number(amount) : undefined;

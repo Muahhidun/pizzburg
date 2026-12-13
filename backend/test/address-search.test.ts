@@ -252,3 +252,21 @@ test('ближайший дом по геолокации: самый близк
   assert.deepEqual(nearestHouses(entries, NaN, 75.32), []);
   assert.deepEqual(nearestHouses(entries, 51.80, 75.32), []);
 });
+
+test('координаты дома, записанного в справочнике дважды под разными названиями', () => {
+  const book = [
+    { street: 'проспект Дінмұхамед Қонаев', house: '134', lat: 51.7300, lng: 75.3300 },
+    { street: 'Қонаев', house: '134', lat: 51.73003, lng: 75.33004 },
+    { street: 'улица Абая', house: '134', lat: 51.75, lng: 75.30 },
+  ];
+  const found = findLooseT(book, 'Кунаева', '134');
+  assert.ok(found, 'дом найден');
+  assert.equal(Math.round(found!.lat! * 1000), 51730);
+
+  // Те же названия, но точки в разных концах города — не угадываем
+  const far = [
+    { street: 'проспект Дінмұхамед Қонаев', house: '134', lat: 51.7300, lng: 75.3300 },
+    { street: 'Қонаев', house: '134', lat: 51.7600, lng: 75.3600 },
+  ];
+  assert.equal(findLooseT(far, 'Кунаева', '134'), null);
+});

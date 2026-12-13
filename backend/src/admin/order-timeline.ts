@@ -17,7 +17,31 @@ type TimelineOrder = {
   cancelledBy: string | null;
   cancelledByName: string | null;
   cancelReason: string | null;
-  dispatches: { sentAt: Date | null; posterAccount: { name: string } | null }[];
+  dispatches: {
+    sentAt: Date | null;
+    posterAccount: { name: string } | null;
+    /** Для нехватки: отклонил ли отдел чек сам */
+    posterStatus?: string | null;
+  }[];
+  /** Нехватка позиций (DECISIONS §12.9) — необязательно для старых вызовов */
+  shortageState?: string;
+  shortageAt?: Date | null;
+  shortageResolvedAt?: Date | null;
+  shortageResolvedBy?: string | null;
+  items?: { name: string; qty: number; isUnavailable: boolean; department: string | null }[];
+  /** Сколько Kaspi списал при оплате */
+  paidAmount?: number | null;
+  pointsSpent?: number;
+  refunds?: {
+    amount: number;
+    status: string;
+    requestedBy: string;
+    reason: string | null;
+    createdAt: Date;
+    completedAt: Date | null;
+  }[];
+  /** Движения баллов по заказу: списание и возвраты */
+  loyalty?: { type: string; amount: number; createdAt: Date }[];
   deliveryTasks: {
     kind: string;
     extraReason: string | null;
@@ -39,6 +63,20 @@ const CANCELLED_BY: Record<string, string> = {
   AUTO: 'система: никто не принял',
 };
 
+const REFUND_BY: Record<string, string> = {
+  CUSTOMER: 'отмена клиентом',
+  ADMIN: 'сотрудник',
+  SYSTEM: 'система',
+};
+
+const tg = (n: number) => `${n.toLocaleString('ru-RU').replace(/\u00a0/g, ' ')} ₸`;
+
+/** Сколько баллов списали при оформлении: после нехватки поле заказа уменьшается */
+function spentPoints(order: TimelineOrder) {
+  const spend = (order.loyalty ?? []).find((l) => l.type === 'SPEND');
+  return spend ? Math.abs(spend.amount) : order.pointsSpent ?? 0;
+}
+
 export function buildOrderTimeline(
   order: TimelineOrder,
   courierNames: Map<string, string>,
@@ -54,7 +92,13 @@ export function buildOrderTimeline(
     title: 'Оформлен',
     note: order.scheduledAt ? `предзаказ к ${hm(order.scheduledAt)}` : undefined,
   });
-  if (order.paidAt) out.push({ at: order.paidAt, title: 'Оплачен онлайн' });
+  if (order.paidAt) {
+    const paid = [
+      order.paidAmount ? `Kaspi ${tg(order.paidAmount)}` : null,
+      order.pointsSpent ? `баллами ${tg(spentPoints(order))}` : null,
+    ].filter(Boolean);
+    out.push({ at: order.paidAt, title: 'Оплачен онлайн', note: paid.join(' + ') || undefined });
+  }
   for (const d of order.dispatches) {
     if (d.sentAt) out.push({ at: d.sentAt, title: `Ушёл в кассу${d.posterAccount ? `: ${d.posterAccount.name}` : ''}` });
   }
@@ -131,6 +175,51 @@ export function buildOrderTimeline(
           break;
       }
       if (title) out.push({ at: e.at, title: prefix + title, note });
+    }
+  }
+
+  // Нехватка: кто убрал позиции, что ответил клиент
+  const gone = (order.items ?? []).filter((i) => i.isUnavailable);
+  if (order.shortageAt && gone.length > 0) {
+    const departments = [...new Set(gone.map((i) => i.department).filter((d): d is string => !!d))];
+    const rejectedByTablet = order.dispatches.some(
+      (d) => d.posterStatus === 'REJECTED' && d.posterAccount && departments.includes(d.posterAccount.name),
+    );
+    out.push({
+      at: order.shortageAt,
+      title: `Нет позиций${departments.length ? `: ${departments.join(', ')}` : ''}`,
+      note:
+        (rejectedByTablet ? 'отдел отклонил чек на планшете; ' : 'отметила касса; ') +
+        gone.map((i) => (i.qty > 1 ? `${i.name} × ${i.qty}` : i.name)).join(', ') +
+        '. Клиента спросили: везти остальное или отменить',
+    });
+  }
+  if (order.shortageResolvedAt) {
+    const title =
+      order.shortageState === 'CANCELLED_BY_CUSTOMER'
+        ? 'Клиент отменил заказ из-за нехватки'
+        : order.shortageResolvedBy === 'TIMEOUT'
+          ? 'Клиент не ответил — везём остальное'
+          : 'Клиент согласился: везём остальное';
+    out.push({ at: order.shortageResolvedAt, title });
+  }
+
+  for (const r of order.refunds ?? []) {
+    const why = r.reason ? r.reason : undefined;
+    out.push({
+      at: r.createdAt,
+      title: `Возврат на Kaspi: ${tg(r.amount)} — ${REFUND_BY[r.requestedBy] ?? 'запрошен'}`,
+      note: why,
+    });
+    if (r.status === 'SUCCEEDED' && r.completedAt) {
+      out.push({ at: r.completedAt, title: `Kaspi вернул клиенту ${tg(r.amount)}` });
+    } else if (r.status === 'FAILED') {
+      out.push({ at: r.completedAt ?? r.createdAt, title: `⚠️ Возврат ${tg(r.amount)} не прошёл — нужен ручной повтор` });
+    }
+  }
+  for (const l of order.loyalty ?? []) {
+    if (l.type === 'ADJUST' && l.amount > 0) {
+      out.push({ at: l.createdAt, title: `Баллы возвращены клиенту: ${l.amount}` });
     }
   }
 

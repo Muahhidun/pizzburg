@@ -348,8 +348,25 @@ export function findLoose(
   const found = searchAddresses(entries, `${street} ${house}`, 50).filter(
     (e) => normalize(e.house).replace(/\s+/g, '') === h,
   );
-  return new Set(found.map((e) => streetKey(e.street))).size === 1 ? found[0] : null;
+  if (found.length === 0) return null;
+  if (new Set(found.map((e) => streetKey(e.street))).size === 1) return found[0];
+  // Один дом в OSM бывает записан дважды: «проспект Дінмұхамед Қонаев» и
+  // «Қонаев», «улица Бухар Жырау» и «Бухар Жырау». Разные названия, но
+  // точки в одном здании — это тот же дом. Разные же дома с одним номером
+  // на похожих улицах стоят далеко, и там честно не угадываем.
+  const first = found[0];
+  if (typeof first.lat !== 'number' || typeof first.lng !== 'number') return null;
+  const sameBuilding = found.every(
+    (e) =>
+      typeof e.lat === 'number' &&
+      typeof e.lng === 'number' &&
+      metersBetween(first.lat!, first.lng!, e.lat, e.lng) <= SAME_BUILDING_M,
+  );
+  return sameBuilding ? first : null;
 }
+
+/** Две точки ближе — один и тот же дом, записанный дважды */
+const SAME_BUILDING_M = 60;
 
 /** Расстояние в метрах между двумя точками (достаточно для города) */
 export function metersBetween(

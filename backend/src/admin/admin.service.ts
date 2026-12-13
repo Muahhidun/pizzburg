@@ -422,6 +422,8 @@ export class AdminService {
           qty: i.qty,
           price: i.price,
           isGift: i.isGift,
+          /// Позиции не было: в сумме заказа её уже нет, в составе — зачёркнута
+          isUnavailable: i.isUnavailable,
           modifiers: i.modifiers,
         })),
         parts: o.dispatches.map((d) => ({
@@ -638,7 +640,30 @@ export class AdminService {
         cancelledBy: true,
         cancelledByName: true,
         cancelReason: true,
-        dispatches: { select: { sentAt: true, posterAccount: { select: { name: true } } } },
+        dispatches: { select: { sentAt: true, posterStatus: true, posterAccount: { select: { name: true } } } },
+        shortageState: true,
+        shortageAt: true,
+        shortageResolvedAt: true,
+        shortageResolvedBy: true,
+        pointsSpent: true,
+        items: {
+          select: {
+            name: true,
+            qty: true,
+            isUnavailable: true,
+            product: { select: { posterAccount: { select: { name: true } } } },
+          },
+        },
+        paymentAttempts: {
+          where: { status: 'PROCESSED' },
+          orderBy: { processedAt: 'desc' },
+          take: 1,
+          select: { amount: true },
+        },
+        paymentRefunds: {
+          select: { amount: true, status: true, requestedBy: true, reason: true, createdAt: true, completedAt: true },
+        },
+        loyaltyTxns: { select: { type: true, amount: true, createdAt: true } },
         deliveryTasks: {
           select: {
             kind: true,
@@ -655,7 +680,22 @@ export class AdminService {
       : [];
     const names = new Map(couriers.map((c) => [c.id, c.fullName.split(/\s+/).slice(0, 2).reverse().join(' ')]));
     const timeZone = ((tenant as any).settings?.timezone as string) ?? 'Asia/Almaty';
-    return buildOrderTimeline(order, names, timeZone);
+    return buildOrderTimeline(
+      {
+        ...order,
+        items: order.items.map((i) => ({
+          name: i.name,
+          qty: i.qty,
+          isUnavailable: i.isUnavailable,
+          department: i.product?.posterAccount.name ?? null,
+        })),
+        paidAmount: order.paymentAttempts[0]?.amount ?? null,
+        refunds: order.paymentRefunds,
+        loyalty: order.loyaltyTxns,
+      },
+      names,
+      timeZone,
+    );
   }
 
   async orderPayment(id: string) {
