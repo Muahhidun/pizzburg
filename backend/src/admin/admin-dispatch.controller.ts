@@ -215,6 +215,14 @@ export class AdminCouriersController {
     return { ok: true };
   }
 
+  /** Удалить (отключить) курьера: из списков и вызовов, история остаётся */
+  @Post(':id/remove')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  remove(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    return this.roster.remove(actor.tenantId, id, actor.displayName);
+  }
+
   /** Списать старое: рассчитались вне системы (только владелец) */
   @Post(':id/write-off')
   @HttpCode(200)

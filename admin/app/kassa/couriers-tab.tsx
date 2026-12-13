@@ -219,6 +219,7 @@ export function CouriersTab() {
                   {c.phone ?? '—'} · последняя смена {dm(c.lastShiftAt)}
                 </div>
                 <CoreRow c={c} onSaved={load} />
+                <RemoveCourier c={c} onDone={load} />
               </div>
               {c.cashOnHand > 0 && (
                 <span className="text-sm text-amber-700 dark:text-amber-400">на руках {formatTenge(c.cashOnHand)}</span>
@@ -296,6 +297,7 @@ function CourierCard({
       </div>
 
       <CoreRow c={c} onSaved={reload} />
+      <RemoveCourier c={c} onDone={reload} />
 
       {h && (
         <div className="mt-3 rounded-xl bg-amber-50 p-3 text-sm dark:bg-amber-950/40">
@@ -772,5 +774,33 @@ function CardBlock({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * «Удалить курьера» (Дом, 13.12.2026) — только владелец. Курьер пропадает
+ * из списков и вызовов, войти больше не может; его доставки и деньги в
+ * отчётах остаются. С открытой сменой или долгом сервер не даст.
+ */
+function RemoveCourier({ c, onDone }: { c: { id: string; name: string }; onDone: () => void }) {
+  const isOwner = useIsOwner();
+  const [busy, setBusy] = useState(false);
+  if (!isOwner) return null;
+  const remove = async () => {
+    if (!confirm(`Удалить курьера ${c.name}? Он пропадёт из списка и вызовов и не сможет войти. Доставки и расчёты в отчётах останутся.`)) return;
+    setBusy(true);
+    try {
+      await api.post(`/admin/couriers/${c.id}/remove`);
+      onDone();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button disabled={busy} onClick={remove} className="mt-1 text-xs text-red-600 underline dark:text-red-400">
+      Удалить курьера
+    </button>
   );
 }

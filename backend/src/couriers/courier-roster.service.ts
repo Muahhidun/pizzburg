@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CourierCashService } from './courier-cash.service';
 import { CourierPhotoService } from './courier-photo.service';
@@ -213,6 +214,43 @@ export class CourierRosterService {
 
   decide(tenantId: string, courierId: string, approve: boolean, who: string) {
     return this.registration.decide(tenantId, courierId, approve ? 'ACTIVE' : 'REJECTED', who);
+  }
+
+  /**
+   * «Удалить» курьера (Дом, 13.12.2026) — отключить: пропадает из списков
+   * и вызовов, бот и приложение его не пускают. История доставок и денег
+   * остаётся для отчётов. С открытой сменой или долгом — нельзя: сначала
+   * рассчитаться, иначе деньги потеряются из виду.
+   */
+  async remove(tenantId: string, courierId: string, who: string, now = new Date()) {
+    const c = await this.prisma.courier.findFirst({ where: { id: courierId, tenantId } });
+    if (!c) throw new NotFoundException('Курьер не найден');
+    if (c.status === 'DISABLED') return { ok: true };
+    const [open, cash, settlement, card] = await Promise.all([
+      this.prisma.courierShift.count({ where: { courierId, endedAt: null } }),
+      this.cash.onHand(courierId),
+      this.prisma.courierSettlement.count({ where: { courierId, status: 'PENDING' } }),
+      this.cash.cardState(courierId),
+    ]);
+    if (open) throw new BadRequestException('Курьер на смене — сначала закройте смену');
+    if (cash > 0) throw new BadRequestException('У курьера наличные — сначала примите их');
+    if (settlement) throw new BadRequestException('Не закрыт расчёт за смену — сначала рассчитайтесь');
+    if (card.amount > 0 || card.pending) throw new BadRequestException('Не сверены оплаты картой — сначала сверьте');
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { settings: true } });
+    const timezone: string = (tenant?.settings as any)?.timezone ?? DEFAULT_TIMEZONE;
+    const today = localYmd(now, timezone);
+    await this.prisma.$transaction([
+      this.prisma.courier.update({
+        where: { id: courierId },
+        data: { status: 'DISABLED', isCore: false, weeklyTemplate: Prisma.DbNull },
+      }),
+      // Будущие дни в графике снимаем, прошлые остаются для отчётов
+      this.prisma.courierScheduleEntry.updateMany({
+        where: { courierId, date: { gte: today }, status: { not: 'CANCELLED' } },
+        data: { status: 'CANCELLED', decidedBy: `удалён: ${who}` },
+      }),
+    ]);
+    return { ok: true };
   }
 
   writeOffOld(tenantId: string, courierId: string, who: string) {
