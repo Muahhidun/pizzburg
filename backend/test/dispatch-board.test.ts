@@ -167,6 +167,33 @@ test('«Готов» не по очереди: старый заказ на 15+ 
   assert.ok(events.some((e) => e.type === 'READY_OUT_OF_ORDER'));
 });
 
+test('«Готов» не по очереди: предзаказы не сравниваем — их готовят ко времени (Дом, 13.12.2026)', async () => {
+  const at = (m: number) => new Date(T0 + m * 60_000);
+  const sent: string[] = [];
+  const run = async (mine: any, others: any[]) => {
+    const prisma: any = {
+      deliveryTask: {
+        findFirst: async () => ({ ...mine }),
+        findUnique: async () => mine,
+        findMany: async () => others,
+        updateMany: async ({ data }: any) => (Object.assign(mine, data), { count: 1 }),
+      },
+      tenant: { findUnique: async () => ({ settings: {} }) },
+      deliveryTaskEvent: { create: async () => undefined, findFirst: async () => null },
+    };
+    const telegram: any = { notify: async (_t: string, text: string) => (sent.push(text), { sent: true }) };
+    const service = new DispatchBoardService(prisma, { assignVenue: async () => 0 } as any, telegram);
+    await service.markReady({ id: 'd1', tenantId: 't1', venueId: 'v1', name: '' } as any, mine.id);
+  };
+  // Утренний предзаказ на вечер ещё «Новый», вечерний заказ готов — молчим
+  const preorder = { id: 'p1', venueId: 'v1', kind: 'DELIVERY', status: 'NEW', order: { number: 870, createdAt: at(-480), scheduledAt: at(20) } };
+  await run({ id: 'k9', venueId: 'v1', kind: 'DELIVERY', status: 'NEW', readyAt: null, order: { number: 902, createdAt: at(30), scheduledAt: null } }, [preorder]);
+  // Предзаказ отмечен готовым, обычные ещё «Новые» — тоже молчим
+  await run({ id: 'p2', venueId: 'v1', kind: 'DELIVERY', status: 'NEW', readyAt: null, order: { number: 871, createdAt: at(-300), scheduledAt: at(120) } },
+    [{ id: 'k1', venueId: 'v1', kind: 'DELIVERY', status: 'NEW', order: { number: 880, createdAt: at(8), scheduledAt: null } }]);
+  assert.equal(sent.length, 0);
+});
+
 test('история на планшете: время готов/забрал/отдан и курьер, без адресов (Дом, 06.12.2026)', async () => {
   const at = (m: number) => new Date(T0 + m * 60_000);
   const prisma: any = {

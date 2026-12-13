@@ -447,6 +447,10 @@ export class DispatchBoardService implements OnModuleInit {
       this.prisma.tenant.findUnique({ where: { id: device.tenantId }, select: { settings: true } }),
     ]);
     if (!task) return;
+    // Предзаказы не сравниваем (Дом, 13.12.2026): кухня готовит их ко
+    // времени клиента, а не по очереди. Опоздание предзаказа ловит своя
+    // тревога «не готов за 20 минут до времени»
+    if (orderOf(task).scheduledAt) return;
     const target = courierSettings(tenant?.settings).deliveryTargetMin;
     const mine = deadlineAt(task, target);
     const older = (
@@ -463,6 +467,7 @@ export class DispatchBoardService implements OnModuleInit {
         include: { order: ORDER_TIMES },
       })
     )
+      .filter((t) => !orderOf(t).scheduledAt)
       .map((t) => ({ t, ahead: Math.round((mine - deadlineAt(t, target)) / 60_000) }))
       .filter((x) => x.ahead >= READY_OUT_OF_ORDER_MIN)
       .sort((a, b) => b.ahead - a.ahead);

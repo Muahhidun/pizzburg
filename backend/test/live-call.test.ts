@@ -222,3 +222,11 @@ test('часы для вызова «сейчас»: с текущего час�
   assert.equal(await w.svc.hoursLeftToday('t', new Date('2026-12-13T18:30:00Z')), null, '23:30 — поздно');
   assert.equal(await w.svc.hoursLeftToday('t', new Date('2026-12-13T03:30:00Z')), null, '08:30 — закрыто');
 });
+
+test('часы PizzBurg 10:00–21:20: срочный вызов до 22:00, после 20:59 уже не зовём', async () => {
+  const w = scheduleWorld();
+  (w.svc as any).availability = { hoursOn: () => [['10:00', '21:20']] };
+  assert.deepEqual(await w.svc.hoursLeftToday('t', new Date('2026-12-13T09:30:00Z')), { date: '2026-12-13', startHour: 14, endHour: 22 });
+  assert.deepEqual((await w.svc.hoursLeftToday('t', new Date('2026-12-13T15:10:00Z')))?.endHour, 22, '20:10 — ещё зовём');
+  assert.equal(await w.svc.hoursLeftToday('t', new Date('2026-12-13T16:10:00Z')), null, '21:10 — поздно');
+});
