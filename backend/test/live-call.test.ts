@@ -9,6 +9,7 @@ import {
   neededFor,
 } from '../src/couriers/courier-live-call';
 import { CourierScheduleService, LIVE_WHO } from '../src/couriers/courier-schedule.service';
+import { localYmd } from '../src/couriers/delivery-forecast.service';
 
 /** Вызов курьеров днём с подтверждением админов (Дом, 13.12.2026) */
 
@@ -28,7 +29,7 @@ test('задержка: два заказа по 25 мин или один 35 м
   assert.equal(liveCallCfg({}).repeatMin, 45);
 });
 
-function world(opts: { free?: number; ages?: number[] } = {}) {
+function world(opts: { free?: number; ages?: number[]; manual?: any } = {}) {
   const events: any[] = [];
   const sent: any[] = [];
   const edits: any[] = [];
@@ -74,7 +75,7 @@ function world(opts: { free?: number; ages?: number[] } = {}) {
       },
       delete: async ({ where }: any) => events.splice(events.findIndex((e) => e.id === where.id), 1),
     },
-    courierCall: { updateMany: async () => ({ count: 0 }), findMany: async () => [] },
+    courierCall: { updateMany: async () => ({ count: 0 }), findMany: async () => [], findFirst: async () => opts.manual ?? null },
   };
   const telegram: any = {
     adminChatId: async () => '-100',
@@ -91,6 +92,7 @@ function world(opts: { free?: number; ages?: number[] } = {}) {
   };
   const schedule: any = {
     hoursLeftToday: async () => ({ date: '2026-12-13', startHour: 14, endHour: 23 }),
+    timezoneOf: async () => 'Asia/Almaty',
     reliability: async () => new Map(),
     call: async (...args: any[]) => {
       calls.push(args);
@@ -231,4 +233,58 @@ test('часы PizzBurg 10:00–21:20: срочный вызов до 22:00, п�
   assert.deepEqual(await w.svc.hoursLeftToday('t', new Date('2026-12-13T09:30:00Z')), { date: '2026-12-13', startHour: 14, endHour: 22 });
   assert.deepEqual((await w.svc.hoursLeftToday('t', new Date('2026-12-13T15:10:00Z')))?.endHour, 22, '20:10 — ещё зовём');
   assert.equal(await w.svc.hoursLeftToday('t', new Date('2026-12-13T16:10:00Z')), null, '21:10 — поздно');
+});
+
+test('кассир уже вызвал курьеров — второй вызов не шлём, пишем в группу без кнопок (Дом, 14.12.2026)', async () => {
+  const w = world({
+    manual: {
+      createdBy: 'Альбина Урбанайте',
+      createdAt: new Date('2026-12-13T09:06:00Z'),
+      startHour: 14,
+      endHour: 16,
+      responses: [{ courier: { fullName: 'Сарсекеев Алмас Амантаевич' } }],
+    },
+  });
+  assert.equal(await w.svc.check(w.now), 0);
+  assert.equal(w.sent.length, 1);
+  assert.equal(w.sent[0].reply_markup, undefined, 'без кнопок «Да / Нет»');
+  assert.match(w.sent[0].text, /Задержки: 2 заказа ждут курьера/);
+  assert.match(w.sent[0].text, /Альбина Урбанайте уже вызвал\(а\) курьеров в 14:06 на 14:00–16:00\. Откликнулись: Алмас С\./);
+  assert.equal(w.events[0].meta.answer, 'MANUAL');
+  assert.equal(await w.svc.check(new Date(w.now.getTime() + 10 * 60_000)), 0);
+  assert.equal(w.sent.length, 1, 'не чаще раза в 45 минут');
+});
+
+test('ручной вызов на сегодня не уходит тем, кто уже на смене; на завтра — уходит', async () => {
+  const sent: string[] = [];
+  const prisma: any = {
+    tenant: { findUnique: async () => ({ settings: {}, slug: 'pizzburg' }) },
+    courierCall: { create: async () => ({ id: 'call9' }) },
+    courierScheduleEntry: { findMany: async () => [{ courierId: 'inPlan' }] },
+    courierShift: { findMany: async () => [{ courierId: 'working' }] },
+    courier: {
+      findMany: async () => ['inPlan', 'working', 'free'].map((id) => ({ id, telegramUserId: `tg-${id}` })),
+    },
+  };
+  const telegram: any = {
+    call: async (_t: string, method: string, payload: any) => {
+      if (method === 'sendMessage') sent.push(payload.chat_id);
+      return { error: null, result: { message_id: 1 } };
+    },
+  };
+  const svc = new CourierScheduleService(
+    prisma,
+    telegram,
+    { register: () => undefined } as any,
+    {} as any,
+    { hoursOn: () => [['00:00', '23:59']] } as any,
+    {} as any,
+  );
+  const today = localYmd(new Date(), 'Asia/Almaty');
+  await svc.call('t', today, 10, 16, 2, 'Альбина');
+  assert.deepEqual(sent, ['tg-free']);
+  sent.length = 0;
+  const tomorrow = localYmd(new Date(Date.now() + 86_400_000), 'Asia/Almaty');
+  await svc.call('t', tomorrow, 10, 16, 2, 'Альбина');
+  assert.deepEqual(sent, ['tg-working', 'tg-free']);
 });

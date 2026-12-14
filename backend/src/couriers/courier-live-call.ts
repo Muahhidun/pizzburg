@@ -4,7 +4,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { esc, TelegramService } from '../telegram/telegram.service';
 import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
 import { TgCallbackQuery, TgUpdate } from '../telegram/telegram.types';
-import { CourierScheduleService, hoursLabel, LIVE_WHO } from './courier-schedule.service';
+import { AUTO_WHO, CourierScheduleService, hoursLabel, LIVE_WHO } from './courier-schedule.service';
+import { shortName } from './names';
 import { orderClockStart } from './courier-alerts.service';
 import { orderOf } from './task-order';
 
@@ -104,7 +105,8 @@ export type LiveAskMeta = {
   startHour: number;
   endHour: number;
   needed: number;
-  answer?: 'YES' | 'NO' | 'EXPIRED';
+  /** MANUAL — кассир уже вызвал, второй вызов не шлём */
+  answer?: 'YES' | 'NO' | 'EXPIRED' | 'MANUAL';
   by?: string;
   callId?: string;
   sent?: number;
@@ -198,6 +200,12 @@ export class CourierLiveCallService implements OnModuleInit {
         if (!found) continue;
         const hours = await this.schedule.hoursLeftToday(tenantId, now);
         if (!hours) continue;
+        // Кассир уже позвал курьеров — не дублируем (Дом, 14.12.2026)
+        const manual = await this.freshManualCall(tenantId, hours.date, cfg, now);
+        if (manual) {
+          await this.noteManual(tenantId, found.delay, found.onShift, manual, now);
+          continue;
+        }
         if (await this.ask(tenantId, found.delay, found.onShift, hours, now)) asked++;
       } catch (e) {
         this.logger.warn(`Вопрос о вызове курьера: ${e instanceof Error ? e.message : e}`);
@@ -251,6 +259,60 @@ export class CourierLiveCallService implements OnModuleInit {
     };
     await this.prisma.deliveryTaskEvent.update({ where: { id: event.id }, data: { meta } });
     return true;
+  }
+
+  /** Вызов кассира на сегодня за последние `repeatMin` минут */
+  private async freshManualCall(tenantId: string, date: string, cfg: LiveCallCfg, now: Date) {
+    return this.prisma.courierCall.findFirst({
+      where: {
+        tenantId,
+        date,
+        closedAt: null,
+        createdBy: { notIn: [LIVE_WHO, AUTO_WHO] },
+        createdAt: { gt: new Date(now.getTime() - cfg.repeatMin * 60_000) },
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        responses: { where: { answer: 'CAN' }, select: { courier: { select: { fullName: true } } } },
+      },
+    });
+  }
+
+  /**
+   * Задержки есть, но кассир уже вызвал: пишем в группу без кнопок, что
+   * второй вызов не шлём. Событие считается вопросом — следующий не раньше
+   * чем через `repeatMin`.
+   */
+  private async noteManual(
+    tenantId: string,
+    delay: Delay,
+    onShift: number,
+    call: { createdBy: string; createdAt: Date; startHour: number; endHour: number; responses: { courier: { fullName: string } }[] },
+    now: Date,
+  ) {
+    const chatId = await this.telegram.adminChatId(tenantId);
+    if (!chatId) return;
+    await this.expireOld(tenantId);
+    const tz = await this.schedule.timezoneOf(tenantId);
+    const at = call.createdAt.toLocaleTimeString('ru-RU', { timeZone: tz, hour: '2-digit', minute: '2-digit' });
+    const names = call.responses.map((r) => shortName(r.courier.fullName));
+    const head = liveAskText(delay, onShift, call.startHour, call.endHour, 1).split('\n\n')[0];
+    const text =
+      `${head}\n\n` +
+      `${esc(call.createdBy)} уже вызвал(а) курьеров в ${at} на ${hoursLabel(call.startHour, call.endHour)}. ` +
+      (names.length ? `Откликнулись: ${esc(names.join(', '))}. ` : 'Пока никто не откликнулся. ') +
+      'Второй вызов не шлю — если задержки останутся, спрошу снова позже.';
+    const { result } = await this.telegram.call(tenantId, 'sendMessage', { chat_id: chatId, topic: 'alerts', parse_mode: 'HTML', text });
+    const meta: LiveAskMeta = {
+      chatId: String(chatId),
+      messageId: result?.message_id ?? 0,
+      text,
+      startHour: call.startHour,
+      endHour: call.endHour,
+      needed: 0,
+      answer: 'MANUAL',
+    };
+    await this.prisma.deliveryTaskEvent.create({ data: { tenantId, type: LIVE_ASK_EVENT, actor: 'SYSTEM', at: now, meta } });
   }
 
   /** Прошлый вопрос без ответа — кнопки убираем, решение уже не про «сейчас» */

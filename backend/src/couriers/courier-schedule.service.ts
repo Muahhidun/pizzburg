@@ -277,6 +277,10 @@ export class CourierScheduleService implements OnModuleInit {
     this.updates.register((tenantId, update) => this.onTelegram(tenantId, update));
   }
 
+  async timezoneOf(tenantId: string) {
+    return (await this.tz(tenantId)).timezone;
+  }
+
   private async tz(tenantId: string) {
     const t = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { settings: true, slug: true } });
     return { settings: t?.settings, slug: t?.slug ?? '', timezone: ((t?.settings as any)?.timezone as string) ?? DEFAULT_TIMEZONE };
@@ -658,11 +662,18 @@ export class CourierScheduleService implements OnModuleInit {
     const call = await this.prisma.courierCall.create({
       data: { tenantId, date, startHour, endHour, needed: Math.max(1, needed), createdBy: who },
     });
-    const busy = await this.prisma.courierScheduleEntry.findMany({
-      where: { tenantId, date, status: { in: ACTIVE } },
-      select: { courierId: true },
-    });
-    const skip = new Set([...busy.map((b) => b.courierId), ...(opts.skip ?? [])]);
+    const [busy, onShift] = await Promise.all([
+      this.prisma.courierScheduleEntry.findMany({
+        where: { tenantId, date, status: { in: ACTIVE } },
+        select: { courierId: true },
+      }),
+      // Кто уже на смене, тот и так работает: вызов на сегодня ему не шлём
+      // (Дом, 14.12.2026 — Никита на смене получил два вызова кассира)
+      date === localYmd(new Date(), timezone)
+        ? this.prisma.courierShift.findMany({ where: { tenantId, endedAt: null }, select: { courierId: true } })
+        : Promise.resolve([] as { courierId: string }[]),
+    ]);
+    const skip = new Set([...busy.map((b) => b.courierId), ...onShift.map((s) => s.courierId), ...(opts.skip ?? [])]);
     const all = await this.prisma.courier.findMany({
       where: { tenantId, status: 'ACTIVE', ...notPaused() },
       select: { id: true, telegramUserId: true },
