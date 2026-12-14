@@ -17,6 +17,10 @@ import { orderOf } from './task-order';
  * курьеров и сама принимает первых откликнувшихся — кто раньше ответил,
  * тот быстрее приедет. Задержки продолжаются — через 45 минут спрашивает
  * снова. Пока решает человек: автоматом без «Да» никого не зовём.
+ *
+ * Копия вопроса — в группу кассиров, тема «Тревоги» (Дом, 14.12.2026):
+ * касса видит, что задержки замечены и курьера зовут. Кнопок у копии нет —
+ * решают админы; ответ админов дописывается и в копию.
  */
 
 /** Вопрос админам — событие без заказа, в meta всё состояние */
@@ -109,6 +113,8 @@ export type LiveAskMeta = {
   callId?: string;
   sent?: number;
   quietReported?: boolean;
+  /** Копия для кассы: без кнопок, правится вместе с вопросом */
+  copy?: { chatId: string; messageId: number };
 };
 
 // ─── Сервис ────────────────────────────────────────────────────────
@@ -241,6 +247,7 @@ export class CourierLiveCallService implements OnModuleInit {
       this.logger.warn(`Вопрос о вызове курьера не ушёл: ${error}`);
       return false;
     }
+    const copy = await this.copyToCashiers(tenantId, String(chatId), text);
     const meta: LiveAskMeta = {
       chatId: String(chatId),
       messageId: result.message_id,
@@ -248,9 +255,27 @@ export class CourierLiveCallService implements OnModuleInit {
       startHour: hours.startHour,
       endHour: hours.endHour,
       needed,
+      ...(copy ? { copy } : {}),
     };
     await this.prisma.deliveryTaskEvent.update({ where: { id: event.id }, data: { meta } });
     return true;
+  }
+
+  /** Копия вопроса в группу кассиров, если она своя, а не та же группа админов */
+  private async copyToCashiers(tenantId: string, adminChat: string, text: string) {
+    const chat = await this.telegram.cashierTargetChat(tenantId);
+    if (!chat || String(chat) === adminChat) return null;
+    const { error, result } = await this.telegram.call(tenantId, 'sendMessage', {
+      chat_id: chat,
+      topic: 'alerts',
+      parse_mode: 'HTML',
+      text: `${text}\n\n<i>Решают админы — здесь появится их ответ.</i>`,
+    });
+    if (error || !result?.message_id) {
+      this.logger.warn(`Копия вопроса о вызове кассирам не ушла: ${error}`);
+      return null;
+    }
+    return { chatId: String(chat), messageId: result.message_id as number };
   }
 
   /** Прошлый вопрос без ответа — кнопки убираем, решение уже не про «сейчас» */
@@ -298,12 +323,19 @@ export class CourierLiveCallService implements OnModuleInit {
       await this.prisma.deliveryTaskEvent.update({ where: { id: e.id }, data: { meta: { ...meta, quietReported: true } } });
       if (accepted > 0) continue;
       const no = call.responses.filter((r) => r.answer === 'CANNOT').length;
-      await this.telegram.notify(
-        e.tenantId,
+      const quiet =
         `⚠️ <b>На вызов за ${cfg.quietMin} мин никто не откликнулся</b>\n` +
-          `Сообщение ушло ${meta.sent ?? 0} курьерам${no ? `, «не смогу» — ${no}` : ''}. Вызов открыт ещё ` +
-          `${Math.round(LIVE_CALL_TTL_MS / 3_600_000)} ч. Если задержки останутся — через ${cfg.repeatMin} мин спрошу снова.`, 'alerts',
-      );
+        `Сообщение ушло ${meta.sent ?? 0} курьерам${no ? `, «не смогу» — ${no}` : ''}. Вызов открыт ещё ` +
+        `${Math.round(LIVE_CALL_TTL_MS / 3_600_000)} ч. Если задержки останутся — через ${cfg.repeatMin} мин спрошу снова.`;
+      await this.telegram.notify(e.tenantId, quiet, 'alerts');
+      if (meta.copy) {
+        await this.telegram.call(e.tenantId, 'sendMessage', {
+          chat_id: meta.copy.chatId,
+          topic: 'alerts',
+          parse_mode: 'HTML',
+          text: quiet,
+        });
+      }
     }
   }
 
@@ -386,5 +418,13 @@ export class CourierLiveCallService implements OnModuleInit {
       text,
     });
     if (error) this.logger.warn(`Вопрос о вызове не обновился: ${error}`);
+    if (!meta.copy) return;
+    const copied = await this.telegram.call(tenantId, 'editMessageText', {
+      chat_id: meta.copy.chatId,
+      message_id: meta.copy.messageId,
+      parse_mode: 'HTML',
+      text,
+    });
+    if (copied.error) this.logger.warn(`Копия вопроса у кассиров не обновилась: ${copied.error}`);
   }
 }

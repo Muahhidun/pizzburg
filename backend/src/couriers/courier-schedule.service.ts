@@ -761,11 +761,22 @@ export class CourierScheduleService implements OnModuleInit {
         `✅ <b>Ждём вас как можно скорее!</b> Вы в графике: сегодня, ${hoursLabel(s, e)}. Отметьтесь «Я на месте» у раздачи.`,
       );
     }
-    await this.telegram.notify(
-      call.tenantId,
-      liveAcceptText(courier?.fullName ?? 'Курьер', start, end, full ? 0 : call.needed - taken - 1), 'alerts',
-    );
+    const accepted = liveAcceptText(courier?.fullName ?? 'Курьер', start, end, full ? 0 : call.needed - taken - 1);
+    await this.telegram.notify(call.tenantId, accepted, 'alerts');
+    // Касса видела вопрос о вызове — пусть знает, что курьер едет (Дом, 14.12.2026)
+    if (await this.cashierChatOwn(call.tenantId)) {
+      await this.telegram.notifyCashier(call.tenantId, accepted, undefined, { topic: 'alerts', fallbackToOwner: false });
+    }
     return true;
+  }
+
+  /** У кассы своя группа, а не та же, что у админов — иначе сообщение задвоится */
+  private async cashierChatOwn(tenantId: string): Promise<boolean> {
+    const [cashier, admin] = await Promise.all([
+      this.telegram.cashierTargetChat(tenantId),
+      this.telegram.adminChatId(tenantId),
+    ]);
+    return !!cashier && String(cashier) !== String(admin);
   }
 
   /**
