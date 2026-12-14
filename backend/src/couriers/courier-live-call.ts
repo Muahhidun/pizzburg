@@ -19,9 +19,9 @@ import { orderOf } from './task-order';
  * тот быстрее приедет. Задержки продолжаются — через 45 минут спрашивает
  * снова. Пока решает человек: автоматом без «Да» никого не зовём.
  *
- * Копия вопроса — в группу кассиров, тема «Тревоги» (Дом, 14.12.2026):
- * касса видит, что задержки замечены и курьера зовут. Кнопок у копии нет —
- * решают админы; ответ админов дописывается и в копию.
+ * Тот же вопрос — в группу кассиров, тема «Тревоги», с теми же кнопками
+ * (Дом, 14.12.2026): чаще всего решает кассир — она видит, хватает ли
+ * курьеров. Решает тот, кто нажал первым, ответ виден в обеих группах.
  */
 
 /** Вопрос админам — событие без заказа, в meta всё состояние */
@@ -118,6 +118,17 @@ export type LiveAskMeta = {
   /** Копия для кассы: без кнопок, правится вместе с вопросом */
   copy?: { chatId: string; messageId: number };
 };
+
+function askKeyboard(eventId: string, needed: number) {
+  return {
+    inline_keyboard: [
+      [
+        { text: needed === 1 ? '✅ Да, вызвать' : `✅ Да, вызвать ${needed}`, callback_data: `${CB_LIVE_YES}${eventId}` },
+        { text: '✖ Нет', callback_data: `${CB_LIVE_NO}${eventId}` },
+      ],
+    ],
+  };
+}
 
 // ─── Сервис ────────────────────────────────────────────────────────
 
@@ -240,14 +251,7 @@ export class CourierLiveCallService implements OnModuleInit {
       topic: 'alerts',
       parse_mode: 'HTML',
       text,
-      reply_markup: {
-        inline_keyboard: [
-          [
-            { text: needed === 1 ? '✅ Да, вызвать' : `✅ Да, вызвать ${needed}`, callback_data: `${CB_LIVE_YES}${event.id}` },
-            { text: '✖ Нет', callback_data: `${CB_LIVE_NO}${event.id}` },
-          ],
-        ],
-      },
+      reply_markup: askKeyboard(event.id, needed),
     });
     if (error || !result?.message_id) {
       // Не ушло — событие убираем, чтобы спросить на следующей минуте
@@ -255,7 +259,7 @@ export class CourierLiveCallService implements OnModuleInit {
       this.logger.warn(`Вопрос о вызове курьера не ушёл: ${error}`);
       return false;
     }
-    const copy = await this.copyToCashiers(tenantId, String(chatId), text);
+    const copy = await this.copyToCashiers(tenantId, String(chatId), text, askKeyboard(event.id, needed));
     const meta: LiveAskMeta = {
       chatId: String(chatId),
       messageId: result.message_id,
@@ -323,15 +327,16 @@ export class CourierLiveCallService implements OnModuleInit {
     await this.prisma.deliveryTaskEvent.create({ data: { tenantId, type: LIVE_ASK_EVENT, actor: 'SYSTEM', at: now, meta } });
   }
 
-  /** Копия вопроса в группу кассиров, если она своя, а не та же группа админов */
-  private async copyToCashiers(tenantId: string, adminChat: string, text: string) {
+  /** Тот же вопрос в группу кассиров, если она своя, а не та же группа админов */
+  private async copyToCashiers(tenantId: string, adminChat: string, text: string, keyboard: unknown) {
     const chat = await this.telegram.cashierTargetChat(tenantId);
     if (!chat || String(chat) === adminChat) return null;
     const { error, result } = await this.telegram.call(tenantId, 'sendMessage', {
       chat_id: chat,
       topic: 'alerts',
       parse_mode: 'HTML',
-      text: `${text}\n\n<i>Решают админы — здесь появится их ответ.</i>`,
+      text,
+      reply_markup: keyboard,
     });
     if (error || !result?.message_id) {
       this.logger.warn(`Копия вопроса о вызове кассирам не ушла: ${error}`);
@@ -401,7 +406,7 @@ export class CourierLiveCallService implements OnModuleInit {
     }
   }
 
-  // ─── Кнопки в группе админов ─────────────────────────────────────
+  // ─── Кнопки в группах админов и кассиров ─────────────────────────
 
   private async onTelegram(tenantId: string, update: TgUpdate): Promise<boolean> {
     const cb = update.callback_query;
@@ -415,12 +420,16 @@ export class CourierLiveCallService implements OnModuleInit {
     const answer = (text: string, alert = false) =>
       this.telegram.call(tenantId, 'answerCallbackQuery', { callback_query_id: cb.id, text, show_alert: alert });
     const chat = await this.telegram.adminChatId(tenantId);
-    if (!chat || String(cb.message?.chat.id) !== String(chat)) return answer('Решает группа админов', true);
+    const cashier = await this.telegram.cashierTargetChat(tenantId);
+    const from = String(cb.message?.chat.id ?? '');
+    if (!from || ![chat, cashier].some((c) => c && String(c) === from)) {
+      return answer('Решают админы и кассиры в своих группах', true);
+    }
     const event = await this.prisma.deliveryTaskEvent.findFirst({ where: { id: eventId, tenantId, type: LIVE_ASK_EVENT } });
     const meta = event?.meta as LiveAskMeta | null;
     if (!event || !meta) return answer('Вопрос не найден', true);
     if (meta.answer) return answer('Уже решено', true);
-    const who = [cb.from.first_name, cb.from.last_name].filter(Boolean).join(' ') || 'админ';
+    const who = [cb.from.first_name, cb.from.last_name].filter(Boolean).join(' ') || 'сотрудник';
     const cfg = liveCallCfg((await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { settings: true } }))?.settings);
     // Ответ фиксируем сразу: второй нажавший увидит «Уже решено»
     const claimed = await this.prisma.deliveryTaskEvent.updateMany({

@@ -115,9 +115,9 @@ test('задержки — в группу «Вызвать курьера? Да
   assert.match(w.sent[0].text, /Вызвать курьера на сегодня с 14:00 до 23:00\?/);
   assert.deepEqual(w.sent[0].reply_markup.inline_keyboard[0].map((b: any) => b.callback_data), ['lc:y:ev1', 'lc:n:ev1']);
   assert.equal(w.events[0].type, LIVE_ASK_EVENT);
-  // Копия кассирам: та же тема «Тревоги», без кнопок
-  assert.deepEqual([w.sent[1].chat_id, w.sent[1].topic, w.sent[1].reply_markup], ['-200', 'alerts', undefined]);
-  assert.match(w.sent[1].text, /Задержки: 2 заказа ждут курьера[\s\S]*Решают админы/);
+  // Кассирам — тот же вопрос в «Тревоги», с теми же кнопками
+  assert.deepEqual([w.sent[1].chat_id, w.sent[1].topic, w.sent[1].text], ['-200', 'alerts', w.sent[0].text]);
+  assert.deepEqual(w.sent[1].reply_markup, w.sent[0].reply_markup);
 
   assert.equal(await w.svc.check(new Date(w.now.getTime() + 30 * 60_000)), 0, 'через 30 мин не спрашиваем');
   assert.equal(await w.svc.check(new Date(w.now.getTime() + 46 * 60_000)), 1, 'задержки остались — спрашиваем снова');
@@ -158,11 +158,22 @@ test('«Да» — вызов курьерам (кроме тех, кто на �
   assert.equal(w.calls.length, 1);
 });
 
-test('«Нет» — никого не зовём; кнопки работают только в группе админов', async () => {
+test('«Да» от кассира: вызов уходит, в группе админов видно, кто решил', async () => {
+  const w = world();
+  await w.svc.check(w.now);
+  await w.svc.onButton('t', w.cb('lc:y:ev1', '-200'), true, 'ev1', w.now);
+  assert.equal(w.calls.length, 1);
+  assert.deepEqual(w.edits.slice(-2).map((e) => e.chat_id), ['-100', '-200']);
+  assert.match(w.edits.at(-2).text, /✅ Вызываем — Дом/);
+  await w.svc.onButton('t', w.cb('lc:n:ev1', '-100'), false, 'ev1', w.now);
+  assert.equal(w.answers.at(-1).text, 'Уже решено', 'админ нажал позже — решение кассира в силе');
+});
+
+test('«Нет» — никого не зовём; кнопки работают только в группах админов и кассиров', async () => {
   const w = world();
   await w.svc.check(w.now);
   await w.svc.onButton('t', w.cb('lc:n:ev1', '555'), false, 'ev1', w.now);
-  assert.equal(w.answers.at(-1).text, 'Решает группа админов');
+  assert.equal(w.answers.at(-1).text, 'Решают админы и кассиры в своих группах');
   await w.svc.onButton('t', w.cb('lc:n:ev1'), false, 'ev1', w.now);
   assert.equal(w.calls.length, 0);
   assert.match(w.edits.at(-1).text, /✖ Не вызываем — Дом\. Если задержки останутся, спрошу через 45 мин/);
