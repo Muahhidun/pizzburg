@@ -29,7 +29,7 @@ test('задержка: два заказа по 25 мин или один 35 м
   assert.equal(liveCallCfg({}).repeatMin, 45);
 });
 
-function world(opts: { free?: number; ages?: number[]; manual?: any } = {}) {
+function world(opts: { free?: number; ages?: number[]; manual?: any; cashier?: string | null } = {}) {
   const events: any[] = [];
   const sent: any[] = [];
   const edits: any[] = [];
@@ -79,12 +79,14 @@ function world(opts: { free?: number; ages?: number[]; manual?: any } = {}) {
   };
   const telegram: any = {
     adminChatId: async () => '-100',
+    cashierTargetChat: async () => (opts.cashier === undefined ? '-200' : opts.cashier),
     notify: async (_t: string, text: string) => {
       notes.push(text);
       return { sent: true };
     },
     call: async (_t: string, method: string, payload: any) => {
       if (method === 'sendMessage') sent.push(payload);
+      if (method === 'sendMessage' && payload.chat_id !== '-100') notes.push(`касса: ${payload.text}`);
       if (method === 'editMessageText') edits.push(payload);
       if (method === 'answerCallbackQuery') answers.push(payload);
       return { error: null, result: { message_id: 77 } };
@@ -113,11 +115,24 @@ test('задержки — в группу «Вызвать курьера? Да
   assert.match(w.sent[0].text, /Вызвать курьера на сегодня с 14:00 до 23:00\?/);
   assert.deepEqual(w.sent[0].reply_markup.inline_keyboard[0].map((b: any) => b.callback_data), ['lc:y:ev1', 'lc:n:ev1']);
   assert.equal(w.events[0].type, LIVE_ASK_EVENT);
+  // Копия кассирам: та же тема «Тревоги», без кнопок
+  assert.deepEqual([w.sent[1].chat_id, w.sent[1].topic, w.sent[1].reply_markup], ['-200', 'alerts', undefined]);
+  assert.match(w.sent[1].text, /Задержки: 2 заказа ждут курьера[\s\S]*Решают админы/);
 
   assert.equal(await w.svc.check(new Date(w.now.getTime() + 30 * 60_000)), 0, 'через 30 мин не спрашиваем');
   assert.equal(await w.svc.check(new Date(w.now.getTime() + 46 * 60_000)), 1, 'задержки остались — спрашиваем снова');
   assert.equal(w.events[0].meta.answer, 'EXPIRED', 'прошлый вопрос без ответа закрыт');
   assert.match(w.edits[0].text, /Без ответа — курьера не вызывали/);
+  assert.deepEqual(w.edits.slice(0, 2).map((e) => e.chat_id), ['-100', '-200'], 'копия у кассы закрыта так же');
+});
+
+test('у кассы нет своей группы (или это та же группа админов) — копию не шлём', async () => {
+  for (const cashier of [null, '-100']) {
+    const w = world({ cashier });
+    assert.equal(await w.svc.check(w.now), 1);
+    assert.equal(w.sent.length, 1);
+    assert.equal(w.events[0].meta.copy, undefined);
+  }
 });
 
 test('свободный курьер у раздачи или заказы недавние — не спрашиваем', async () => {
@@ -135,6 +150,7 @@ test('«Да» — вызов курьерам (кроме тех, кто на �
   assert.deepEqual([tenant, date, start, end, needed, who], ['t', '2026-12-13', 14, 23, 1, LIVE_WHO]);
   assert.ok(opts.skip.has('onShift'));
   assert.match(w.edits.at(-1).text, /✅ Вызываем — Дом\. Сообщение ушло 6 курьерам на сегодня 14:00–23:00/);
+  assert.deepEqual(w.edits.slice(-2).map((e) => e.chat_id), ['-100', '-200'], 'ответ админов — и в копию у кассы');
   assert.deepEqual([w.events[0].meta.answer, w.events[0].meta.callId], ['YES', 'call1']);
 
   await w.svc.onButton('t', w.cb('lc:y:ev1'), true, 'ev1', w.now);
@@ -159,13 +175,15 @@ test('после «Да» за 15 минут никто не откликнул�
   const created = w.now;
   (w.svc as any).prisma.courierCall.findUnique = async () => ({ id: 'call1', createdAt: created, responses: [{ answer: 'CANNOT', status: 'PENDING' }] });
   w.events[0].at = new Date();
+  w.notes.length = 0; // копия вопроса у кассы
   await w.svc.followUp(new Date(w.now.getTime() + 10 * 60_000));
   assert.equal(w.notes.length, 0);
   await w.svc.followUp(new Date(w.now.getTime() + 16 * 60_000));
   assert.match(w.notes[0], /На вызов за 15 мин никто не откликнулся/);
   assert.match(w.notes[0], /ушло 6 курьерам, «не смогу» — 1/);
+  assert.match(w.notes[1], /^касса: .*никто не откликнулся/);
   await w.svc.followUp(new Date(w.now.getTime() + 20 * 60_000));
-  assert.equal(w.notes.length, 1);
+  assert.equal(w.notes.length, 2);
 });
 
 // ─── Отклик на срочный вызов ─────────────────────────────────────
@@ -196,7 +214,13 @@ function scheduleWorld() {
     },
     courier: { findUnique: async ({ where }: any) => ({ fullName: where.id === 'c1' ? 'Сергеев Александр' : 'Берген Алла', telegramUserId: `tg-${where.id}` }) },
   };
-  const telegram: any = { notify: async (_t: string, text: string) => notes.push(text) };
+  const cashierNotes: any[] = [];
+  const telegram: any = {
+    notify: async (_t: string, text: string) => notes.push(text),
+    adminChatId: async () => '-100',
+    cashierTargetChat: async () => '-200',
+    notifyCashier: async (_t: string, text: string, _k: unknown, opts: any) => cashierNotes.push({ text, opts }),
+  };
   const svc = new CourierScheduleService(
     prisma,
     telegram,
@@ -205,7 +229,7 @@ function scheduleWorld() {
     { hoursOn: () => [['10:00', '23:00']] } as any,
     {} as any,
   );
-  return { svc, call, responses, entries, notes, told };
+  return { svc, call, responses, entries, notes, told, cashierNotes };
 }
 
 test('срочный вызов: первый «смогу» сразу в графике, вызов закрыт, второму — «уже нашёлся»', async () => {
@@ -217,6 +241,8 @@ test('срочный вызов: первый «смогу» сразу в гр�
   assert.ok(w.call.closedAt, 'набрали сколько нужно — вызов закрыт');
   assert.match(w.told[0], /Ждём вас как можно скорее!/);
   assert.match(w.notes[0], /Александр С\. едет на вызов.*14:00–23:00[\s\S]*Курьеров хватает, вызов закрыт/);
+  assert.equal(w.cashierNotes[0].text, w.notes[0], 'касса тоже знает, что курьер едет');
+  assert.deepEqual(w.cashierNotes[0].opts, { topic: 'alerts', fallbackToOwner: false });
   await assert.rejects(w.svc.respond('t', 'c2', 'call1', true), /Курьер уже нашёлся/);
 });
 
