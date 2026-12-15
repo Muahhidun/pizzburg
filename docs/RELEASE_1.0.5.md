@@ -36,5 +36,7 @@ KK:
 
 | Платформа | Версия | Где |
 |---|---|---|
-| iOS | 1.0.5 (11) | — |
-| Android | 1.0.5 (11) | — |
+| iOS | 1.0.5 (11) | 15.12 загружена (altool), отправка на проверку Apple — выпуск автоматически после одобрения |
+| Android | 1.0.5 (11) | 15.12 собрана, `~/Downloads/pizzburg-1.0.5-11.aab`; загружает Дом в Play Console |
+
+Сборка iOS: если `flutter build ipa` падает на подписи с `errSecInternalComponent`, заблокирована связка ключей — Дом разблокирует (`security unlock-keychain ~/Library/Keychains/login.keychain-db`). Диску нужно ≥2,5 ГБ: перед сборкой `flutter clean` и очистка `~/Library/Developer/Xcode/DerivedData`.
