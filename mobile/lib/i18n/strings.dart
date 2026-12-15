@@ -371,6 +371,33 @@ class S {
   static String get choicePoints => t('Списать баллы', 'Ұпай жұмсау');
   static String worthBetter(String sum) =>
       t('$sum · выгоднее', '$sum · тиімдірек');
+
+  // Окно перед «Списать баллы» вместо акции (Дом, 15.12.2026): клиенты на
+  // автомате жали плашку и потом спрашивали, где подарок
+  static String get giftWillGo =>
+      t('Подарок уберём из заказа', 'Сыйлық тапсырыстан алынады');
+  static String get promoWillGo =>
+      t('Скидку по акции уберём', 'Акция жеңілдігі алынады');
+  static String giftLossBody(String points, String gift) => t(
+    'Подарок и баллы не складываются. Если спишете $points баллами, '
+        '$gift в заказе не будет.',
+    'Сыйлық пен ұпай қосылмайды. $points ұпаймен төлесеңіз, '
+        'тапсырыста $gift болмайды.',
+  );
+  static String promoLossBody(String points, String promo) => t(
+    'Акция и баллы не складываются. Если спишете $points баллами, '
+        'скидки $promo по акции не будет.',
+    'Акция мен ұпай қосылмайды. $points ұпаймен төлесеңіз, '
+        'акция бойынша $promo жеңілдік болмайды.',
+  );
+  static String giftWorth(String sum) =>
+      t('Подарок стоит $sum.', 'Сыйлықтың құны — $sum.');
+  static String keepBetterBy(String sum) =>
+      t('Оставить выгоднее на $sum.', 'Қалдыру $sum тиімдірек.');
+  static String get keepGift => t('Оставить подарок', 'Сыйлықты қалдыру');
+  static String get keepPromo => t('Оставить акцию', 'Акцияны қалдыру');
+  static String get spendPointsAnyway =>
+      t('Всё равно списать баллы', 'Бәрібір ұпай жұмсау');
   static String get guestHaveAccount =>
       t('Уже заказывали у нас?', 'Бізде тапсырыс бергенсіз бе?');
   static String get guestLoginBenefit => t(

@@ -245,22 +245,6 @@ export class AuthController {
     });
   }
 
-  /// Баллы и уровень одним блоком: процент, название уровня, сколько
-  /// осталось до следующего.
-  private loyaltyBlock(settings: Prisma.JsonValue, lifetimeSpent: number) {
-    const info = this.loyalty.levelFor(settings, lifetimeSpent);
-    return {
-      cashbackPct: info.current.cashbackPct,
-      level: info.current.level,
-      levelName: info.current.name,
-      levelsTotal: info.total,
-      lifetimeSpent,
-      nextLevelName: info.next?.name ?? null,
-      nextCashbackPct: info.next?.cashbackPct ?? null,
-      toNextLevel: info.toNext,
-    };
-  }
-
   /** Обязательные документы, которых клиент ещё не принял */
   private async pendingConsent(customerId: string, tenantId: string) {
     const customer = await this.prisma.customer.findUnique({
@@ -326,10 +310,7 @@ export class AuthController {
       // Уровень считаем на сервере целиком: приложение не должно знать
       // пороги и заново их сравнивать — иначе старая сборка покажет
       // неверный процент после изменения лестницы.
-      loyalty: this.loyaltyBlock(
-        tenant?.settings ?? {},
-        customer?.lifetimeSpent ?? 0,
-      ),
+      loyalty: this.loyalty.profileBlock(tenant?.settings ?? {}, customer),
       // Каких редакций не хватает — решает сервер, а не приложение: клиент
       // не должен сам сравнивать номера версий, иначе новая редакция оферты
       // тихо разойдётся со старой сборкой.

@@ -77,3 +77,33 @@ test('процент кэшбэка берётся по уровню клиен�
   assert.equal(service.cashbackPct(noSettings, 1), 3);
   assert.equal(service.cashbackPct(noSettings, 4), 6);
 });
+
+// 15.12.2026: клиент видел в профиле 6%, а в истории начислений — 3%.
+// Профиль и начисление должны брать процент из одного места.
+test('профиль показывает тот процент, что реально начислится', () => {
+  const block = service.profileBlock(noSettings, { lifetimeSpent: 160_000, loyaltyLevel: 1 });
+  assert.equal(block.cashbackPct, 6);
+  assert.equal(block.nextCashbackPct, null);
+  const amount = service.cashbackAmount(noSettings, {
+    subtotal: 10_000, pointsSpent: 0, promotionalDiscount: 0,
+    loyaltyLevel: service.effectiveLevel(noSettings, { lifetimeSpent: 160_000, loyaltyLevel: 1 }),
+  });
+  assert.equal(amount, 600);
+});
+
+test('единый процент в настройках: профиль не обещает уровень, которого нет', () => {
+  const flat = { loyalty: { cashbackPct: 3 } } as never;
+  const block = service.profileBlock(flat, { lifetimeSpent: 160_000, loyaltyLevel: 4 });
+  assert.equal(block.cashbackPct, 3);
+  assert.equal(block.nextCashbackPct, null);
+  assert.equal(service.hasFlatPct(flat), true);
+  assert.equal(service.hasFlatPct({ loyalty: { cashbackPct: null } } as never), false);
+});
+
+test('сохранённый уровень выше оборота — профиль по нему', () => {
+  const block = service.profileBlock(noSettings, { lifetimeSpent: 10_000, loyaltyLevel: 3 });
+  assert.equal(block.level, 3);
+  assert.equal(block.cashbackPct, 5);
+  assert.equal(block.nextCashbackPct, 6);
+  assert.equal(block.toNextLevel, 140_000);
+});

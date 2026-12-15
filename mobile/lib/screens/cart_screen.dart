@@ -387,8 +387,16 @@ class _CartScreenState extends State<CartScreen> {
                         promoValue: _skipPromo ? _skippedValue : preview.promoDiscount,
                         promoIsGift: _skipPromo ? _skippedWasGift : preview.gifts.isNotEmpty,
                         pointsIfChosen: _pointsCap(preview),
-                        onUsePointsInstead: () {
+                        onUsePointsInstead: () async {
                           Haptics.selection();
+                          final sure = await confirmPointsInsteadOfPromo(
+                            context,
+                            isGift: preview.gifts.isNotEmpty,
+                            gifts: preview.gifts,
+                            promoValue: preview.promoDiscount,
+                            points: _pointsCap(preview),
+                          );
+                          if (!sure || !mounted) return;
                           _skippedValue = preview.promoDiscount;
                           _skippedWasGift = preview.gifts.isNotEmpty;
                           _skipPromo = true;
@@ -1536,6 +1544,133 @@ class _PromoOrPoints extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// Пауза перед «Списать баллы» вместо акции (Дом, 15.12.2026).
+///
+/// Выбор двумя плашками был виден, но на автомате плашку «Списать баллы»
+/// жали не читая, а потом спрашивали, где подарок. Окно останавливает:
+/// называет, что именно пропадёт и сколько это стоит. Главная кнопка —
+/// оставить подарок, баллы — отдельным осознанным нажатием.
+Future<bool> confirmPointsInsteadOfPromo(
+  BuildContext context, {
+  required bool isGift,
+  required List<CartGift> gifts,
+  required int promoValue,
+  required int points,
+}) async {
+  final ok = await showModalBottomSheet<bool>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    isScrollControlled: true,
+    builder: (_) => PointsInsteadSheet(
+      isGift: isGift,
+      gifts: gifts,
+      promoValue: promoValue,
+      points: points,
+    ),
+  );
+  return ok == true;
+}
+
+@visibleForTesting
+class PointsInsteadSheet extends StatelessWidget {
+  final bool isGift;
+  final List<CartGift> gifts;
+  final int promoValue;
+  final int points;
+
+  const PointsInsteadSheet({
+    super.key,
+    required this.isGift,
+    required this.gifts,
+    required this.promoValue,
+    required this.points,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    final giftNames = gifts
+        .map((g) => g.qty > 1 ? '«${g.name}» ×${g.qty}' : '«${g.name}»')
+        .join(', ');
+    final body = isGift
+        ? S.giftLossBody(formatTenge(points), giftNames.isEmpty ? S.choiceGift : giftNames)
+        : S.promoLossBody(formatTenge(points), formatTenge(promoValue));
+    final extra = [
+      if (isGift && promoValue > 0) S.giftWorth(formatTenge(promoValue)),
+      if (promoValue > points && points > 0)
+        S.keepBetterBy(formatTenge(promoValue - points)),
+    ].join(' ');
+
+    Widget button(String label, {required bool primary, required bool result}) =>
+        PressScale(
+          onTap: () {
+            Haptics.selection();
+            Navigator.pop(context, result);
+          },
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: primary ? c.benefit : c.fillSoft,
+              borderRadius: R.pill,
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                color: primary ? c.onBenefit : c.ink,
+              ),
+            ),
+          ),
+        );
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(
+        Gap.screen,
+        Gap.blockWide,
+        Gap.screen,
+        Gap.blockWide + MediaQuery.paddingOf(context).bottom,
+      ),
+      decoration: BoxDecoration(color: c.page, borderRadius: R.sheetTop),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (isGift)
+            const Padding(
+              padding: EdgeInsets.only(bottom: Gap.md),
+              child: Text('🎁', style: TextStyle(fontSize: 40)),
+            ),
+          Text(
+            isGift ? S.giftWillGo : S.promoWillGo,
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(fontSize: 21),
+          ),
+          const SizedBox(height: Gap.md),
+          Text(body, style: TextStyle(fontSize: 14.5, height: 1.4, color: c.ink)),
+          if (extra.isNotEmpty) ...[
+            const SizedBox(height: Gap.sm),
+            Text(
+              extra,
+              style: TextStyle(
+                fontSize: 14.5,
+                height: 1.4,
+                fontWeight: FontWeight.w600,
+                color: c.ink,
+              ),
+            ),
+          ],
+          const SizedBox(height: Gap.blockWide),
+          button(isGift ? S.keepGift : S.keepPromo, primary: true, result: false),
+          const SizedBox(height: Gap.sm),
+          button(S.spendPointsAnyway, primary: false, result: true),
+        ],
+      ),
     );
   }
 }

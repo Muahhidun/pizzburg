@@ -130,11 +130,7 @@ export class LoyaltyService {
       // `loyaltyLevel`. Профиль показывает процент по обороту — начисляем
       // так же, иначе клиент видит 4%, а получает 3%. Уровень не
       // понижается, поэтому берём больший из двух.
-      const level = Math.max(
-        customer?.loyaltyLevel ?? 1,
-        this.levelFor(order.tenant.settings, customer?.lifetimeSpent ?? 0)
-          .current.level,
-      );
+      const level = this.effectiveLevel(order.tenant.settings, customer);
 
       const policy = this.policy(order.tenant.settings, level);
       const amount = this.cashbackAmount(order.tenant.settings, {
@@ -426,12 +422,62 @@ export class LoyaltyService {
     };
   }
 
+  /// Ступень, по которой начисляем: больший из сохранённого номера и
+  /// ступени по обороту (уровень не понижается).
+  effectiveLevel(
+    settings: Prisma.JsonValue,
+    customer: { loyaltyLevel?: number | null; lifetimeSpent?: number | null } | null,
+  ) {
+    return Math.max(
+      customer?.loyaltyLevel ?? 1,
+      this.levelFor(settings, customer?.lifetimeSpent ?? 0).current.level,
+    );
+  }
+
+  /// Блок «уровень и кэшбэк» для профиля клиента. Процент — ровно тот,
+  /// что начислит earnForDeliveredOrder(): 15.12.2026 клиент видел в
+  /// профиле 6% по лестнице, а в истории получал 3% — профиль читал
+  /// лестницу, а начисление — единый процент из настроек, который её
+  /// перекрывает.
+  profileBlock(
+    settings: Prisma.JsonValue,
+    customer: { loyaltyLevel?: number | null; lifetimeSpent?: number | null } | null,
+  ) {
+    const lifetimeSpent = customer?.lifetimeSpent ?? 0;
+    const levels = this.levels(settings);
+    const levelNo = this.effectiveLevel(settings, customer);
+    const current =
+      levels.find((l) => l.level === levelNo) ??
+      this.levelFor(settings, lifetimeSpent).current;
+    const flat = this.hasFlatPct(settings);
+    const next = flat
+      ? null
+      : levels.find((l) => l.minSpent > lifetimeSpent && l.level > current.level) ?? null;
+    return {
+      cashbackPct: this.cashbackPct(settings, current.level),
+      level: current.level,
+      levelName: current.name,
+      levelsTotal: levels.length,
+      lifetimeSpent,
+      nextLevelName: next?.name ?? null,
+      nextCashbackPct: next ? this.cashbackPct(settings, next.level) : null,
+      toNextLevel: next ? Math.max(0, next.minSpent - lifetimeSpent) : 0,
+    };
+  }
+
+  /// Задан ли единый процент для всех (перекрывает лестницу)
+  hasFlatPct(settings: Prisma.JsonValue) {
+    const raw = (settings as any)?.loyalty?.cashbackPct;
+    if (raw === undefined || raw === null || raw === '') return false;
+    const direct = Number(raw);
+    return Number.isFinite(direct) && direct >= 0 && direct <= 100;
+  }
+
   cashbackPct(settings: Prisma.JsonValue, loyaltyLevel = 1) {
     const loyalty = (settings as any)?.loyalty ?? {};
 
     // Плоский процент для всех — если арендатор не хочет лестницу вообще
-    const direct = Number(loyalty.cashbackPct);
-    if (Number.isFinite(direct) && direct >= 0 && direct <= 100) return direct;
+    if (this.hasFlatPct(settings)) return Number(loyalty.cashbackPct);
 
     // Ищем в лестнице — той же, что и levelFor(). Раньше здесь читались
     // только настройки арендатора, и при пустых настройках любой уровень

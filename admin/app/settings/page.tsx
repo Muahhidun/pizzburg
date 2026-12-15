@@ -8,7 +8,7 @@ export default function SettingsPage() {
   const [minOrder, setMinOrder] = useState('');
   const [fee, setFee] = useState('');
   const [freeFrom, setFreeFrom] = useState('');
-  const [cashbackPct, setCashbackPct] = useState('3');
+  const [flatPct, setFlatPct] = useState<number | null>(null);
   const [earnWhenPointsSpent, setEarnWhenPointsSpent] = useState(false);
   const [allowPointsWithPromotions, setAllowPointsWithPromotions] = useState(false);
   const [earnOnPromotionalOrders, setEarnOnPromotionalOrders] = useState(false);
@@ -21,7 +21,7 @@ export default function SettingsPage() {
     setMinOrder(String(d.settings.delivery?.minOrder ?? 0));
     setFee(String(d.settings.delivery?.fee ?? 0));
     setFreeFrom(String(d.settings.delivery?.freeFrom ?? 0));
-    setCashbackPct(String(d.settings.loyalty?.cashbackPct ?? 3));
+    setFlatPct(d.settings.loyalty?.cashbackPct ?? null);
     setEarnWhenPointsSpent(d.settings.loyalty?.earnWhenPointsSpent === true);
     setAllowPointsWithPromotions(d.settings.loyalty?.allowPointsWithPromotions === true);
     setEarnOnPromotionalOrders(d.settings.loyalty?.earnOnPromotionalOrders === true);
@@ -48,12 +48,12 @@ export default function SettingsPage() {
     setTimeout(() => setSaved(false), 2000);
   }
 
-  const loyaltyValid = /^\d+$/.test(cashbackPct) && Number(cashbackPct) <= 100;
-
+  // Процент кэшбэка здесь больше не задаётся (15.12.2026): поле «Кэшбэк, %»
+  // по умолчанию 3 сохранялось той же кнопкой, что и правила ниже, и
+  // единым процентом перекрывало уровни — клиент видел 6%, получал 3%.
+  // Проценты — только на странице «Уровни кэшбэка».
   async function saveLoyalty() {
-    if (!loyaltyValid) return;
     await api.patch('/admin/settings', {
-      cashbackPct: Number(cashbackPct),
       earnWhenPointsSpent,
       allowPointsWithPromotions,
       earnOnPromotionalOrders,
@@ -139,27 +139,19 @@ export default function SettingsPage() {
           Начисляется после статуса «Доставлен». Бонусы Poster, включая их 7%, здесь не
           используются.
         </p>
-        <div className="flex max-w-sm items-end gap-3">
-          <label className="flex-1">
-            <span className="mb-1 block text-sm font-medium">Кэшбэк, %</span>
-            <input
-              type="number"
-              min={0}
-              max={100}
-              step={1}
-              value={cashbackPct}
-              onChange={(e) => setCashbackPct(e.target.value)}
-              className="w-full rounded-xl border border-black/10 bg-transparent px-3 py-2 dark:border-white/15"
-            />
-          </label>
-          <button
-            onClick={saveLoyalty}
-            disabled={!loyaltyValid}
-            className="rounded-xl bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-40 dark:bg-white dark:text-black"
-          >
-            Сохранить
-          </button>
-        </div>
+        <p className="mb-2 text-sm">
+          Процент зависит от уровня клиента — настраивается на странице{' '}
+          <a href="/loyalty" className="font-medium underline">
+            «Уровни кэшбэка»
+          </a>
+          .
+        </p>
+        {flatPct != null && (
+          <p className="mb-2 text-sm text-red-600">
+            Сейчас задан единый кэшбэк {flatPct}% для всех — он перекрывает уровни. Чтобы
+            работали уровни, сохраните их на странице «Уровни кэшбэка».
+          </p>
+        )}
         <div className="mt-5 space-y-3">
           <PolicyToggle
             checked={earnWhenPointsSpent}
@@ -180,9 +172,12 @@ export default function SettingsPage() {
             description="Выключено: за заказ с подарком или скидкой новый кэшбэк не начисляется."
           />
         </div>
-        {!loyaltyValid && (
-          <p className="mt-2 text-sm text-red-600">Укажите целое число от 0 до 100.</p>
-        )}
+        <button
+          onClick={saveLoyalty}
+          className="mt-4 rounded-xl bg-black px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-black"
+        >
+          Сохранить правила
+        </button>
       </section>
 
       <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">

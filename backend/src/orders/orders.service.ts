@@ -736,7 +736,7 @@ export class OrdersService {
           tenantId,
           `♻️ <b>Похоже на перезаказ</b>\nКлиент ${phone} оформил ` +
             `№${orderNumber}, а у него уже ${others.length === 1 ? "есть заказ" : "есть заказы"} ` +
-            `№${others.join(", №")}.\nУточните, что готовить, лишний отмените.`, undefined, { topic: 'alerts' },
+            `№${others.join(", №")}.\nУточните, что готовить, лишний отмените.`, undefined, { topic: 'orders' },
         );
       }
     } catch (e) {
