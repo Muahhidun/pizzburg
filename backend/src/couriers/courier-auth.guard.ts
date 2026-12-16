@@ -3,12 +3,14 @@ import {
   ExecutionContext,
   ForbiddenException,
   Injectable,
+  Optional,
   UnauthorizedException,
   createParamDecorator,
 } from '@nestjs/common';
 import { Courier } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { verifyInitData } from './telegram-init-data';
+import { CourierActivityService } from './courier-activity.service';
 
 /**
  * Вход курьера из Mini App: заголовки `X-Tenant` (slug) и
@@ -25,7 +27,10 @@ export interface CourierActorValue {
 
 @Injectable()
 export class CourierAuthGuard implements CanActivate {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly activity?: CourierActivityService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest();
@@ -48,7 +53,12 @@ export class CourierAuthGuard implements CanActivate {
     if (!courier || courier.status === 'DRAFT') {
       throw new ForbiddenException('Сначала пройдите регистрацию в боте');
     }
-    if (courier.status === 'REJECTED' || courier.status === 'DISABLED') {
+    if (courier.status === 'DISABLED') {
+      // Из архива открыл приложение (скан QR и т. п.) — админам «вернуть?»
+      void this.activity?.archivedKnock(tenant.id, courier.id).catch(() => undefined);
+      throw new ForbiddenException('Вы в архиве: давно не выходили на смены. Подойдите к кассиру или напишите администратору — вас вернут');
+    }
+    if (courier.status === 'REJECTED') {
       throw new ForbiddenException('Доступ закрыт. Обратитесь к кассиру');
     }
     req.courierActor = {

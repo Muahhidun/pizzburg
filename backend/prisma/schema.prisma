@@ -1372,6 +1372,9 @@ model Courier {
   activityAskedAt    DateTime?
   activityAnswer     String?
   activityAnsweredAt DateTime?
+  /// Который раз подряд спрашиваем (Дом, 16.12.2026): до трёх вопросов через
+  /// 3 дня, потом архив. Вышел на смену — снова с нуля
+  activityRound      Int       @default(0)
   /// Последняя прочитанная новость «Что нового» в приложении курьера
   newsSeen           String?
   createdAt        DateTime      @default(now())

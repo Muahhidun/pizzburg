@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ACTIVITY_DEFAULTS, isBlocked, shouldAsk } from '../src/couriers/courier-activity.service';
+import { ACTIVITY_DEFAULTS, afterAsking, askText, isBlocked, shouldAsk } from '../src/couriers/courier-activity.service';
 import { stillOnHand } from '../src/couriers/courier-cash.service';
 
 /** «Вы ещё работаете?», пауза и кнопка «Картой» при минусе (Дом, 13.12.2026) */
@@ -17,11 +17,29 @@ const base = {
   hasPlans: false,
 };
 
-test('спрашиваем, кто не выходил неделю; не чаще раза в 30 дней', () => {
+test('спрашиваем, кто не выходил неделю: до трёх раз через 3 дня (Дом, 16.12.2026)', () => {
   assert.equal(shouldAsk(base, ACTIVITY_DEFAULTS, now), true);
   assert.equal(shouldAsk({ ...base, lastShiftAt: daysAgo(3) }, ACTIVITY_DEFAULTS, now), false);
-  assert.equal(shouldAsk({ ...base, activityAskedAt: daysAgo(12) }, ACTIVITY_DEFAULTS, now), false);
-  assert.equal(shouldAsk({ ...base, activityAskedAt: daysAgo(31) }, ACTIVITY_DEFAULTS, now), true);
+  // Второй и третий вопрос — через 3 дня, если не ответил или ответил «езжу»
+  assert.equal(shouldAsk({ ...base, activityRound: 1, activityAskedAt: daysAgo(2) }, ACTIVITY_DEFAULTS, now), false);
+  assert.equal(shouldAsk({ ...base, activityRound: 1, activityAskedAt: daysAgo(3) }, ACTIVITY_DEFAULTS, now), true);
+  assert.equal(shouldAsk({ ...base, activityRound: 2, activityAskedAt: daysAgo(4), activityAnswer: 'YES' }, ACTIVITY_DEFAULTS, now), true);
+  // После третьего — больше не спрашиваем, дальше архив
+  assert.equal(shouldAsk({ ...base, activityRound: 3, activityAskedAt: daysAgo(10) }, ACTIVITY_DEFAULTS, now), false);
+  // «Оставить» от админа — месяц тишины
+  assert.equal(shouldAsk({ ...base, activityAnswer: 'KEEP', activityAnsweredAt: daysAgo(5) }, ACTIVITY_DEFAULTS, now), false);
+});
+
+test('после вопросов: вышел на смену — с нуля; три вопроса и 3 дня без смены — архив', () => {
+  const asked = { ...base, activityRound: 3, activityAskedAt: daysAgo(3) };
+  assert.equal(afterAsking(asked, ACTIVITY_DEFAULTS, now), 'ARCHIVE');
+  assert.equal(afterAsking({ ...asked, activityAnswer: 'YES' }, ACTIVITY_DEFAULTS, now), 'ARCHIVE');
+  assert.equal(afterAsking({ ...asked, activityAskedAt: daysAgo(2) }, ACTIVITY_DEFAULTS, now), null);
+  assert.equal(afterAsking({ ...asked, lastShiftAt: daysAgo(1) }, ACTIVITY_DEFAULTS, now), 'RESET');
+  assert.equal(afterAsking({ ...base, activityRound: 1, activityAskedAt: daysAgo(5) }, ACTIVITY_DEFAULTS, now), null);
+  assert.equal(afterAsking(base, ACTIVITY_DEFAULTS, now), null);
+  assert.match(askText(3, 3, 'PizzBurg'), /Последний раз/);
+  assert.match(askText(2, 3, ''), /Напоминаем/);
 });
 
 test('не спрашиваем записанных, на паузе и неделю после паузы; новичка — с одобрения', () => {

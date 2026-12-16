@@ -69,6 +69,7 @@ function world() {
       updateMany: async () => ({ count: 0 }),
     },
     courierCall: { findMany: async () => [] },
+    courierShift: { count: async () => 0 },
     courierCallResponse: {
       findFirst: async ({ where }: any) => responses.find((r) => r.id === where.id) ?? null,
       update: async ({ where, data }: any) => Object.assign(responses.find((r) => r.id === where.id), data),

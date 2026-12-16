@@ -47,6 +47,10 @@ export const LIVE_WHO = 'Система: задержки';
 export const RELIABILITY_EVENT = 'RELIABILITY_WARN';
 /** Был в графике и за весь день не вышел */
 export const MISSED_EVENT = 'NO_SHOW_DAY';
+/** Админам ушло «основной пропускает смены» */
+export const CORE_ALERT_EVENT = 'CORE_MISSED_ALERT';
+/** Сколько пропусков за 14 дней — повод спросить админов про основного */
+export const CORE_MISSED_LIMIT = 2;
 /** Курьеру ушло «через полчаса смена» */
 export const SOON_EVENT = 'SHIFT_SOON';
 /** За сколько минут до начала часов напоминаем о смене */
@@ -151,6 +155,62 @@ export function attendance(
       e.dayAnswer !== 'NO' &&
       now.getTime() >= startAt + NO_SHOW_MIN * 60_000,
   };
+}
+
+/**
+ * Часы с `from` по `to`, где без не пришедших курьеров меньше прогноза.
+ * Считаем тех, кто на смене, и тех, чьи часы ещё не начались (или начались
+ * меньше получаса назад): они ещё могут приехать.
+ */
+export function noShowGap(
+  need: number[],
+  entries: { courierId: string; date: string; startHour: number; endHour: number; status: string; dayAnswer: string | null }[],
+  shifts: { courierId: string; startedAt: Date; endedAt: Date | null }[],
+  today: string,
+  dayStart: Date,
+  now: Date,
+  from: number,
+  to: number,
+): { startHour: number; endHour: number; needed: number } | null {
+  const open = new Set(shifts.filter((s) => !s.endedAt).map((s) => s.courierId));
+  const cov = new Array(24).fill(0);
+  const counted = new Set<string>();
+  for (const e of entries) {
+    if (e.status !== 'CONFIRMED' || e.dayAnswer === 'NO') continue;
+    if (attendance(e, shifts, today, dayStart, now).noShow) continue;
+    // Был и ушёл — на оставшиеся часы его не считаем
+    const came = shifts.some((s) => s.courierId === e.courierId);
+    if (came && !open.has(e.courierId)) continue;
+    counted.add(e.courierId);
+    for (let h = e.startHour; h < e.endHour; h++) cov[h]++;
+  }
+  // На смене без записи в графике — тоже курьер, до закрытия
+  for (const id of open) if (!counted.has(id)) for (let h = from; h < 24; h++) cov[h]++;
+  let a = -1;
+  let b = -1;
+  let needed = 0;
+  for (let h = from; h < to; h++) {
+    if (cov[h] < (need[h] ?? 0)) {
+      if (a < 0) a = h;
+      b = h + 1;
+      needed = Math.max(needed, need[h] - cov[h]);
+    }
+  }
+  // Час без одного курьера терпим, как в автографике («пусть чуть не
+  // хватает», Дом, 11.12.2026), — и ради часа никто не поедет
+  if (a < 0 || b - a < 2) return null;
+  return { startHour: a, endHour: b, needed };
+}
+
+/**
+ * Что показывать в «Графике» (Дом, 16.12.2026: Марлен в архиве, а в списке
+ * стоит «отменён»). Архивных не показываем совсем, отменённые дни обычной
+ * недели — тоже: их ставила система, а не курьер. Отказ накануне и записи,
+ * которые убрал кассир, остаются — по ним видно, кто не выйдет.
+ */
+export function shownInWeek(e: { status: string; source: string; dayAnswer: string | null; courier: { status: string } }) {
+  if (e.courier.status !== 'ACTIVE') return false;
+  return !(e.status === 'CANCELLED' && e.source === 'TEMPLATE' && e.dayAnswer !== 'NO');
 }
 
 export function noShowText(name: string, phone: string | null, startHour: number, confirmed: boolean): string {
@@ -538,7 +598,7 @@ export class CourierScheduleService implements OnModuleInit {
     const [entries, calls] = await Promise.all([
       this.prisma.courierScheduleEntry.findMany({
         where: { tenantId, date: { in: dates } },
-        include: { courier: { select: { id: true, fullName: true, phone: true, isCore: true } } },
+        include: { courier: { select: { id: true, fullName: true, phone: true, isCore: true, status: true } } },
         orderBy: [{ startHour: 'asc' }, { createdAt: 'asc' }],
       }),
       this.prisma.courierCall.findMany({
@@ -555,7 +615,7 @@ export class CourierScheduleService implements OnModuleInit {
     return {
       today: f.today,
       days: f.days.map((d) => {
-        const mine = entries.filter((e) => e.date === d.date);
+        const mine = entries.filter((e) => e.date === d.date && shownInWeek(e));
         const cov = coverage(mine);
         return {
           date: d.date,
@@ -719,6 +779,9 @@ export class CourierScheduleService implements OnModuleInit {
     if (call.closedAt) {
       throw new BadRequestException(call.createdBy === LIVE_WHO ? 'Спасибо! Курьер уже нашёлся' : 'Этот вызов уже закрыт');
     }
+    if (can && (await this.onShiftToday(tenantId, courierId, call.date))) {
+      throw new BadRequestException('Вы уже на смене — этот вызов для тех, кто сейчас не работает');
+    }
     const start = can ? startHour ?? call.startHour : null;
     const end = can ? endHour ?? call.endHour : null;
     if (can && (start! < call.startHour || end! > call.endHour || end! - start! < 1)) {
@@ -834,8 +897,8 @@ export class CourierScheduleService implements OnModuleInit {
         parse_mode: 'HTML',
         text:
           '📅 <b>Запишитесь в график на неделю</b>\n' +
-          'Отметьте, в какие дни и с какого по какой час выйдете. Кассир подтвердит — придёт «Вы в графике». ' +
-          'Так кассир знает, сколько курьеров будет, и не зовёт лишних.',
+          'Отметьте, в какие дни и с какого по какой час выйдете. Накануне в 16:00 система поставит в график, ' +
+          'сколько нужно по заказам, — придёт «Вы в графике».',
         reply_markup: { inline_keyboard: [[{ text: '📅 Мой график', web_app: { url: `${url}&schedule=1` } }]] },
       });
       if (!error) sent++;
@@ -881,6 +944,13 @@ export class CourierScheduleService implements OnModuleInit {
     return { ok: true };
   }
 
+  /** Вызов на сегодня, а курьер уже на смене — его «смогу» не новый курьер */
+  private async onShiftToday(tenantId: string, courierId: string, date: string) {
+    const { timezone } = await this.tz(tenantId);
+    if (date !== localYmd(new Date(), timezone)) return false;
+    return (await this.prisma.courierShift.count({ where: { tenantId, courierId, endedAt: null } })) > 0;
+  }
+
   async closeCall(tenantId: string, callId: string) {
     await this.prisma.courierCall.updateMany({ where: { id: callId, tenantId, closedAt: null }, data: { closedAt: new Date() } });
     return { ok: true };
@@ -888,12 +958,17 @@ export class CourierScheduleService implements OnModuleInit {
 
   /** Открытые вызовы, на которые курьер ещё не ответил — для его приложения */
   private async openCallsFor(tenantId: string, courierId: string, today: string) {
-    const calls = await this.prisma.courierCall.findMany({
-      where: { tenantId, closedAt: null, date: { gte: today } },
-      include: { responses: { where: { courierId } } },
-      orderBy: { date: 'asc' },
-    });
-    return calls.map((c) => ({
+    const [calls, onShift] = await Promise.all([
+      this.prisma.courierCall.findMany({
+        where: { tenantId, closedAt: null, date: { gte: today } },
+        include: { responses: { where: { courierId } } },
+        orderBy: { date: 'asc' },
+      }),
+      this.prisma.courierShift.count({ where: { courierId, endedAt: null } }),
+    ]);
+    // На смене вызов на сегодня не показываем: он для тех, кто не работает
+    // (Дом, 16.12.2026 — Никита на смене нажал «смогу», и вызов закрылся)
+    return calls.filter((c) => !(onShift && c.date === today)).map((c) => ({
       id: c.id,
       date: c.date,
       label: dayLabel(c.date),
@@ -934,8 +1009,23 @@ export class CourierScheduleService implements OnModuleInit {
         askedAt: null,
       },
     });
+    let dropped = 0;
+    if (!isCore) {
+      // Сняли «основной» (Дом, 16.12.2026): дни из обычной недели убираем
+      // и сегодня, и те, где курьера уже спрашивали, — кроме «да, выйду».
+      // Иначе пропавший курьер ещё неделю числится в графике
+      const left = await this.prisma.courierScheduleEntry.deleteMany({
+        where: {
+          courierId,
+          date: { gte: today },
+          source: 'TEMPLATE',
+          OR: [{ dayAnswer: null }, { dayAnswer: { not: 'YES' } }],
+        },
+      });
+      dropped = left.count;
+    }
     const added = isCore ? await this.applyTemplates(tenantId, courierId) : 0;
-    return { ok: true, added, removed: removed.count };
+    return { ok: true, added, removed: removed.count + dropped };
   }
 
   /**
@@ -1093,9 +1183,15 @@ export class CourierScheduleService implements OnModuleInit {
           await this.prisma.deliveryTaskEvent.create({
             data: { tenantId, courierId: e.courierId, type: 'NO_SHOW', actor: 'SYSTEM', meta: { entryId: e.id } },
           });
+          const replaced = await this.replaceNoShow(tenantId, e, entries, shifts, today, dayStart, now).catch((err) => {
+            this.logger.warn(`Замена «не пришёл» не ушла: ${err instanceof Error ? err.message : err}`);
+            return null;
+          });
           await this.telegram.notify(
             tenantId,
-            noShowText(e.courier.fullName, e.courier.phone, e.startHour, e.dayAnswer === 'YES'), 'alerts',
+            noShowText(e.courier.fullName, e.courier.phone, e.startHour, e.dayAnswer === 'YES') +
+              (replaced ? `\n${replaced}` : ''),
+            'alerts',
           );
           // И самому курьеру: «вы едете?» (Дом, 12.12.2026)
           await this.telegram.call(tenantId, 'sendMessage', {
@@ -1116,6 +1212,40 @@ export class CourierScheduleService implements OnModuleInit {
       }
     }
     return sent;
+  }
+
+  /**
+   * Курьер из графика молчит и не пришёл (Дом, 16.12.2026): сразу зовём
+   * замену на оставшиеся часы — но только если без него курьеров меньше
+   * прогноза. Шаблоны могли поставить лишних, тогда звать некого и незачем.
+   * Возвращает строку для тревоги в группу.
+   */
+  async replaceNoShow(
+    tenantId: string,
+    missing: { courierId: string; endHour: number },
+    entries: { courierId: string; date: string; startHour: number; endHour: number; status: string; dayAnswer: string | null }[],
+    shifts: { courierId: string; startedAt: Date; endedAt: Date | null }[],
+    today: string,
+    dayStart: Date,
+    now: Date,
+  ): Promise<string | null> {
+    const hourNow = Math.floor((now.getTime() - dayStart.getTime()) / 3_600_000);
+    const from = hourNow + 1;
+    if (missing.endHour - from < 2) return null;
+    const f = await this.forecast.forecast(tenantId, 1);
+    const need = new Array(24).fill(0);
+    for (const h of f.days.find((d) => d.date === today)?.hours ?? []) need[h.hour] = h.couriers;
+    const gap = noShowGap(need, entries, shifts, today, dayStart, now, from, missing.endHour);
+    if (!gap) return 'Без него курьеров по прогнозу хватает — замену не зову.';
+    // Замену на эти часы уже звали недавно (другой молчун) — второй раз не шлём
+    const recent = await this.prisma.courierCall.findFirst({
+      where: { tenantId, date: today, closedAt: null, createdBy: AUTO_WHO, createdAt: { gte: new Date(now.getTime() - 45 * 60_000) } },
+      select: { id: true },
+    });
+    if (recent) return 'Вызов на сегодня уже открыт — ответы придут туда.';
+    const scores = await this.reliability(tenantId, now);
+    const { sent } = await this.call(tenantId, today, gap.startHour, gap.endHour, gap.needed, AUTO_WHO, { scores });
+    return `Зову замену на ${hoursLabel(gap.startHour, gap.endHour)} — вызов ушёл ${sent} курьерам.`;
   }
 
   // ─── Накануне: «выходите завтра?» ────────────────────────────────
@@ -1382,6 +1512,60 @@ export class CourierScheduleService implements OnModuleInit {
       data: { tenantId, courierId, type: MISSED_EVENT, actor: 'SYSTEM', meta: { entryId } },
     });
     await this.softWarn(tenantId, courierId, 'NO_SHOW', now);
+    await this.coreMissedAlert(tenantId, courierId, now).catch((e) =>
+      this.logger.warn(`Тревога по основному не ушла: ${e instanceof Error ? e.message : e}`),
+    );
+  }
+
+  /**
+   * «Основной», который пропускает свои смены (Дом, 16.12.2026): два
+   * пропуска за 14 дней — в группу админов с кнопками «В архив», «Снять
+   * основного», «Оставить». Не чаще раза в неделю на курьера.
+   */
+  async coreMissedAlert(tenantId: string, courierId: string, now = new Date()) {
+    const courier = await this.prisma.courier.findFirst({
+      where: { id: courierId, tenantId, status: 'ACTIVE', isCore: true },
+      select: { id: true, fullName: true, phone: true },
+    });
+    if (!courier) return false;
+    const missed = await this.prisma.deliveryTaskEvent.findMany({
+      where: { tenantId, courierId, type: MISSED_EVENT, at: { gte: new Date(now.getTime() - 14 * 86_400_000) } },
+      select: { at: true },
+      orderBy: { at: 'asc' },
+    });
+    if (missed.length < CORE_MISSED_LIMIT) return false;
+    const told = await this.prisma.deliveryTaskEvent.findFirst({
+      where: { tenantId, courierId, type: CORE_ALERT_EVENT, at: { gte: new Date(now.getTime() - 7 * 86_400_000) } },
+      select: { id: true },
+    });
+    if (told) return false;
+    const chat = await this.telegram.adminChatId(tenantId);
+    if (!chat) return false;
+    const { timezone } = await this.tz(tenantId);
+    const last = await this.prisma.courierShift.findFirst({ where: { courierId }, orderBy: { startedAt: 'desc' }, select: { startedAt: true } });
+    const d = (x: Date) => x.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', timeZone: timezone });
+    await this.prisma.deliveryTaskEvent.create({ data: { tenantId, courierId, type: CORE_ALERT_EVENT, actor: 'SYSTEM' } });
+    await this.telegram.call(tenantId, 'sendMessage', {
+      chat_id: chat,
+      topic: 'couriers',
+      parse_mode: 'HTML',
+      text:
+        `⚠️ <b>${esc(courier.fullName)}</b> отмечен основным, но пропустил смены по графику: ` +
+        `${missed.length} за 14 дней (${missed.map((m) => d(m.at)).join(', ')}). ` +
+        `Последняя смена: ${last ? d(last.startedAt) : 'не было'}.` +
+        (courier.phone ? `\nТелефон: ${esc(courier.phone)}` : '') +
+        '\nЕго обычная неделя ставит его в график — и система думает, что курьер есть.',
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: '🗄 В архив', callback_data: `act:arc:${courier.id}` },
+            { text: 'Снять «основной»', callback_data: `act:unc:${courier.id}` },
+          ],
+          [{ text: 'Оставить', callback_data: `act:keep:${courier.id}` }],
+        ],
+      },
+    });
+    return true;
   }
 
   /** «Еду» / «Сегодня не смогу» на вопрос после опоздания */
