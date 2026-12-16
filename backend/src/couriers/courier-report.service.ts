@@ -4,6 +4,7 @@ import { distanceKm } from './batching';
 import { PrismaService } from '../prisma/prisma.service';
 import { shortName } from './names';
 import { orderOf } from './task-order';
+import { buildWoltReport } from '../wolt-drive/wolt-drive.stats';
 
 /**
  * Отчёт по доставкам курьерского модуля (ТЗ §14).
@@ -300,7 +301,7 @@ export class CourierReportService {
   ) {}
 
   async report(tenantId: string, from: Date, to: Date) {
-    const [tasks, shifts, events, payouts] = await Promise.all([
+    const [tasks, shifts, events, payouts, wolt] = await Promise.all([
       this.prisma.deliveryTask.findMany({
         where: {
           tenantId,
@@ -328,6 +329,10 @@ export class CourierReportService {
       this.prisma.courierPayoutLine.findMany({
         where: { tenantId, createdAt: { gte: from, lt: to } },
         select: { courierId: true, amount: true },
+      }),
+      this.prisma.woltDriveDelivery.findMany({
+        where: { tenantId, calledAt: { gte: from, lt: to } },
+        include: { order: { select: { number: true, createdAt: true, scheduledAt: true } } },
       }),
     ]);
 
@@ -363,7 +368,35 @@ export class CourierReportService {
       events,
       payouts,
     });
-    return { ...built, summary: { ...built.summary, gps } };
+    // Wolt против наших в те же часы (Дом, 16.12.2026)
+    const woltReport = buildWoltReport(
+      wolt.map((w) => ({
+        orderNumber: w.order.number,
+        orderCreatedAt: w.order.createdAt,
+        scheduled: !!w.order.scheduledAt,
+        status: w.status,
+        requestedBy: w.requestedBy,
+        priceMinor: w.quoteCurrency === 'KZT' ? w.quotePriceAmount : 0,
+        pickupEtaMinutes: w.pickupEtaMinutes,
+        dropoffEtaMinutes: w.dropoffEtaMinutes,
+        calledAt: w.calledAt,
+        courierArrivedAt: w.courierArrivedAt,
+        pickedUpAt: w.pickedUpAt,
+        dropoffArrivedAt: w.dropoffArrivedAt,
+        deliveredAt: w.deliveredAt,
+      })),
+      tasks
+        .filter((t) => t.kind === 'DELIVERY' && t.status === 'DELIVERED')
+        .map((t) => ({
+          orderAt: orderOf(t).createdAt,
+          scheduled: !!orderOf(t).scheduledAt,
+          readyAt: t.readyAt,
+          pickedUpAt: t.pickedUpAt,
+          deliveredAt: t.deliveredAt,
+          marked: t.pickupMethod === 'DISPATCH' || t.handoffMethod === 'DISPATCH',
+        })),
+    );
+    return { ...built, summary: { ...built.summary, gps }, wolt: woltReport };
   }
 
   /**

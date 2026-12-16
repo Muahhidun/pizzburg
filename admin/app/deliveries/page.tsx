@@ -86,6 +86,8 @@ type Report = {
     hours: number;
     earned: number;
   }[];
+  /** Резервный курьер Wolt против наших в те же часы */
+  wolt?: WoltReport;
   list: {
     id: string;
     number: string;
@@ -106,6 +108,49 @@ type Report = {
     onWay: number | null;
     total: number | null;
   }[];
+};
+
+type OurStages = { count: number; toPickup: Stat; onWay: Stat; total: Stat };
+
+type WoltReport = {
+  called: number;
+  delivered: number;
+  cancelled: number;
+  noShow: number;
+  inProgress: number;
+  sharePct: number | null;
+  spentTenge: number;
+  avgPriceTenge: number | null;
+  arrive: Stat;
+  waitAtUs: Stat;
+  toPickup: Stat;
+  onWay: Stat;
+  fromCall: Stat;
+  total: Stat;
+  late: number;
+  lateAvg: number | null;
+  oursSameHours: OurStages;
+  oursAll: OurStages;
+  list: {
+    number: number;
+    status: string;
+    requestedBy: string | null;
+    priceTenge: number;
+    calledAt: string | null;
+    arrive: number | null;
+    waitAtUs: number | null;
+    onWay: number | null;
+    fromCall: number | null;
+    promised: number | null;
+    total: number | null;
+  }[];
+};
+
+const WOLT_STATUS: Record<string, string> = {
+  DELIVERED: 'доставил',
+  CUSTOMER_NO_SHOW: 'клиент не вышел',
+  REJECTED: 'отменён',
+  CANCELLED: 'отменён',
 };
 
 const STATUS: Record<string, string> = {
@@ -232,6 +277,8 @@ export default function DeliveriesReportPage() {
               <Stage label="В пути" sub="от «Поехали» до «Доставлен»" stat={s.onWay} />
             </div>
           </section>
+
+          {report.wolt && report.wolt.called > 0 && <WoltSection w={report.wolt} />}
 
           {s.gps && s.gps.delivered > 0 && (
             <section className="mt-5 rounded-xl border border-black/10 p-4 dark:border-white/10">
@@ -485,6 +532,97 @@ export default function DeliveriesReportPage() {
         </>
       )}
     </main>
+  );
+}
+
+/**
+ * Wolt — резерв на часы пик (Дом, 16.12.2026). Смысл есть, только если он
+ * быстрее, чем дождаться своего курьера. Поэтому рядом — наши в те же часы:
+ * «вызов → забрал» у Wolt против «Готов → Поехали» у наших.
+ */
+function WoltSection({ w }: { w: WoltReport }) {
+  const cmp = (wolt: number | null, ours: number | null) =>
+    wolt === null || ours === null ? '' : wolt < ours ? 'text-green-700 dark:text-green-400' : wolt > ours ? 'text-red-600' : '';
+  const rows: { label: string; sub: string; wolt: Stat; ours: Stat; oursAll: Stat }[] = [
+    { label: 'До «забрал»', sub: 'Wolt: от вызова · наши: от «Готов»', wolt: w.toPickup, ours: w.oursSameHours.toPickup, oursAll: w.oursAll.toPickup },
+    { label: 'В пути', sub: '«забрал» → «доставил»', wolt: w.onWay, ours: w.oursSameHours.onWay, oursAll: w.oursAll.onWay },
+    { label: 'Клиент ждал всего', sub: 'от заказа до «доставил»', wolt: w.total, ours: w.oursSameHours.total, oursAll: w.oursAll.total },
+  ];
+  return (
+    <section className="mt-5 rounded-xl border border-black/10 p-4 dark:border-white/10">
+      <h2 className="font-semibold">Wolt Drive — резервный курьер</h2>
+      <p className="text-sm text-neutral-500">
+        Вызовов {w.called}
+        {w.sharePct !== null && ` · ${w.sharePct}% всех доставок`} · доставил {w.delivered}
+        {w.cancelled > 0 && ` · отменено ${w.cancelled}`}
+        {w.noShow > 0 && ` · клиент не вышел ${w.noShow}`}
+        {w.inProgress > 0 && ` · в работе ${w.inProgress}`} · потрачено {formatTenge(w.spentTenge)}
+        {w.avgPriceTenge !== null && ` (в среднем ${formatTenge(w.avgPriceTenge)})`}
+      </p>
+      <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-4">
+        <Stage label="Подача" sub="вызов → курьер у нас" stat={w.arrive} />
+        <Stage label="Ждал у нас" sub="курьер у нас → забрал" stat={w.waitAtUs} />
+        <Stage label="В пути" sub="забрал → доставил" stat={w.onWay} />
+        <Stage label="От вызова" sub="вызов → доставил" stat={w.fromCall} />
+      </div>
+      {w.lateAvg !== null && (
+        <p className="mt-2 text-sm text-neutral-500">
+          Против своего обещания: опоздал больше чем на 5 мин — {w.late} из {w.delivered}; в среднем{' '}
+          {w.lateAvg > 0 ? `позже на ${Math.round(w.lateAvg)} мин` : `раньше на ${Math.round(-w.lateAvg)} мин`}
+        </p>
+      )}
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-left text-neutral-500">
+            <tr>
+              <th className="py-1 pr-3 font-normal">Медиана</th>
+              <th className="py-1 pr-3 font-normal">Wolt</th>
+              <th className="py-1 pr-3 font-normal">Наши в те же часы ({w.oursSameHours.count})</th>
+              <th className="py-1 font-normal">Наши за период ({w.oursAll.count})</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.label} className="border-t border-black/5 dark:border-white/10">
+                <td className="py-1.5 pr-3">{r.label}<div className="text-xs text-neutral-400">{r.sub}</div></td>
+                <td className={`py-1.5 pr-3 font-medium ${cmp(r.wolt.median, r.ours.median)}`}>{mins(r.wolt.median)}</td>
+                <td className="py-1.5 pr-3">{mins(r.ours.median)}</td>
+                <td className="py-1.5">{mins(r.oursAll.median)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="mt-1 text-xs text-neutral-400">Зелёный — Wolt быстрее наших в те же часы, красный — медленнее.</p>
+      </div>
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="text-left text-neutral-500">
+            <tr>
+              {['Заказ', 'Вызов', 'Кто', 'Цена', 'Подача', 'Ждал', 'В пути', 'От вызова', 'Обещали', 'Всего', 'Итог'].map((h) => (
+                <th key={h} className="py-1 pr-3 font-normal">{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {w.list.map((d) => (
+              <tr key={`${d.number}-${d.calledAt}`} className="border-t border-black/5 dark:border-white/10">
+                <td className="py-1.5 pr-3">№{d.number}</td>
+                <td className="py-1.5 pr-3">{clock(d.calledAt)}</td>
+                <td className="py-1.5 pr-3">{d.requestedBy ?? '—'}</td>
+                <td className="py-1.5 pr-3">{formatTenge(d.priceTenge)}</td>
+                <td className="py-1.5 pr-3">{mins(d.arrive)}</td>
+                <td className="py-1.5 pr-3">{mins(d.waitAtUs)}</td>
+                <td className="py-1.5 pr-3">{mins(d.onWay)}</td>
+                <td className={`py-1.5 pr-3 ${d.fromCall !== null && d.promised !== null && d.fromCall > d.promised + 5 ? 'text-red-600' : ''}`}>{mins(d.fromCall)}</td>
+                <td className="py-1.5 pr-3">{mins(d.promised)}</td>
+                <td className="py-1.5 pr-3">{mins(d.total)}</td>
+                <td className="py-1.5">{WOLT_STATUS[d.status] ?? 'в работе'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }
 

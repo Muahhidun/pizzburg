@@ -866,6 +866,12 @@ model WoltDriveDelivery {
   dropoffEtaMin          DateTime?
   dropoffEtaMax          DateTime?
   deliveredAt            DateTime?
+  /// Время для аналитики Wolt против наших курьеров (16.12.2026):
+  /// вызов, курьер у нас, забрал, у клиента. Первое событие каждого вида.
+  calledAt               DateTime?
+  courierArrivedAt       DateTime?
+  pickedUpAt             DateTime?
+  dropoffArrivedAt       DateTime?
   courierVehicleType     String?
   handshakePin           String?
   requestedBy            String?
@@ -876,6 +882,7 @@ model WoltDriveDelivery {
   webhookEvents          WoltDriveWebhookEvent[]
 
   @@index([tenantId, status])
+  @@index([tenantId, calledAt])
 }
 
 /// Идемпотентный журнал подписанных webhook-событий Wolt. Полный payload

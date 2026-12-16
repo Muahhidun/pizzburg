@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
   NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -9,6 +10,7 @@ import {
 import { randomBytes } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { TelegramService } from '../telegram/telegram.service';
 import {
   WoltDriveApiError,
   WoltDriveConfig,
@@ -23,6 +25,12 @@ import {
   verifyWoltWebhookToken,
   WoltWebhookPayload,
 } from './wolt-drive.webhook';
+import {
+  WOLT_FINAL_STATUSES,
+  woltCalledMessage,
+  woltFinishedMessage,
+  woltTimelineUpdate,
+} from './wolt-drive.stats';
 
 type WoltOrder = Prisma.OrderGetPayload<{
   include: { customer: true; tenant: true; venue: true };
@@ -104,16 +112,12 @@ export function woltDropoffComment(address: Address, orderComment: string) {
 }
 
 /**
- * Wolt требует в каждом SMS метку {TRACKING_LINK} и подставляет на её
- * место ссылку отслеживания; без метки вызов падает с 422 (15.12.2026,
- * заказ №1600). Проверено на тестовом API Wolt 16.12.2026.
+ * SMS клиенту от Wolt не заказываем (Дом, 16.12.2026): клиент заказал у
+ * нас, и SMS «Wolt доставит ваш заказ» его запутает. Без поля
+ * `sms_notifications` Wolt SMS не шлёт (проверено на тестовом API:
+ * `tracking_sms: null`). Если когда-нибудь включим — в каждом тексте
+ * обязательна метка {TRACKING_LINK}, иначе 422 (заказ №1600, 15.12).
  */
-export function woltSmsNotifications(tenantName: string) {
-  return {
-    received: `${tenantName}: курьер Wolt назначается. Отслеживание: {TRACKING_LINK}`,
-    picked_up: `${tenantName}: курьер забрал заказ. Отслеживание: {TRACKING_LINK}`,
-  };
-}
 
 /**
  * Wolt точно отклонил заявку (ошибка в данных, 4xx кроме 429): доставка
@@ -135,6 +139,7 @@ export class WoltDriveService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly provider: WoltDriveProvider,
+    @Optional() private readonly telegram?: TelegramService,
   ) {}
 
   async publicSettings(tenantId: string) {
@@ -397,7 +402,6 @@ export class WoltDriveService {
       ...(Object.keys(customerSupport).length ? { customer_support: customerSupport } : {}),
       merchant_order_reference_id: `${order.tenant.slug}:${order.id}`,
       order_number: String(order.number).slice(-5),
-      sms_notifications: woltSmsNotifications(order.tenant.name),
       ...(order.paymentMethod === 'CASH'
         ? {
             cash: {
@@ -422,10 +426,12 @@ export class WoltDriveService {
           trackingUrl: created.tracking?.url ?? null,
           quotePriceAmount: created.price?.amount ?? quoted.quotePriceAmount,
           quoteCurrency: created.price?.currency ?? quoted.quoteCurrency,
+          calledAt: new Date(),
           errorCode: null,
           errorMessage: null,
         },
       });
+      await this.notifyCalled(order, delivery, actorName);
       return this.present(delivery);
     } catch (error) {
       const apiError = error instanceof WoltDriveApiError ? error : null;
@@ -544,6 +550,7 @@ export class WoltDriveService {
       merchantReference,
     );
 
+    let finished = false;
     try {
       await this.prisma.$transaction(async (tx) => {
         await tx.woltDriveWebhookEvent.create({
@@ -561,6 +568,9 @@ export class WoltDriveService {
         if (!delivery) return;
 
         const nextStatus = nextWoltDeliveryStatus(delivery.status, payload.type);
+        finished =
+          WOLT_FINAL_STATUSES.includes(nextStatus) && !WOLT_FINAL_STATUSES.includes(delivery.status);
+        const timeline = woltTimelineUpdate(delivery, payload.type, dispatchedAt);
         const pickupEta = this.webhookDate(payload.details.pickup?.eta);
         const dropoffEtaMin = this.webhookDate(payload.details.dropoff?.eta?.min);
         const dropoffEtaMax = this.webhookDate(payload.details.dropoff?.eta?.max);
@@ -569,6 +579,7 @@ export class WoltDriveService {
           where: { id: delivery.id },
           data: {
             status: nextStatus,
+            ...timeline,
             ...(pickupEta ? { pickupEta } : {}),
             ...(dropoffEtaMin ? { dropoffEtaMin } : {}),
             ...(dropoffEtaMax ? { dropoffEtaMax } : {}),
@@ -588,12 +599,85 @@ export class WoltDriveService {
           },
         });
       });
+      if (finished && delivery) await this.notifyFinished(delivery.id);
       return { received: true, duplicate: false };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         return { received: true, duplicate: true };
       }
       throw error;
+    }
+  }
+
+  /**
+   * Каждый вызов — в группу администраторов, тема «Отчёты и действия
+   * кассиров» (Дом, 16.12.2026): Wolt — платный резерв, и владелец должен
+   * видеть, как часто к нему прибегают. Сбой Телеграма вызов не ломает.
+   */
+  private async notifyCalled(
+    order: WoltOrder,
+    delivery: { quotePriceAmount: number; pickupEtaMinutes: number | null; dropoffEtaMinutes: number | null },
+    actorName: string,
+  ) {
+    if (!this.telegram) return;
+    try {
+      const dayStart = new Date();
+      dayStart.setHours(0, 0, 0, 0);
+      const [wolt, deliveries] = await Promise.all([
+        this.prisma.woltDriveDelivery.count({
+          where: { tenantId: order.tenantId, calledAt: { gte: dayStart } },
+        }),
+        this.prisma.order.count({
+          where: {
+            tenantId: order.tenantId,
+            type: 'DELIVERY',
+            status: { not: 'CANCELLED' },
+            createdAt: { gte: dayStart },
+          },
+        }),
+      ]);
+      await this.telegram.notify(
+        order.tenantId,
+        woltCalledMessage({
+          orderNumber: order.number,
+          orderTotal: order.total,
+          actorName,
+          priceMinor: delivery.quotePriceAmount,
+          limitTenge: woltDeliveryPriceLimitTenge(order.total),
+          pickupEtaMinutes: delivery.pickupEtaMinutes,
+          dropoffEtaMinutes: delivery.dropoffEtaMinutes,
+          today: { wolt, deliveries },
+        }),
+        'reports',
+      );
+    } catch (error) {
+      this.logger.warn(`Сообщение о вызове Wolt не ушло: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+
+  /** Итог доставки Wolt с фактическим временем этапов — туда же. */
+  private async notifyFinished(deliveryId: string) {
+    if (!this.telegram) return;
+    try {
+      const d = await this.prisma.woltDriveDelivery.findUnique({
+        where: { id: deliveryId },
+        include: { order: { select: { number: true, createdAt: true } } },
+      });
+      if (!d) return;
+      await this.telegram.notify(
+        d.tenantId,
+        woltFinishedMessage({
+          orderNumber: d.order.number,
+          status: d.status,
+          orderCreatedAt: d.order.createdAt,
+          timeline: d,
+          pickupEtaMinutes: d.pickupEtaMinutes,
+          dropoffEtaMinutes: d.dropoffEtaMinutes,
+        }),
+        'reports',
+      );
+    } catch (error) {
+      this.logger.warn(`Итог доставки Wolt не ушёл: ${error instanceof Error ? error.message : error}`);
     }
   }
 

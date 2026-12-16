@@ -16,7 +16,6 @@ import {
   woltDeliveryPriceLimitTenge,
   woltDropoffComment,
   woltRejectedForSure,
-  woltSmsNotifications,
   woltStreet,
 } from '../src/wolt-drive/wolt-drive.service';
 import {
@@ -172,12 +171,6 @@ test('ошибка проверки полей Wolt читается по-рус
   assert.equal(woltErrorMessage({ reason: 'Dropoff location is outside of the delivery area' }, 400), 'Dropoff location is outside of the delivery area');
   assert.equal(woltErrorMessage({ detail: 'Not found' }, 404), 'Not found');
   assert.equal(woltErrorMessage({}, 502), 'HTTP 502');
-});
-
-test('оба SMS Wolt содержат обязательную метку {TRACKING_LINK}', () => {
-  const sms = woltSmsNotifications('PizzBurg');
-  assert.match(sms.received, /^PizzBurg: .*\{TRACKING_LINK\}$/);
-  assert.match(sms.picked_up, /^PizzBurg: .*\{TRACKING_LINK\}$/);
 });
 
 test('повтор разрешён только при точном отказе Wolt, не при таймауте', () => {
