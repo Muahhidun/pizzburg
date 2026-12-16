@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -102,8 +103,35 @@ export function woltDropoffComment(address: Address, orderComment: string) {
   return parts.join('; ').slice(0, 500);
 }
 
+/**
+ * Wolt требует в каждом SMS метку {TRACKING_LINK} и подставляет на её
+ * место ссылку отслеживания; без метки вызов падает с 422 (15.12.2026,
+ * заказ №1600). Проверено на тестовом API Wolt 16.12.2026.
+ */
+export function woltSmsNotifications(tenantName: string) {
+  return {
+    received: `${tenantName}: курьер Wolt назначается. Отслеживание: {TRACKING_LINK}`,
+    picked_up: `${tenantName}: курьер забрал заказ. Отслеживание: {TRACKING_LINK}`,
+  };
+}
+
+/**
+ * Wolt точно отклонил заявку (ошибка в данных, 4xx кроме 429): доставка
+ * не создана, после исправления можно рассчитать заново. Таймаут и 5xx
+ * остаются неопределёнными — там заказ мог успеть создаться.
+ */
+export function woltRejectedForSure(error: unknown) {
+  return (
+    error instanceof WoltDriveApiError &&
+    !error.retryable &&
+    error.status >= 400 &&
+    error.status < 500
+  );
+}
+
 @Injectable()
 export class WoltDriveService {
+  private readonly logger = new Logger(WoltDriveService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly provider: WoltDriveProvider,
@@ -369,11 +397,7 @@ export class WoltDriveService {
       ...(Object.keys(customerSupport).length ? { customer_support: customerSupport } : {}),
       merchant_order_reference_id: `${order.tenant.slug}:${order.id}`,
       order_number: String(order.number).slice(-5),
-      sms_notifications: {
-        // Wolt сам добавляет tracking URL к запрошенному SMS.
-        received: `${order.tenant.name}: курьер Wolt назначается.`,
-        picked_up: `${order.tenant.name}: курьер забрал заказ.`,
-      },
+      sms_notifications: woltSmsNotifications(order.tenant.name),
       ...(order.paymentMethod === 'CASH'
         ? {
             cash: {
@@ -405,10 +429,15 @@ export class WoltDriveService {
       return this.present(delivery);
     } catch (error) {
       const apiError = error instanceof WoltDriveApiError ? error : null;
+      this.logger.warn(
+        `Wolt Drive отклонил вызов заказа №${order.number}: ` +
+          `${apiError?.status ?? '—'} ${apiError?.code ?? 'UNKNOWN'} ` +
+          `${error instanceof Error ? error.message : String(error)}`,
+      );
       await this.prisma.woltDriveDelivery.update({
         where: { id: quoted.id },
         data: {
-          status: 'ERROR',
+          status: woltRejectedForSure(error) ? 'FAILED' : 'ERROR',
           errorCode: apiError?.code ?? 'UNKNOWN',
           errorMessage: error instanceof Error ? error.message.slice(0, 500) : 'Неизвестная ошибка',
         },

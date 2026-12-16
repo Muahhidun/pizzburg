@@ -2,17 +2,21 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
 import {
+  WoltDriveApiError,
   WoltDriveConfig,
   WoltDriveProviderCore,
   WoltDriveTransport,
   assertWoltBaseUrl,
   woltBaseUrl,
+  woltErrorMessage,
 } from '../src/wolt-drive/wolt-drive.provider';
 import {
   assertWoltQuoteWithinLimit,
   tengeToMinor,
   woltDeliveryPriceLimitTenge,
   woltDropoffComment,
+  woltRejectedForSure,
+  woltSmsNotifications,
   woltStreet,
 } from '../src/wolt-drive/wolt-drive.service';
 import {
@@ -148,4 +152,39 @@ test('запоздалый webhook не откатывает статус дос
   assert.equal(nextWoltDeliveryStatus('PICKED_UP', 'order.received'), 'PICKED_UP');
   assert.equal(nextWoltDeliveryStatus('PICKED_UP', 'order.dropoff_started'), 'DROPOFF_STARTED');
   assert.equal(nextWoltDeliveryStatus('DELIVERED', 'order.dropoff_completed'), 'DELIVERED');
+});
+
+test('ошибка проверки полей Wolt читается по-русски, а не [object Object]', () => {
+  // Ответ тестового API Wolt 16.12.2026 на SMS без метки ссылки.
+  const payload = {
+    detail: [
+      { type: 'value_error', loc: ['body', 'sms_notifications', 'received'], msg: 'Value error, Missing the required placeholder: TRACKING_LINK in the sms content' },
+      { type: 'value_error', loc: ['body', 'sms_notifications', 'picked_up'], msg: 'Value error, Missing the required placeholder: TRACKING_LINK in the sms content' },
+    ],
+  };
+  const message = woltErrorMessage(payload, 422);
+  assert.ok(!message.includes('[object Object]'));
+  assert.equal(
+    message,
+    'sms_notifications.received: Missing the required placeholder: TRACKING_LINK in the sms content; ' +
+      'sms_notifications.picked_up: Missing the required placeholder: TRACKING_LINK in the sms content',
+  );
+  assert.equal(woltErrorMessage({ reason: 'Dropoff location is outside of the delivery area' }, 400), 'Dropoff location is outside of the delivery area');
+  assert.equal(woltErrorMessage({ detail: 'Not found' }, 404), 'Not found');
+  assert.equal(woltErrorMessage({}, 502), 'HTTP 502');
+});
+
+test('оба SMS Wolt содержат обязательную метку {TRACKING_LINK}', () => {
+  const sms = woltSmsNotifications('PizzBurg');
+  assert.match(sms.received, /^PizzBurg: .*\{TRACKING_LINK\}$/);
+  assert.match(sms.picked_up, /^PizzBurg: .*\{TRACKING_LINK\}$/);
+});
+
+test('повтор разрешён только при точном отказе Wolt, не при таймауте', () => {
+  assert.equal(woltRejectedForSure(new WoltDriveApiError('bad', 422, 'VALIDATION_ERROR')), true);
+  assert.equal(woltRejectedForSure(new WoltDriveApiError('bad', 400)), true);
+  assert.equal(woltRejectedForSure(new WoltDriveApiError('slow', 429)), false);
+  assert.equal(woltRejectedForSure(new WoltDriveApiError('down', 503)), false);
+  assert.equal(woltRejectedForSure(new WoltDriveApiError('timeout', 504, 'TIMEOUT', true)), false);
+  assert.equal(woltRejectedForSure(new Error('boom')), false);
 });

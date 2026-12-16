@@ -99,7 +99,35 @@ export class WoltDriveApiError extends Error {
   }
 }
 
-const TEST_ORIGIN = 'https://daas-public-api.development.dev.woltapi.com';
+/**
+ * Wolt отвечает на ошибки по-разному: `reason`/`message` строкой или,
+ * при ошибке проверки полей (422), `detail` — списком
+ * `{loc: ['body', 'sms_notifications', 'received'], msg: '…'}`.
+ * Раньше список превращался в «[object Object],[object Object]»,
+ * и причина терялась.
+ */
+export function woltErrorMessage(payload: Record<string, unknown>, status: number) {
+  const plain = [payload.reason, payload.message, payload.detail].find(
+    (value) => typeof value === 'string' && value.trim(),
+  );
+  if (plain) return String(plain).trim();
+  if (Array.isArray(payload.detail) && payload.detail.length) {
+    return payload.detail
+      .map((item) => {
+        if (!item || typeof item !== 'object') return String(item);
+        const entry = item as { loc?: unknown; msg?: unknown };
+        const field = Array.isArray(entry.loc)
+          ? entry.loc.filter((part) => part !== 'body').join('.')
+          : '';
+        const msg = String(entry.msg ?? 'неверное значение').replace(/^Value error,\s*/i, '');
+        return field ? `${field}: ${msg}` : msg;
+      })
+      .join('; ');
+  }
+  return `HTTP ${status}`;
+}
+
+const TEST_ORIGIN ='https://daas-public-api.development.dev.woltapi.com';
 const PRODUCTION_ORIGIN = 'https://daas-public-api.wolt.com';
 
 export function woltBaseUrl(mode: WoltDriveMode) {
@@ -135,8 +163,12 @@ export class FetchWoltDriveTransport implements WoltDriveTransport {
       });
       const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
       if (!response.ok) {
-        const message = String(payload.reason ?? payload.message ?? payload.detail ?? `HTTP ${response.status}`);
-        const code = payload.error_code ? String(payload.error_code) : undefined;
+        const message = woltErrorMessage(payload, response.status);
+        const code = payload.error_code
+          ? String(payload.error_code)
+          : Array.isArray(payload.detail)
+            ? 'VALIDATION_ERROR'
+            : undefined;
         throw new WoltDriveApiError(message, response.status, code);
       }
       return payload as T;

@@ -440,6 +440,7 @@ const WOLT_STATUS_RU: Record<string, string> = {
   CANCELLED: 'Отменено',
   REJECTED: 'Отменено',
   ERROR: 'Нужна ручная проверка',
+  FAILED: 'Wolt не принял заявку',
 };
 
 /**
@@ -543,14 +544,16 @@ function WoltDriveDialog({ order, onClose }: { order: CashierOrder; onClose: () 
       </div>}
 
       {delivery && <div className="mt-4 rounded-xl bg-black/[.04] p-3 text-sm dark:bg-white/[.06]">
-        <div className="flex justify-between gap-3"><b>{WOLT_STATUS_RU[delivery.status] ?? delivery.status}</b><b>{formatTenge(delivery.quotePriceAmount / 100)}</b></div>
+        <div className="flex justify-between gap-3"><b>{WOLT_STATUS_RU[delivery.status] ?? delivery.status}</b><b>{formatTenge(Math.round(delivery.quotePriceAmount / 100))}</b></div>
         <p className="mt-1 text-neutral-500">Подача: {delivery.pickupEtaMinutes ?? '—'} мин · до клиента: {delivery.dropoffEtaMinutes ?? '—'} мин · пакетов: {delivery.bagCount}</p>
         {delivery.courierVehicleType && <p className="mt-1 text-neutral-500">Транспорт курьера: {delivery.courierVehicleType}</p>}
         {delivery.handshakePin && <p className="mt-1 font-medium text-amber-700 dark:text-amber-300">Код передачи заказа: {delivery.handshakePin}</p>}
         {!called && <p className="mt-1 text-xs text-neutral-400">Расчёт действует до {new Date(delivery.promiseValidUntil).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</p>}
         {!called && !quoteWithinLimit && <p className="mt-2 font-medium text-red-600">Вызов заблокирован: для заказа на {formatTenge(order.total)} лимит доставки — {formatTenge(maxDeliveryPriceTenge)}.</p>}
         {delivery.trackingUrl && <a href={delivery.trackingUrl} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sky-600 underline">Открыть отслеживание</a>}
-        {delivery.errorMessage && <p className="mt-2 text-red-600">{delivery.errorMessage}. Сначала проверьте заказ в Wolt, не нажимайте повторно.</p>}
+        {delivery.errorMessage && <p className="mt-2 text-red-600">{delivery.status === 'FAILED'
+          ? <>{delivery.errorMessage}. Курьер не вызван, денег не списано — можно рассчитать заново.</>
+          : <>{delivery.errorMessage}. Сначала проверьте заказ в Wolt, не нажимайте повторно.</>}</p>}
       </div>}
       {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
 
