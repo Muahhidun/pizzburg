@@ -8,6 +8,7 @@ import { AUTO_WHO, CourierScheduleService, hoursLabel, LIVE_WHO } from './courie
 import { shortName } from './names';
 import { orderClockStart } from './courier-alerts.service';
 import { orderOf } from './task-order';
+import { notHandedToWolt } from './wolt-handoff';
 
 
 /**
@@ -179,6 +180,8 @@ export class CourierLiveCallService implements OnModuleInit {
             kind: { in: ['DELIVERY', 'EXTRA_TRIP'] },
             status: { in: ['NEW', 'READY'] },
             createdAt: { gt: new Date(now.getTime() - 12 * 60 * 60_000) },
+            // Отдан Wolt — нашего курьера ради него не зовём
+            ...notHandedToWolt,
           },
           include: { order: { select: { number: true, createdAt: true, scheduledAt: true } } },
         }),

@@ -16,6 +16,10 @@ import { shortName } from './names';
 import { localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { deadlineAt, externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
 import { completeDelivery } from './delivery-completion';
+import { WOLT_FLAG } from './wolt-handoff';
+
+/** Отдан курьеру Wolt (flags есть у каждой плитки; у старых подмен в тестах — нет) */
+const isWolt = (t: { flags?: string[] | null }) => (t.flags ?? []).includes(WOLT_FLAG);
 import { CourierAlertsService } from './courier-alerts.service';
 import { CustomerNoticesService } from './customer-notices.service';
 import { paymentLine } from './assignment.service';
@@ -123,7 +127,10 @@ export class DispatchBoardService implements OnModuleInit {
         await tx.$queryRaw`SELECT id FROM "Order" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`;
         const fresh = await tx.order.findMany({
           where: { ...eligible, id: { in: ids } },
-          select: { id: true, tenantId: true, type: true, paymentMethod: true, total: true, status: true },
+          select: {
+            id: true, tenantId: true, type: true, paymentMethod: true, total: true, status: true,
+            woltDriveDelivery: { select: { woltOrderReferenceId: true, status: true } },
+          },
         });
         const result = await tx.deliveryTask.createMany({
           data: fresh.map((o) => ({
@@ -134,6 +141,12 @@ export class DispatchBoardService implements OnModuleInit {
             ...(o.status === 'READY' ? { status: 'READY', readyAt: now } : {}),
             cashToCollect: o.type === 'DELIVERY' && o.paymentMethod === 'CASH' ? o.total : 0,
             needsTerminal: o.type === 'DELIVERY' && o.paymentMethod === 'CARD_ON_DELIVERY',
+            // Предзаказ отдали Wolt раньше, чем он вышел на раздачу
+            ...(o.type === 'DELIVERY' &&
+            o.woltDriveDelivery?.woltOrderReferenceId &&
+            !['DELIVERED', 'CUSTOMER_NO_SHOW', 'REJECTED', 'CANCELLED'].includes(o.woltDriveDelivery.status)
+              ? { flags: [WOLT_FLAG] }
+              : {}),
           })),
           skipDuplicates: true,
         });
@@ -360,7 +373,9 @@ export class DispatchBoardService implements OnModuleInit {
         cash: t.cashToCollect,
         needsTerminal: t.needsTerminal,
         extraReason: t.extraReason,
-        alert: taskAlert(t, alertCtx, cfg, now),
+        // Отдан Wolt: пакет отдают курьеру Wolt, наш за ним не придёт
+        wolt: isWolt(raw),
+        alert: isWolt(raw) ? null : taskAlert(t, alertCtx, cfg, now),
         // Напитки готовит другая касса и приносит на раздачу: видно, приняла
         // ли она заказ, чтобы не нажать «Готов» без них
         drinks:
@@ -389,8 +404,9 @@ export class DispatchBoardService implements OnModuleInit {
           cancellable:
             (raw.source === 'POSTER' || raw.kind === 'EXTRA_TRIP') && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
           // Ручные статусы — когда у планшета пропадала связь
-          canMarkPickedUp: raw.kind !== 'PICKUP' && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
-          canMarkDelivered: raw.kind !== 'PICKUP' && ACTIVE.includes(raw.status),
+          canMarkPickedUp:
+            raw.kind !== 'PICKUP' && !isWolt(raw) && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
+          canMarkDelivered: raw.kind !== 'PICKUP' && !isWolt(raw) && ACTIVE.includes(raw.status),
           courierId: raw.courierId,
         },
         // У довоза свой «состав» — причина; весь заказ на плитке путал бы
@@ -588,6 +604,9 @@ export class DispatchBoardService implements OnModuleInit {
   async markPickedUp(device: DispatchDeviceValue, taskId: string, shiftId: string) {
     const task = await this.ownTask(device, taskId);
     if (task.kind === 'PICKUP') throw new BadRequestException('Это самовывоз: «Выдан клиенту»');
+    if (isWolt(task)) {
+      throw new BadRequestException('Заказ отдан курьеру Wolt: отдайте пакет ему, наш курьер его не везёт');
+    }
     const shift = await this.venueShift(device, shiftId);
     if (task.status === 'PICKED_UP' && task.courierId === shift.courierId) return { status: task.status };
     if (!['NEW', 'READY', 'ASSIGNED'].includes(task.status)) {
@@ -676,6 +695,9 @@ export class DispatchBoardService implements OnModuleInit {
     const task = await this.ownTask(device, taskId);
     if (task.kind === 'PICKUP') throw new BadRequestException('Это самовывоз: «Выдан клиенту»');
     if (task.status === 'DELIVERED') return { status: task.status };
+    if (isWolt(task)) {
+      throw new BadRequestException('Заказ везёт курьер Wolt: «Доставлен» отметит сам Wolt');
+    }
     if (!['NEW', 'READY', 'ASSIGNED', 'PICKED_UP'].includes(task.status)) {
       throw new BadRequestException('Заказ уже закрыт');
     }

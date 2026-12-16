@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { adminBaseUrl, esc, TelegramService } from '../telegram/telegram.service';
 import { pickHolder, Point, routeOrder, RoutePlan, secondNow, streetHouseOf } from './batching';
 import { courierSettings, CourierSettings, queueOrderBy } from './courier-settings';
+import { notHandedToWolt } from './wolt-handoff';
 import { byLateness, deadlineAt, externalOf, externalPaymentLine, orderedAt, orderOf, OurOrder } from './task-order';
 
 /**
@@ -92,6 +93,8 @@ export class AssignmentService {
           status: 'READY',
           courierId: null,
           kind: { in: ['DELIVERY', 'EXTRA_TRIP'] },
+          // Заказ отдан Wolt — наш курьер за ним не идёт
+          ...notHandedToWolt,
         },
         include: { order: ORDER_TIMES },
       });
@@ -170,7 +173,7 @@ export class AssignmentService {
 
     const ready = byLateness(
       await this.prisma.deliveryTask.findMany({
-        where: { venueId, status: 'READY', courierId: null, kind: 'DELIVERY' },
+        where: { venueId, status: 'READY', courierId: null, kind: 'DELIVERY', ...notHandedToWolt },
         include: { order: ORDER_TIMES },
       }),
       cfg.deliveryTargetMin,

@@ -11,6 +11,13 @@ import { randomBytes } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TelegramService } from '../telegram/telegram.service';
+import { OrdersService } from '../orders/orders.service';
+import {
+  handTaskToWolt,
+  releaseTaskFromWolt,
+  woltHandoffBlockFor,
+  woltTookTask,
+} from '../couriers/wolt-handoff';
 import {
   WoltDriveApiError,
   WoltDriveConfig,
@@ -140,6 +147,7 @@ export class WoltDriveService {
     private readonly prisma: PrismaService,
     private readonly provider: WoltDriveProvider,
     @Optional() private readonly telegram?: TelegramService,
+    @Optional() private readonly orders?: OrdersService,
   ) {}
 
   async publicSettings(tenantId: string) {
@@ -252,6 +260,8 @@ export class WoltDriveService {
       where: { orderId },
     });
     if (existing?.woltOrderReferenceId) return this.present(existing);
+    const busy = await woltHandoffBlockFor(this.prisma, orderId);
+    if (busy) throw new BadRequestException(busy);
     if (existing && ['REQUESTING', 'ERROR'].includes(existing.status)) {
       throw new BadRequestException(
         'Предыдущий вызов Wolt имеет неопределённый результат. Проверьте заказ в Wolt Drive перед повтором',
@@ -354,11 +364,25 @@ export class WoltDriveService {
       order.total,
     );
 
-    const claimed = await this.prisma.woltDriveDelivery.updateMany({
-      where: { id: quoted.id, status: 'QUOTED', woltOrderReferenceId: null },
-      data: { status: 'REQUESTING', requestedBy: actorName },
+    // Сначала снимаем заказ с наших курьеров, потом зовём Wolt: иначе
+    // между вызовом и пометкой заказ успеют назначить нашему (двое за одним)
+    const claim = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.woltDriveDelivery.updateMany({
+        where: { id: quoted.id, status: 'QUOTED', woltOrderReferenceId: null },
+        data: { status: 'REQUESTING', requestedBy: actorName },
+      });
+      if (claimed.count !== 1) return { count: 0, blocked: null as string | null };
+      const blocked = await handTaskToWolt(tx, orderId);
+      if (blocked) {
+        await tx.woltDriveDelivery.update({
+          where: { id: quoted.id },
+          data: { status: 'QUOTED', requestedBy: null },
+        });
+      }
+      return { count: 1, blocked };
     });
-    if (claimed.count !== 1) {
+    if (claim.blocked) throw new BadRequestException(claim.blocked);
+    if (claim.count !== 1) {
       const latest = await this.prisma.woltDriveDelivery.findUniqueOrThrow({
         where: { orderId },
       });
@@ -440,6 +464,10 @@ export class WoltDriveService {
           `${apiError?.status ?? '—'} ${apiError?.code ?? 'UNKNOWN'} ` +
           `${error instanceof Error ? error.message : String(error)}`,
       );
+      // Курьера Wolt нет (или неизвестно) — заказ возвращаем нашим. Если
+      // Wolt всё же создал доставку, первое его событие снова снимет заказ
+      // с наших курьеров, а при конфликте придёт тревога (receiveWebhook).
+      await this.prisma.$transaction((tx) => releaseTaskFromWolt(tx, orderId));
       await this.prisma.woltDriveDelivery.update({
         where: { id: quoted.id },
         data: {
@@ -471,6 +499,7 @@ export class WoltDriveService {
         where: { id: delivery.id },
         data: { status: result.status || 'REJECTED', errorCode: null, errorMessage: null },
       });
+      await this.afterWoltGone(delivery.tenantId, orderId, 'Вызов Wolt отменён');
       return this.present(updated);
     } catch (error) {
       this.rethrow(error);
@@ -551,6 +580,7 @@ export class WoltDriveService {
     );
 
     let finished = false;
+    let conflict: string | null = null;
     try {
       await this.prisma.$transaction(async (tx) => {
         await tx.woltDriveWebhookEvent.create({
@@ -568,6 +598,18 @@ export class WoltDriveService {
         if (!delivery) return;
 
         const nextStatus = nextWoltDeliveryStatus(delivery.status, payload.type);
+        if (payload.type === 'order.picked_up') {
+          await woltTookTask(tx, delivery.orderId, dispatchedAt);
+        } else if (
+          ['REQUESTING', 'ERROR', 'FAILED'].includes(delivery.status) &&
+          !WOLT_FINAL_STATUSES.includes(nextStatus)
+        ) {
+          // Вызов вернул ошибку, а Wolt всё-таки взял заказ: снова снимаем
+          // его с наших курьеров; если уже поздно — тревога владельцу.
+          // Только при неясном исходе: дальше статус уже от Wolt, и
+          // тревога не повторяется на каждом событии.
+          conflict = await handTaskToWolt(tx, delivery.orderId);
+        }
         finished =
           WOLT_FINAL_STATUSES.includes(nextStatus) && !WOLT_FINAL_STATUSES.includes(delivery.status);
         const timeline = woltTimelineUpdate(delivery, payload.type, dispatchedAt);
@@ -580,6 +622,9 @@ export class WoltDriveService {
           data: {
             status: nextStatus,
             ...timeline,
+            // Ответ на вызов потерялся, а доставка у Wolt есть — запоминаем её
+            ...(woltReference && !delivery.woltOrderReferenceId ? { woltOrderReferenceId: woltReference } : {}),
+            ...(!delivery.calledAt ? { calledAt: dispatchedAt } : {}),
             ...(pickupEta ? { pickupEta } : {}),
             ...(dropoffEtaMin ? { dropoffEtaMin } : {}),
             ...(dropoffEtaMax ? { dropoffEtaMax } : {}),
@@ -599,7 +644,7 @@ export class WoltDriveService {
           },
         });
       });
-      if (finished && delivery) await this.notifyFinished(delivery.id);
+      if (delivery) await this.afterWebhook(delivery.id, payload.type, finished, conflict);
       return { received: true, duplicate: false };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -652,6 +697,59 @@ export class WoltDriveService {
       );
     } catch (error) {
       this.logger.warn(`Сообщение о вызове Wolt не ушло: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+
+  /**
+   * Клиенту — те же статусы, что при нашем курьере: «курьер забрал и едет»,
+   * «доставлен» тихо (с кэшбэком). Название Wolt клиент нигде не видит.
+   */
+  private async afterWebhook(deliveryId: string, eventType: string, finished: boolean, conflict: string | null) {
+    const d = await this.prisma.woltDriveDelivery.findUnique({
+      where: { id: deliveryId },
+      include: { order: { select: { number: true } } },
+    });
+    if (!d) return;
+    if (eventType === 'order.picked_up') await this.moveOrder(d.orderId, d.tenantId, 'ON_WAY', true);
+    if (d.status === 'DELIVERED' && finished) await this.moveOrder(d.orderId, d.tenantId, 'DELIVERED', false);
+    if (conflict && this.telegram) {
+      await this.telegram.notify(
+        d.tenantId,
+        `⚠️ <b>Wolt везёт №${d.order.number}, но</b> ${conflict.charAt(0).toLowerCase()}${conflict.slice(1)}. ` +
+          'Проверьте, не поехали ли за заказом двое.',
+        'alerts',
+      );
+    }
+    if (finished) {
+      if (['REJECTED', 'CANCELLED'].includes(d.status) && !d.pickedUpAt) {
+        await this.afterWoltGone(d.tenantId, d.orderId, 'Wolt отменил доставку');
+      }
+      await this.notifyFinished(d.id);
+    }
+  }
+
+  /** Wolt не повезёт: заказ снова у наших курьеров, касса и раздача узнают. */
+  private async afterWoltGone(tenantId: string, orderId: string, why: string) {
+    const released = await this.prisma.$transaction((tx) => releaseTaskFromWolt(tx, orderId));
+    if (!released || !this.telegram) return;
+    const order = await this.prisma.order.findUnique({ where: { id: orderId }, select: { number: true } });
+    await this.telegram.notifyCashier(
+      tenantId,
+      `↩️ ${why} · №${order?.number ?? '—'}: заказ снова в очереди наших курьеров.`,
+      undefined,
+      { topic: 'orders' },
+    );
+  }
+
+  private async moveOrder(orderId: string, tenantId: string, next: 'ON_WAY' | 'DELIVERED', notify: boolean) {
+    if (!this.orders) return;
+    try {
+      const order = await this.prisma.order.findUnique({ where: { id: orderId }, select: { status: true } });
+      if (!order || order.status === 'CANCELLED' || order.status === 'DELIVERED' || order.status === next) return;
+      if (order.status === 'NEW') await this.orders.setStatus(orderId, 'ACCEPTED', tenantId, { notify: false });
+      await this.orders.setStatus(orderId, next, tenantId, { notify });
+    } catch (error) {
+      this.logger.warn(`Статус заказа после события Wolt не сменился: ${error instanceof Error ? error.message : error}`);
     }
   }
 

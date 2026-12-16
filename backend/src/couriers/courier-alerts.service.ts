@@ -7,6 +7,7 @@ import { AssignmentService, courierAppUrl } from './assignment.service';
 import { COURIER_DEFAULTS, CourierSettings, courierSettings } from './courier-settings';
 import { shortName } from './names';
 import { orderOf } from './task-order';
+import { notHandedToWolt } from './wolt-handoff';
 import { distanceKm } from './batching';
 
 /**
@@ -168,6 +169,8 @@ export class CourierAlertsService {
           kind: { in: ['DELIVERY', 'EXTRA_TRIP'] },
           status: { in: ['NEW', 'READY', 'PICKED_UP'] },
           createdAt: { gt: new Date(now.getTime() - 12 * 60 * 60_000) },
+          // Отдан Wolt: «нет курьера» по нему не тревога, его везёт Wolt
+          ...notHandedToWolt,
         },
         include: {
           order: { select: { number: true, createdAt: true, scheduledAt: true } },

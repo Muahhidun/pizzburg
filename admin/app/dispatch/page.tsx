@@ -55,6 +55,8 @@ interface Task {
   needsTerminal: boolean;
   extraReason: string | null;
   alert: 'NO_COURIER' | 'NOT_READY' | 'ON_WAY' | null;
+  /** Отдан курьеру Wolt: пакет отдают ему, наш курьер за заказом не придёт */
+  wolt?: boolean;
   items: { name: string; qty: number; department: string | null; modifiers: string[] }[];
   /** Напитки с кассы WDrink: их приносят на раздачу */
   drinks?: { name: string; accepted: boolean } | null;
@@ -746,6 +748,7 @@ function Tile({
           <span className="rounded bg-yellow-400 px-1.5 py-0.5 text-yellow-950">старое прил.</span>
         )}
         {pickup && <span className="rounded bg-violet-600 px-1.5 py-0.5 text-white">самовывоз</span>}
+        {task.wolt && <span className="rounded bg-sky-500 px-1.5 py-0.5 text-white">Wolt</span>}
         {task.kind === 'EXTRA_TRIP' && (
           <span className="rounded bg-amber-500 px-1.5 py-0.5 text-white">довоз</span>
         )}
@@ -801,7 +804,9 @@ function Tile({
       ? 'bg-emerald-50 ring-4 ring-emerald-500'
       : task.alert
       ? 'bg-red-50 ring-2 ring-red-500'
-      : pickup
+      : task.wolt
+        ? 'bg-sky-50 ring-2 ring-sky-400'
+        : pickup
         ? 'bg-violet-50 ring-2 ring-violet-300'
         : task.external
           ? 'bg-yellow-50 ring-2 ring-yellow-400'
@@ -887,6 +892,7 @@ function TaskDialog({
         <div className="mt-1 flex flex-wrap gap-1 text-xs font-semibold uppercase">
           {task.external && <span className="rounded bg-yellow-400 px-1.5 py-0.5 text-yellow-950">старое приложение</span>}
           {pickup && <span className="rounded bg-violet-600 px-1.5 py-0.5 text-white">самовывоз</span>}
+          {task.wolt && <span className="rounded bg-sky-500 px-1.5 py-0.5 text-white">Wolt</span>}
           {task.kind === 'EXTRA_TRIP' && <span className="rounded bg-amber-500 px-1.5 py-0.5 text-white">довоз</span>}
           {task.otherDepartments.map((x) => (
             <span key={x.name} className="rounded bg-teal-600 px-1.5 py-0.5 text-white">
@@ -896,7 +902,7 @@ function TaskDialog({
           ))}
         </div>
         <div className="mt-2 text-lg font-semibold">
-          {STATUS_TEXT[task.status]}
+          {task.wolt ? 'Курьер Wolt — отдать пакет ему' : STATUS_TEXT[task.status]}
           {task.courier && <span className="text-emerald-700"> → {task.courier}</span>}
         </div>
 
