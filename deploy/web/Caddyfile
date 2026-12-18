@@ -6,7 +6,12 @@
 	# Адреса старой витрины (SmartPicasso/FoodPicasso) ещё в индексе Google.
 	# У нас один адрес, и все они открывали ту же главную — Google считал их
 	# копиями. Постоянный редирект склеивает их с главной.
-	@legacy path /s /s/* /promotions /promotions/*
+	# /product/… — страницы блюд старой витрины (/product/675-vulkan-…). В
+	# приложении страниц блюд нет, такой адрес открывал главную с canonical
+	# на главную, и с 12.12.2026 Search Console пишет про них «Вариант
+	# страницы с тегом canonical». Редирект говорит Google прямо: страницы
+	# больше нет, она теперь главная.
+	@legacy path /s /s/* /promotions /promotions/* /product /product/*
 	redir @legacy / 301
 	try_files {path} /index.html
 	file_server
