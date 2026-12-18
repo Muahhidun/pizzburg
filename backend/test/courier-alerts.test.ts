@@ -16,10 +16,22 @@ const task = (over: Partial<Parameters<typeof taskAlert>[0]> = {}) => ({
 });
 const none = { waitingCouriers: 0, firstWaitingSince: null };
 
-test('заказу 40 минут и курьеров в очереди нет — «нет курьера»', () => {
-  const t = task({ status: 'READY', order: { createdAt: ago(41), scheduledAt: null } });
+test('готов 15 минут и курьеров в очереди нет — «нет курьера»', () => {
+  const t = task({ status: 'READY', readyAt: ago(15), order: { createdAt: ago(41), scheduledAt: null } });
   assert.equal(taskAlert(t, none, COURIER_DEFAULTS, NOW), 'NO_COURIER');
   assert.equal(taskAlert(t, { waitingCouriers: 1, firstWaitingSince: ago(1) }, COURIER_DEFAULTS, NOW), null);
+  // Готов 14 минут — ещё рано, хоть заказу и 40
+  assert.equal(taskAlert({ ...t, readyAt: ago(14) }, none, COURIER_DEFAULTS, NOW), null);
+  assert.match(
+    alertText('NO_COURIER', { ...t, order: { ...t.order, number: 1838 } }, NOW),
+    /№1838 готов уже 15 мин, а свободных курьеров нет/,
+  );
+});
+
+test('заказ ещё готовится — «нет курьера» не бывает, сколько бы ему ни было (№1838, 18.12)', () => {
+  const t = task({ status: 'NEW', createdAt: ago(37), order: { createdAt: ago(37), scheduledAt: null } });
+  assert.equal(taskAlert(t, none, COURIER_DEFAULTS, NOW), null);
+  assert.equal(taskAlert({ ...t, createdAt: ago(90), order: { createdAt: ago(90), scheduledAt: null } }, none, COURIER_DEFAULTS, NOW), null);
 });
 
 test('курьер ждёт 25 минут, а заказ в «Новом» — «курьер ждёт»; отсчёт от позднего', () => {
@@ -44,8 +56,8 @@ test('предзаказ: тревога только за 20 минут до в
   assert.equal(taskAlert(pre(21), waiting, COURIER_DEFAULTS, NOW), null);
   assert.equal(taskAlert(pre(20), waiting, COURIER_DEFAULTS, NOW), 'NOT_READY');
   assert.equal(taskAlert(pre(5), waiting, COURIER_DEFAULTS, NOW), 'NOT_READY');
-  // Курьеров нет — это не «курьер ждёт» (а «нет курьера»)
-  assert.equal(taskAlert(pre(5), none, COURIER_DEFAULTS, NOW), 'NO_COURIER');
+  // Курьеров нет, а заказ ещё готовится — тревоги нет
+  assert.equal(taskAlert(pre(5), none, COURIER_DEFAULTS, NOW), null);
 });
 
 test('«курьер ждёт» называет курьера', () => {
@@ -69,9 +81,10 @@ test('курьер ждёт без заказов и самовывоз трев
 test('предзаказ считается оформленным за час до нужного времени', () => {
   const order = { createdAt: ago(300), scheduledAt: new Date(NOW.getTime() + 30 * 60_000) };
   assert.equal(orderClockStart(order).getTime(), ago(30).getTime());
-  assert.equal(taskAlert(task({ status: 'READY', order }), none, COURIER_DEFAULTS, NOW), null);
-  const soon = { createdAt: ago(300), scheduledAt: new Date(NOW.getTime() - 5 * 60_000) };
-  assert.equal(taskAlert(task({ status: 'READY', order: soon }), none, COURIER_DEFAULTS, NOW), 'NO_COURIER');
+  // Готов давно, но до времени клиента полчаса — ждёт с «за час до», 30 мин
+  assert.equal(taskAlert(task({ status: 'READY', readyAt: ago(120), order }), none, COURIER_DEFAULTS, NOW), 'NO_COURIER');
+  const later = { createdAt: ago(300), scheduledAt: new Date(NOW.getTime() + 50 * 60_000) };
+  assert.equal(taskAlert(task({ status: 'READY', readyAt: ago(120), order: later }), none, COURIER_DEFAULTS, NOW), null);
 });
 
 // ─── Итог тревоги ────────────────────────────────────────────────────
@@ -228,7 +241,7 @@ test('долго в пути: курьеру приходит напоминан
 
 test('тревоги: кассе сразу, админам через 5 минут по ещё активным заказам', async () => {
   const ready = (id: string, number: number) => ({
-    id, kind: 'DELIVERY', status: 'READY', createdAt: ago(45), pickedUpAt: null,
+    id, kind: 'DELIVERY', status: 'READY', createdAt: ago(45), pickedUpAt: null, readyAt: ago(20),
     order: { number, createdAt: ago(45), scheduledAt: null },
   });
   const tasks = [ready('a', 41), ready('b', 42), ready('c', 43),
@@ -254,7 +267,8 @@ test('тревоги: кассе сразу, админам через 5 мин�
     },
   };
   const service = new CourierAlertsService({
-    dispatchDevice: { findMany: async () => [{ venueId: 'v', tenantId: 't', tenant: { settings: {} } }] },
+    // Вопрос «Вызвать курьера?» выключен — «нет курьера» по каждому заказу
+    dispatchDevice: { findMany: async () => [{ venueId: 'v', tenantId: 't', tenant: { settings: { couriers: { liveCall: { on: false } } } } }] },
     courierShift: { findMany: async () => [] },
     deliveryTask: { findMany: async () => tasks },
     deliveryTaskEvent: recorded,
@@ -335,4 +349,38 @@ test('напоминание: «Уже отдал» из старого сооб
   assert.equal(done.delivered.length, 0);
   // Чужие кнопки не трогаем
   assert.equal(await w.press('cash:x'), false);
+});
+
+test('вопрос «Вызвать курьера?» включён — «нет курьера» по заказам в группы не дублируем', async () => {
+  const tasks = [1, 2, 3].map((i) => ({
+    id: `r${i}`, kind: 'DELIVERY', status: 'READY', createdAt: ago(45), pickedUpAt: null, readyAt: ago(16),
+    order: { number: 1840 + i, createdAt: ago(45), scheduledAt: null },
+  }));
+  const events = new Map<string, any>();
+  const said: string[] = [];
+  const service = new CourierAlertsService({
+    dispatchDevice: { findMany: async () => [{ venueId: 'v', tenantId: 't', tenant: { settings: {} } }] },
+    courierShift: { findMany: async () => [] },
+    deliveryTask: { findMany: async () => tasks },
+    deliveryTaskEvent: {
+      findFirst: async ({ where }: any) => events.get(`${where.taskId}:${where.type}`) ?? null,
+      findUnique: async ({ where }: any) => events.get(where.id) ?? null,
+      create: async ({ data }: any) => {
+        const event = { ...data, id: `${data.taskId}:${data.type}` };
+        events.set(event.id, event);
+        return event;
+      },
+      update: async ({ where, data }: any) => Object.assign(events.get(where.id), data),
+      updateMany: async () => ({ count: 1 }),
+    },
+  } as never, {
+    linkOrders: async (_: string, text: string) => text,
+    notifyCashier: async (_: string, text: string) => (said.push(text), { sent: true, chatId: 'cash', messageId: 1 }),
+    notify: async (_: string, text: string) => (said.push(text), { sent: true, chatId: 'admin', messageId: 1 }),
+  } as never);
+  await service.check(NOW);
+  await service.check(ago(-6));
+  assert.deepEqual(said, []);
+  // Событие есть — в истории заказа видно, что он ждал курьера
+  assert.equal(events.get('r1:ALERT_NO_COURIER').meta.adminPending, false);
 });

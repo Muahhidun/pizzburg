@@ -23,8 +23,9 @@ export interface CourierSettings {
   /// Пауза курьера: длительность и сколько раз за смену
   pauseMin: number;
   pauseMaxPerShift: number;
-  /// Тревога «курьер не успеет»: заказу столько минут, а курьеров в очереди нет
-  alertNoCourierAtMin: number;
+  /// Тревога «нет курьера»: заказ столько минут стоит в «Готово», а
+  /// курьеров в очереди нет. Готовящиеся заказы не считаем (Дом, 18.12.2026)
+  alertReadyNoCourierMin: number;
   /// Тревога «не готов»: курьер ждёт, а заказ столько минут в «Новом»
   alertNotReadyMin: number;
   /// Тревога «не готов» у предзаказа: курьер ждёт, а до времени клиента
@@ -87,7 +88,7 @@ export const COURIER_DEFAULTS: CourierSettings = {
   dailyReportHour: 23,
   pauseMin: 15,
   pauseMaxPerShift: 2,
-  alertNoCourierAtMin: 40,
+  alertReadyNoCourierMin: 15,
   alertNotReadyMin: 25,
   // Дом, 30.11.2026: за 15 минут курьер уже должен уезжать — тревога за 20,
   // чтобы кухня успела отдать за 5 минут
@@ -148,7 +149,7 @@ export function courierSettings(tenantSettings: unknown): CourierSettings {
     dailyReportHour: num(raw.dailyReportHour, COURIER_DEFAULTS.dailyReportHour),
     pauseMin: num(raw.pauseMin, COURIER_DEFAULTS.pauseMin),
     pauseMaxPerShift: num(raw.pauseMaxPerShift, COURIER_DEFAULTS.pauseMaxPerShift),
-    alertNoCourierAtMin: num(raw.alertNoCourierAtMin, COURIER_DEFAULTS.alertNoCourierAtMin),
+    alertReadyNoCourierMin: num(raw.alertReadyNoCourierMin, COURIER_DEFAULTS.alertReadyNoCourierMin),
     alertNotReadyMin: num(raw.alertNotReadyMin, COURIER_DEFAULTS.alertNotReadyMin),
     alertNotReadyPreorderMin: num(raw.alertNotReadyPreorderMin, COURIER_DEFAULTS.alertNotReadyPreorderMin),
     alertOnWayMin: num(raw.alertOnWayMin, COURIER_DEFAULTS.alertOnWayMin),

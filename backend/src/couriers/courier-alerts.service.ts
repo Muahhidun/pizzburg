@@ -25,6 +25,8 @@ export interface AlertTask {
   status: DeliveryTaskStatus;
   createdAt: Date;
   pickedUpAt: Date | null;
+  /// Раздача нажала «Готов»
+  readyAt?: Date | null;
   /// Порядок в связке: 2 — везут после первого
   batchSeq?: number | null;
   /// Второй в связке: когда закрыт предыдущий заказ связки. Пока он в
@@ -45,12 +47,27 @@ export function orderClockStart(order: { createdAt: Date; scheduledAt: Date | nu
   return lead > order.createdAt ? lead : order.createdAt;
 }
 
+/**
+ * С какого момента готовый заказ ждёт курьера: от «Готов», но не раньше
+ * часа до предзаказа — его отдают ближе к времени клиента.
+ */
+export function readySince(task: { createdAt: Date; readyAt?: Date | null; order: { createdAt: Date; scheduledAt: Date | null } }): Date {
+  const start = orderClockStart(task.order);
+  const ready = task.readyAt ?? start;
+  return ready > start ? ready : start;
+}
+
+/** Вопрос «Вызвать курьера?» включён — он и есть сообщение о нехватке курьеров */
+export function liveCallOn(settings: unknown): boolean {
+  return ((((settings ?? {}) as Record<string, any>).couriers ?? {}).liveCall ?? {}).on !== false;
+}
+
 export function taskAlert(
   task: AlertTask,
   ctx: { waitingCouriers: number; firstWaitingSince: Date | null },
   cfg: Pick<
     CourierSettings,
-    'alertNoCourierAtMin' | 'alertNotReadyMin' | 'alertOnWayMin' | 'alertOnWaySecondMin'
+    'alertReadyNoCourierMin' | 'alertNotReadyMin' | 'alertOnWayMin' | 'alertOnWaySecondMin'
   > &
     Partial<Pick<CourierSettings, 'alertNotReadyPreorderMin'>>,
   now = new Date(),
@@ -77,8 +94,10 @@ export function taskAlert(
       if (min(since) >= cfg.alertNotReadyMin) return 'NOT_READY';
     }
   }
-  if ((task.status === 'NEW' || task.status === 'READY') && ctx.waitingCouriers === 0) {
-    if (min(start) >= cfg.alertNoCourierAtMin) return 'NO_COURIER';
+  // «Нет курьера» — только по готовому заказу (Дом, 18.12.2026): пока
+  // заказ готовится, курьер ему не нужен, тревога была без основания
+  if (task.status === 'READY' && ctx.waitingCouriers === 0) {
+    if (min(readySince(task)) >= cfg.alertReadyNoCourierMin) return 'NO_COURIER';
   }
   return null;
 }
@@ -221,6 +240,14 @@ export class CourierAlertsService {
         const event = await this.prisma.deliveryTaskEvent.create({
           data: { tenantId: v.tenantId, taskId: t.id, type, actor: 'SYSTEM', at: now },
         });
+        // О нехватке курьеров группам пишет вопрос «Вызвать курьера?» —
+        // по каждому заказу отдельно не дублируем (Дом, 18.12.2026).
+        // Плитка на планшете всё равно подсвечена.
+        if (alert === 'NO_COURIER' && liveCallOn(v.tenant.settings)) {
+          const quiet: AlertMeta = { text: alertText(alert, t, now), messages: [], adminPending: false };
+          await this.prisma.deliveryTaskEvent.update({ where: { id: event.id }, data: { meta: quiet } });
+          continue;
+        }
         // Ссылки на номер ставим один раз: тот же текст потом дополняем итогом
         const text = await this.telegram.linkOrders(v.tenantId, alertText(alert, t, now, ctx.waitingNames));
         const cashier = await this.telegram.notifyCashier(v.tenantId, text, undefined, { topic: 'alerts',
@@ -626,13 +653,14 @@ export function alertText(
   waitingNames: string[] = [],
 ): string {
   const n = t.order.number;
-  const age = Math.floor((now.getTime() - orderClockStart(t.order).getTime()) / 60_000);
   switch (alert) {
-    case 'NO_COURIER':
+    case 'NO_COURIER': {
+      const ready = Math.floor((now.getTime() - readySince(t).getTime()) / 60_000);
       return (
-        `🚨 <b>№${n}: заказу ${age} мин, а свободных курьеров нет</b>\n` +
+        `🚨 <b>№${n} готов уже ${ready} мин, а свободных курьеров нет</b>\n` +
         'Доставка может опоздать. Позовите курьера.'
       );
+    }
     case 'NOT_READY': {
       // Кто ждёт (Дом, 30.11.2026): первый в очереди, остальные — числом
       const who = waitingNames.length

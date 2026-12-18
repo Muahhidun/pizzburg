@@ -15,12 +15,12 @@ import { localYmd } from '../src/couriers/delivery-forecast.service';
 
 const cfg = LIVE_CALL_DEFAULTS;
 
-test('задержка: два заказа по 25 мин или один 35 мин, и только если свободных курьеров нет', () => {
+test('задержка: готовый заказ 15 мин никто не забирает, и только если свободных курьеров нет', () => {
   const w = (n: string, ageMin: number) => ({ number: n, ageMin });
   assert.equal(delayNow([w('1', 40), w('2', 30)], 1, cfg), null, 'курьер ждёт у раздачи — дело не в курьерах');
-  assert.equal(delayNow([w('1', 30)], 0, cfg), null, 'один заказ 30 мин — ещё не задержка');
-  assert.equal(delayNow([w('1', 36)], 0, cfg)?.oldest.number, '1');
-  const d = delayNow([w('1', 10), w('2', 26), w('3', 31)], 0, cfg)!;
+  assert.equal(delayNow([w('1', 14), w('2', 10)], 0, cfg), null, 'готовы меньше 15 минут — ещё не задержка');
+  assert.equal(delayNow([w('1', 15)], 0, cfg)?.oldest.number, '1');
+  const d = delayNow([w('1', 5), w('2', 16), w('3', 21)], 0, cfg)!;
   assert.deepEqual([d.late.map((x) => x.number), d.oldest.number, d.waiting], [['3', '2'], '3', 3]);
   assert.equal(neededFor(d), 1);
   assert.equal(neededFor({ ...d, waiting: 4 }), 2);
@@ -29,7 +29,7 @@ test('задержка: два заказа по 25 мин или один 35 м
   assert.equal(liveCallCfg({}).repeatMin, 45);
 });
 
-function world(opts: { free?: number; ages?: number[]; manual?: any; cashier?: string | null } = {}) {
+function world(opts: { free?: number; ages?: number[]; manual?: any; cashier?: string | null; status?: string } = {}) {
   const events: any[] = [];
   const sent: any[] = [];
   const edits: any[] = [];
@@ -40,9 +40,11 @@ function world(opts: { free?: number; ages?: number[]; manual?: any; cashier?: s
   const tasks = (opts.ages ?? [30, 27]).map((age, i) => ({
     id: `t${i}`,
     kind: 'DELIVERY',
-    status: 'READY',
+    status: opts.status ?? 'READY',
     external: null,
-    order: { number: String(1500 + i), createdAt: new Date(now.getTime() - age * 60_000), scheduledAt: null },
+    createdAt: new Date(now.getTime() - (age + 20) * 60_000),
+    readyAt: new Date(now.getTime() - age * 60_000),
+    order: { number: String(1500 + i), createdAt: new Date(now.getTime() - (age + 20) * 60_000), scheduledAt: null },
   }));
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
   const prisma: any = {
@@ -55,7 +57,7 @@ function world(opts: { free?: number; ages?: number[]; manual?: any; cashier?: s
       count: async ({ where }: any) => (where.state === 'WAITING' ? opts.free ?? 0 : 3),
       findMany: async () => [{ courierId: 'onShift' }],
     },
-    deliveryTask: { findMany: async () => tasks },
+    deliveryTask: { findMany: async ({ where }: any) => tasks.filter((t) => !where?.status || t.status === where.status) },
     deliveryTaskEvent: {
       findFirst: async ({ where }: any) =>
         events.find(
@@ -110,8 +112,8 @@ test('задержки — в группу «Вызвать курьера? Да
   const w = world();
   assert.equal(await w.svc.check(w.now), 1);
   assert.equal(w.sent[0].chat_id, '-100');
-  assert.match(w.sent[0].text, /Задержки: 2 заказа ждут курьера/);
-  assert.match(w.sent[0].text, /Дольше всех №1500 — 30 мин\. На смене 3, свободных у раздачи нет/);
+  assert.match(w.sent[0].text, /2 заказа готовы, их никто не забирает/);
+  assert.match(w.sent[0].text, /Дольше всех №1500 — 30 мин в «Готово»\. На смене 3, у раздачи 0/);
   assert.match(w.sent[0].text, /Вызвать курьера на сегодня с 14:00 до 23:00\?/);
   assert.deepEqual(w.sent[0].reply_markup.inline_keyboard[0].map((b: any) => b.callback_data), ['lc:y:ev1', 'lc:n:ev1']);
   assert.equal(w.events[0].type, LIVE_ASK_EVENT);
@@ -140,6 +142,19 @@ test('свободный курьер у раздачи или заказы не
   assert.equal(await free.svc.check(free.now), 0);
   const recent = world({ ages: [10, 12] });
   assert.equal(await recent.svc.check(recent.now), 0);
+});
+
+test('заказы ещё готовятся, курьеров нет — не спрашиваем (№1837–1839, 18.12)', async () => {
+  // Кассир: «готовых нет, курьеры едут», а пришло «3 заказа ждут курьера»
+  const cooking = world({ ages: [35, 19, 10], status: 'NEW' });
+  assert.equal(await cooking.svc.check(cooking.now), 0);
+  assert.equal(cooking.sent.length, 0);
+});
+
+test('один готовый заказ 15 мин — вопрос про один заказ', async () => {
+  const w = world({ ages: [15] });
+  assert.equal(await w.svc.check(w.now), 1);
+  assert.match(w.sent[0].text, /^⏱ <b>1 заказ готов, его никто не забирает<\/b>\n№1500 стоит готовым 15 мин\. На смене 3, у раздачи 0\./);
 });
 
 test('«Да» — вызов курьерам (кроме тех, кто на смене), второе нажатие — «Уже решено»', async () => {
@@ -285,7 +300,7 @@ test('кассир уже вызвал курьеров — второй выз�
   assert.equal(await w.svc.check(w.now), 0);
   assert.equal(w.sent.length, 1);
   assert.equal(w.sent[0].reply_markup, undefined, 'без кнопок «Да / Нет»');
-  assert.match(w.sent[0].text, /Задержки: 2 заказа ждут курьера/);
+  assert.match(w.sent[0].text, /2 заказа готовы, их никто не забирает/);
   assert.match(w.sent[0].text, /Альбина Урбанайте уже вызвал\(а\) курьеров в 14:06 на 14:00–16:00\. Откликнулись: Алмас С\./);
   assert.equal(w.events[0].meta.answer, 'MANUAL');
   assert.equal(await w.svc.check(new Date(w.now.getTime() + 10 * 60_000)), 0);

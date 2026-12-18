@@ -6,7 +6,7 @@ import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
 import { TgCallbackQuery, TgUpdate } from '../telegram/telegram.types';
 import { AUTO_WHO, CourierScheduleService, hoursLabel, LIVE_WHO } from './courier-schedule.service';
 import { shortName } from './names';
-import { orderClockStart } from './courier-alerts.service';
+import { readySince } from './courier-alerts.service';
 import { orderOf } from './task-order';
 import { notHandedToWolt } from './wolt-handoff';
 
@@ -14,7 +14,7 @@ import { notHandedToWolt } from './wolt-handoff';
 /**
  * Вызов курьеров днём по живым признакам (Дом, 13.12.2026).
  *
- * Система сама видит, что заказы ждут курьера, а свободных у раздачи нет,
+ * Система сама видит, что готовые заказы ждут курьера, а свободных у раздачи нет,
  * и спрашивает группу админов: «Вызвать курьера? Да / Нет». На «Да» зовёт
  * курьеров и сама принимает первых откликнувшихся — кто раньше ответил,
  * тот быстрее приедет. Задержки продолжаются — через 45 минут спрашивает
@@ -23,17 +23,18 @@ import { notHandedToWolt } from './wolt-handoff';
  * Тот же вопрос — в группу кассиров, тема «Тревоги», с теми же кнопками
  * (Дом, 14.12.2026): чаще всего решает кассир — она видит, хватает ли
  * курьеров. Решает тот, кто нажал первым, ответ виден в обеих группах.
+ *
+ * Считаем только заказы в «Готово» (Дом, 18.12.2026): готовящийся заказ
+ * курьера ещё не ждёт. Вопрос — когда готовый стоит 15 минут и никто
+ * не забирает.
  */
 
 /** Вопрос админам — событие без заказа, в meta всё состояние */
 export const LIVE_ASK_EVENT = 'LIVE_CALL_ASK';
 
 export type LiveCallCfg = {
-  /** Столько заказов ждут курьера дольше `ageMin` — задержка */
-  orders: number;
-  ageMin: number;
-  /** Или один заказ ждёт столько — тоже задержка */
-  oldestMin: number;
+  /** Готовый заказ столько минут никто не забирает — задержка */
+  readyMin: number;
   /** Через сколько минут спросить снова, если задержки не прошли */
   repeatMin: number;
   /** Через сколько минут сказать «никто не откликнулся» */
@@ -41,9 +42,7 @@ export type LiveCallCfg = {
 };
 
 export const LIVE_CALL_DEFAULTS: LiveCallCfg = {
-  orders: 2,
-  ageMin: 25,
-  oldestMin: 35,
+  readyMin: 15,
   repeatMin: 45,
   quietMin: 15,
 };
@@ -53,14 +52,13 @@ export function liveCallCfg(settings: unknown): LiveCallCfg & { on: boolean } {
   const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
   return {
     on: raw.on !== false,
-    orders: num(raw.orders, LIVE_CALL_DEFAULTS.orders),
-    ageMin: num(raw.ageMin, LIVE_CALL_DEFAULTS.ageMin),
-    oldestMin: num(raw.oldestMin, LIVE_CALL_DEFAULTS.oldestMin),
+    readyMin: num(raw.readyMin, LIVE_CALL_DEFAULTS.readyMin),
     repeatMin: num(raw.repeatMin, LIVE_CALL_DEFAULTS.repeatMin),
     quietMin: num(raw.quietMin, LIVE_CALL_DEFAULTS.quietMin),
   };
 }
 
+/** Готовый заказ: `ageMin` — сколько минут стоит в «Готово» */
 export type WaitingOrder = { number: string; ageMin: number };
 export type Delay = { late: WaitingOrder[]; oldest: WaitingOrder; waiting: number };
 
@@ -71,12 +69,9 @@ export type Delay = { late: WaitingOrder[]; oldest: WaitingOrder; waiting: numbe
 export function delayNow(waiting: WaitingOrder[], freeCouriers: number, cfg: LiveCallCfg): Delay | null {
   if (freeCouriers > 0 || waiting.length === 0) return null;
   const sorted = [...waiting].sort((a, b) => b.ageMin - a.ageMin);
-  const late = sorted.filter((w) => w.ageMin >= cfg.ageMin);
-  const oldest = sorted[0];
-  if (late.length >= cfg.orders || oldest.ageMin >= cfg.oldestMin) {
-    return { late, oldest, waiting: waiting.length };
-  }
-  return null;
+  const late = sorted.filter((w) => w.ageMin >= cfg.readyMin);
+  if (late.length === 0) return null;
+  return { late, oldest: sorted[0], waiting: waiting.length };
 }
 
 /** Сколько курьеров звать: на каждые три ждущих заказа — одного, не больше двух */
@@ -85,11 +80,17 @@ export function neededFor(d: Delay): number {
 }
 
 export function liveAskText(d: Delay, onShift: number, startHour: number, endHour: number, needed: number): string {
-  const orders = d.waiting === 1 ? '1 заказ ждёт' : `${d.waiting} ${plural(d.waiting, 'заказ ждёт', 'заказа ждут', 'заказов ждут')}`;
+  const orders =
+    d.waiting === 1
+      ? '1 заказ готов, его никто не забирает'
+      : `${d.waiting} ${plural(d.waiting, 'заказ готов', 'заказа готовы', 'заказов готовы')}, их никто не забирает`;
+  const oldest =
+    d.waiting === 1
+      ? `№${esc(d.oldest.number)} стоит готовым ${Math.floor(d.oldest.ageMin)} мин.`
+      : `Дольше всех №${esc(d.oldest.number)} — ${Math.floor(d.oldest.ageMin)} мин в «Готово».`;
   return (
-    `⏱ <b>Задержки: ${orders} курьера</b>\n` +
-    `Дольше всех №${esc(d.oldest.number)} — ${Math.round(d.oldest.ageMin)} мин. ` +
-    `На смене ${onShift}, свободных у раздачи нет.\n\n` +
+    `⏱ <b>${orders}</b>\n` +
+    `${oldest} На смене ${onShift}, у раздачи 0.\n\n` +
     `Вызвать ${needed === 1 ? 'курьера' : `${needed} курьеров`} на сегодня с ${startHour}:00 до ${endHour}:00?`
   );
 }
@@ -163,7 +164,7 @@ export class CourierLiveCallService implements OnModuleInit {
     }
   }
 
-  /** Задержка по заведению: заказы ждут курьера, свободных у раздачи нет */
+  /** Задержка по заведению: готовые заказы ждут курьера, свободных у раздачи нет */
   async delayOf(tenantId: string, cfg: LiveCallCfg, now = new Date()): Promise<{ delay: Delay; onShift: number } | null> {
     const venues = await this.prisma.dispatchDevice.findMany({
       where: { tenantId, isActive: true },
@@ -178,7 +179,8 @@ export class CourierLiveCallService implements OnModuleInit {
           where: {
             venueId,
             kind: { in: ['DELIVERY', 'EXTRA_TRIP'] },
-            status: { in: ['NEW', 'READY'] },
+            // Готовящиеся не считаем: им курьер ещё не нужен
+            status: 'READY',
             createdAt: { gt: new Date(now.getTime() - 12 * 60 * 60_000) },
             // Отдан Wolt — нашего курьера ради него не зовём
             ...notHandedToWolt,
@@ -189,8 +191,8 @@ export class CourierLiveCallService implements OnModuleInit {
       const waiting = tasks
         .map((t) => {
           const view = orderOf(t);
-          const start = orderClockStart({ createdAt: view.createdAt, scheduledAt: view.scheduledAt });
-          return { number: view.number, ageMin: (now.getTime() - start.getTime()) / 60_000 };
+          const since = readySince({ createdAt: t.createdAt, readyAt: t.readyAt, order: { createdAt: view.createdAt, scheduledAt: view.scheduledAt } });
+          return { number: view.number, ageMin: (now.getTime() - since.getTime()) / 60_000 };
         })
         .filter((w) => w.ageMin >= 0);
       const delay = delayNow(waiting, free, cfg);
