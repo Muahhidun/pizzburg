@@ -21,6 +21,7 @@ import { HousePointsService } from '../couriers/house-points';
 import { CourierRatingService } from '../couriers/courier-rating.service';
 import { CourierRosterService } from '../couriers/courier-roster.service';
 import { CourierActivityService } from '../couriers/courier-activity.service';
+import { CourierGuaranteeService } from '../couriers/courier-guarantee';
 import { CourierScheduleService } from '../couriers/courier-schedule.service';
 import { DispatchBoardService } from '../couriers/dispatch-board.service';
 import { AdminActor, AdminActorValue, AdminRoles } from './admin-actor';
@@ -161,7 +162,31 @@ export class AdminCouriersController {
     private readonly live: CourierLiveService,
     private readonly housePoints: HousePointsService,
     private readonly activity: CourierActivityService,
+    private readonly guarantee: CourierGuaranteeService,
   ) {}
+
+  /** Гарантия за смену: кому включена и ставка (только владелец) */
+  @Get('guarantee')
+  @AdminRoles(StaffRole.OWNER)
+  guaranteeConfig(@AdminActor() actor: AdminActorValue) {
+    return this.guarantee.config(actor.tenantId);
+  }
+
+  /** Гарантия: выключена / основным / всем, ставка за час */
+  @Post('guarantee')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  setGuarantee(@AdminActor() actor: AdminActorValue, @Body() dto: { mode?: string; rate?: number; maxMissed?: number }) {
+    return this.guarantee.setMode(actor.tenantId, dto ?? {});
+  }
+
+  /** Гарантия отдельному курьеру: включить или выключить */
+  @Post(':id/guarantee')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  setCourierGuarantee(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: { on?: boolean }) {
+    return this.guarantee.setCourier(actor.tenantId, id, dto?.on !== false);
+  }
 
   /** Архив удалённых курьеров (только владелец) */
   @Get('archive')

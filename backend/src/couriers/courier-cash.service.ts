@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Courier, Prisma } from '@prisma/client';
 import { AvailabilityService } from '../availability/availability.service';
@@ -8,6 +8,7 @@ import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
 import { TgCallbackQuery, TgMessage, TgUpdate, tgUserLabel } from '../telegram/telegram.types';
 import { AssignmentService } from './assignment.service';
 import { courierSettings } from './courier-settings';
+import { CourierGuaranteeService } from './courier-guarantee';
 import { shortName } from './names';
 import { cashStates } from './courier-history';
 import { orderOf } from './task-order';
@@ -190,19 +191,24 @@ export function settlementText(s: {
   cashHeld: number;
   courierPays: number;
   venuePays: number;
+  /// Строка гарантии за смену, если курьеру она включена
+  guarantee?: string | null;
 }): string {
+  const g = s.guarantee ? [s.guarantee] : [];
   // Раздельный расчёт (с 28.11.2026): наличные сдаются своей карточкой,
   // заработок касса платит целиком — без взаимозачёта
   if (isSeparate(s)) {
     return [
       `Доставок: ${s.deliveries} · заработано ${tenge(s.earned)}`,
+      ...g,
       '',
-      `<b>Касса платит курьеру ${tenge(s.earned)}</b> за доставки.`,
+      `<b>Касса платит курьеру ${tenge(s.earned)}</b> ${s.guarantee ? 'за смену' : 'за доставки'}.`,
       ...(s.cashHeld > 0 ? [`Наличные ${tenge(s.cashHeld)} курьер сдаёт отдельно — карточка «сдаёт» выше.`] : []),
     ].join('\n');
   }
   const lines = [
     `Доставок: ${s.deliveries} · заработано ${tenge(s.earned)}`,
+    ...g,
     `Наличных на руках: ${tenge(s.cashHeld)}`,
     '',
   ];
@@ -232,6 +238,7 @@ export class CourierCashService implements OnModuleInit {
     private readonly updates: TelegramUpdatesService,
     private readonly assignment: AssignmentService,
     private readonly availability: AvailabilityService,
+    @Optional() private readonly guarantee?: CourierGuaranteeService,
   ) {}
 
   onModuleInit() {
@@ -1082,6 +1089,9 @@ export class CourierCashService implements OnModuleInit {
     if (onHand > 0) await this.requestHandover(tenantId, courier, 'SHIFT_END');
 
     const now = new Date();
+    // Гарантия за смену (Дом, 16.12.2026): доплата строкой начисления до
+    // расчёта, чтобы касса выдала всё одной суммой. Выключена — null
+    const applied = this.guarantee ? await this.guarantee.apply(tenantId, courier, shiftId, now) : null;
     const { earned, deliveries } = await this.unsettled(courier.id, now);
     const cashHeld = onHand;
     if (earned === 0) return null;
@@ -1113,7 +1123,7 @@ export class CourierCashService implements OnModuleInit {
     }
 
     const name = shortName(courier.fullName);
-    const body = settlementText({ name, deliveries, earned, cashHeld, courierPays, venuePays });
+    const body = settlementText({ name, deliveries, earned, cashHeld, courierPays, venuePays, guarantee: applied?.line ?? null });
     const chat = await this.telegram.cashierTargetChat(tenantId);
     if (chat) {
       const { result } = await this.telegram.call(tenantId, 'sendMessage', {
@@ -1723,7 +1733,7 @@ export class CourierCashService implements OnModuleInit {
       }),
       this.prisma.courierPayoutLine.findMany({
         where: { tenantId, OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, createdAt: during }] },
-        select: { courierId: true, amount: true, settledAt: true },
+        select: { courierId: true, amount: true, settledAt: true, type: true },
       }),
       this.prisma.courierSettlement.findMany({
         where: { tenantId, status: 'CONFIRMED', OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, createdAt: during }] },
@@ -1753,8 +1763,9 @@ export class CourierCashService implements OnModuleInit {
         ? `~${minutes(courierRoadTime(intervals) / intervals.length)} мин на доставку`
         : 'время не отмечено';
       const money = earned === paid ? `оплачено ${tenge(paid)}` : `начислено ${tenge(earned)}, выдано ${tenge(paid)}`;
+      const topUp = payouts.filter((p) => p.courierId === c.id && p.type === 'GUARANTEE').reduce((sum, p) => sum + p.amount, 0);
       return `• <b>${esc(shortName(c.fullName))}</b> · ${count} дост.${extraCount ? ` + ${extraCount} довоз.` : ''} · ` +
-        `${perOrder} · ${money}`;
+        `${perOrder} · ${money}${topUp ? ` (из них гарантия ${tenge(topUp)})` : ''}`;
     });
     const timing = (label: string, times: number[], overHour = false) => {
       if (times.length === 0) return '';
@@ -1773,9 +1784,11 @@ export class CourierCashService implements OnModuleInit {
     const due = payouts.filter((p) => !p.settledAt).reduce((sum, p) => sum + p.amount, 0);
     const paid = settlements.reduce((sum, s) => sum + s.venuePays, 0);
     const offset = settlements.reduce((sum, s) => sum + settlementOffset(s), 0);
+    const guaranteed = payouts.filter((p) => p.type === 'GUARANTEE').reduce((sum, p) => sum + p.amount, 0);
     return `📊 <b>Курьеры за день · ${date.split('-').reverse().join('.')}</b>\n` +
       `Курьеров ${couriers.length} · доставок ${delivered.length} · довозов ${extras.length} · не вручено ${failed}\n` +
       `${rows.join('\n')}\n\nКурьерам: начислено ${tenge(earned)}, выдано ${tenge(paid)}` +
+      `${guaranteed ? ` · из них доплата по гарантии ${tenge(guaranteed)}` : ''}` +
       `${due ? ` · осталось выплатить ${tenge(due)}` : ''}${offset ? ` · зачтено ${tenge(offset)}` : ''}` +
       `${roadTiming}${orderTiming}`;
   }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, authHeaders, formatTenge } from '@/lib/api';
 
 /**
@@ -75,10 +75,22 @@ const hm = (iso: string | null) =>
 const dm = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }) : '—';
 
+/** Гарантия за смену (Дом, 16.12.2026): выключена по умолчанию */
+type GuaranteeCfg = { mode: 'OFF' | 'CORE' | 'ALL'; rate: number; maxMissed: number; couriers: string[] };
+const GuaranteeCtx = createContext<{ cfg: GuaranteeCfg | null; reload: () => void }>({ cfg: null, reload: () => {} });
+
 export function CouriersTab() {
   const [data, setData] = useState<Roster | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
+  const isOwner = useIsOwner();
+  const [guarantee, setGuarantee] = useState<GuaranteeCfg | null>(null);
+  const loadGuarantee = useCallback(() => {
+    api.get<GuaranteeCfg>('/admin/couriers/guarantee').then(setGuarantee).catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (isOwner) loadGuarantee();
+  }, [isOwner, loadGuarantee]);
 
   const load = useCallback(async () => {
     try {
@@ -111,128 +123,237 @@ export function CouriersTab() {
   const s = data.summary;
 
   return (
-    <div className="space-y-5">
-      {error && <p className="text-sm text-red-600">{error}</p>}
+    <GuaranteeCtx.Provider value={{ cfg: guarantee, reload: loadGuarantee }}>
+      <div className="space-y-5">
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        {guarantee && <GuaranteePanel cfg={guarantee} onSaved={setGuarantee} />}
 
-      {data.applications.length > 0 && (
-        <section>
-          <h2 className="mb-2 font-semibold">Новые заявки · {data.applications.length}</h2>
-          <ul className="space-y-2">
-            {data.applications.map((a) => (
-              <li key={a.id} className="flex gap-3 rounded-2xl bg-white p-3 dark:bg-neutral-900">
-                <Photo id={a.id} has={a.hasPhoto} size={72} />
-                <div className="flex-1">
-                  <div className="font-semibold">{a.name || 'Без имени'}</div>
-                  <div className="text-sm text-neutral-500">{a.phone ?? '—'}</div>
-                  <div className="text-xs text-neutral-400">заявка {dm(a.createdAt)} {hm(a.createdAt)}</div>
-                  <p className="mt-1 text-xs text-neutral-500">
-                    Принимайте, когда курьер приедет и покажет удостоверение: ФИО должно совпасть.
-                  </p>
-                  <div className="mt-2 flex gap-2">
-                    <button
-                      disabled={!!busy}
-                      onClick={() => act(`a${a.id}`, `/admin/couriers/${a.id}/decision`, { approve: true })}
-                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white"
-                    >
-                      Принять
-                    </button>
-                    <button
-                      disabled={!!busy}
-                      onClick={() => {
-                        if (confirm(`Отклонить заявку ${a.name}?`))
-                          act(`r${a.id}`, `/admin/couriers/${a.id}/decision`, { approve: false });
-                      }}
-                      className="rounded-lg border border-black/10 px-3 py-1.5 text-sm dark:border-white/15"
-                    >
-                      Отклонить
-                    </button>
+        {data.applications.length > 0 && (
+          <section>
+            <h2 className="mb-2 font-semibold">Новые заявки · {data.applications.length}</h2>
+            <ul className="space-y-2">
+              {data.applications.map((a) => (
+                <li key={a.id} className="flex gap-3 rounded-2xl bg-white p-3 dark:bg-neutral-900">
+                  <Photo id={a.id} has={a.hasPhoto} size={72} />
+                  <div className="flex-1">
+                    <div className="font-semibold">{a.name || 'Без имени'}</div>
+                    <div className="text-sm text-neutral-500">{a.phone ?? '—'}</div>
+                    <div className="text-xs text-neutral-400">заявка {dm(a.createdAt)} {hm(a.createdAt)}</div>
+                    <p className="mt-1 text-xs text-neutral-500">
+                      Принимайте, когда курьер приедет и покажет удостоверение: ФИО должно совпасть.
+                    </p>
+                    <div className="mt-2 flex gap-2">
+                      <button
+                        disabled={!!busy}
+                        onClick={() => act(`a${a.id}`, `/admin/couriers/${a.id}/decision`, { approve: true })}
+                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white"
+                      >
+                        Принять
+                      </button>
+                      <button
+                        disabled={!!busy}
+                        onClick={() => {
+                          if (confirm(`Отклонить заявку ${a.name}?`))
+                            act(`r${a.id}`, `/admin/couriers/${a.id}/decision`, { approve: false });
+                        }}
+                        className="rounded-lg border border-black/10 px-3 py-1.5 text-sm dark:border-white/15"
+                      >
+                        Отклонить
+                      </button>
+                    </div>
                   </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {/* Итог для конца смены */}
+        <section className="rounded-2xl bg-white p-3 dark:bg-neutral-900">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            <span>
+              На смене: <b>{s.onShift}</b>
+            </span>
+            <span>
+              Работали сегодня: <b>{s.worked}</b>
+            </span>
+            <span>
+              Доставок: <b>{s.deliveries}</b>
+            </span>
+            <span>
+              Наличных у курьеров: <b>{formatTenge(s.cashOnHand)}</b>
+            </span>
+          </div>
+          {s.open.length === 0 ? (
+            <p className="mt-2 text-sm text-emerald-700 dark:text-emerald-400">✓ Со всеми рассчитались</p>
+          ) : (
+            <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">
+              Не рассчитаны:{' '}
+              {s.open
+                .map(
+                  (o) =>
+                    `${o.name}${o.cashOnHand > 0 ? ` — ${formatTenge(o.cashOnHand)}` : ''}` +
+                    `${o.card ? ` · картой ${formatTenge(o.card)}` : ''}${o.waiting ? ' (ждёт вас)' : ''}`,
+                )
+                .join(', ')}
+            </p>
+          )}
+        </section>
+
+        {data.debts.length > 0 && (
+          <Group title={`⚠️ Не рассчитаны с прошлых смен · ${data.debts.length}`}>
+            {data.debts.map((c) => (
+              <CourierCard key={c.id} c={c} busy={busy} act={act} reload={load} />
+            ))}
+          </Group>
+        )}
+
+        <Group title={`На смене · ${data.onShift.length}`} empty="Сейчас никого на смене">
+          {data.onShift.map((c) => (
+            <CourierCard key={c.id} c={c} busy={busy} act={act} reload={load} />
+          ))}
+        </Group>
+
+        {data.finished.length > 0 && (
+          <Group title={`Отработали сегодня · ${data.finished.length}`}>
+            {data.finished.map((c) => (
+              <CourierCard key={c.id} c={c} busy={busy} act={act} reload={load} />
+            ))}
+          </Group>
+        )}
+
+        {data.others.length > 0 && (
+          <Group title={`Остальные курьеры · ${data.others.length}`}>
+            {data.others.map((c) => (
+              <li key={c.id} className="flex items-center gap-3 rounded-2xl bg-white p-3 dark:bg-neutral-900">
+                <Photo id={c.id} has={c.hasPhoto} size={40} />
+                <div className="flex-1">
+                  <div className="font-medium">
+                    {c.isCore && '⭐ '}
+                    {c.name}
+                  </div>
+                  <div className="text-xs text-neutral-500">
+                    {c.phone ?? '—'} · последняя смена {dm(c.lastShiftAt)}
+                  </div>
+                  <CoreRow c={c} onSaved={load} />
+                  <OwnerTools c={c} onDone={load} />
                 </div>
+                {c.cashOnHand > 0 && (
+                  <span className="text-sm text-amber-700 dark:text-amber-400">на руках {formatTenge(c.cashOnHand)}</span>
+                )}
               </li>
             ))}
-          </ul>
-        </section>
-      )}
-
-      {/* Итог для конца смены */}
-      <section className="rounded-2xl bg-white p-3 dark:bg-neutral-900">
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-          <span>
-            На смене: <b>{s.onShift}</b>
-          </span>
-          <span>
-            Работали сегодня: <b>{s.worked}</b>
-          </span>
-          <span>
-            Доставок: <b>{s.deliveries}</b>
-          </span>
-          <span>
-            Наличных у курьеров: <b>{formatTenge(s.cashOnHand)}</b>
-          </span>
-        </div>
-        {s.open.length === 0 ? (
-          <p className="mt-2 text-sm text-emerald-700 dark:text-emerald-400">✓ Со всеми рассчитались</p>
-        ) : (
-          <p className="mt-2 text-sm text-amber-700 dark:text-amber-400">
-            Не рассчитаны:{' '}
-            {s.open
-              .map(
-                (o) =>
-                  `${o.name}${o.cashOnHand > 0 ? ` — ${formatTenge(o.cashOnHand)}` : ''}` +
-                  `${o.card ? ` · картой ${formatTenge(o.card)}` : ''}${o.waiting ? ' (ждёт вас)' : ''}`,
-              )
-              .join(', ')}
-          </p>
+          </Group>
         )}
-      </section>
 
-      {data.debts.length > 0 && (
-        <Group title={`⚠️ Не рассчитаны с прошлых смен · ${data.debts.length}`}>
-          {data.debts.map((c) => (
-            <CourierCard key={c.id} c={c} busy={busy} act={act} reload={load} />
-          ))}
-        </Group>
-      )}
+        <ArchiveSection onChanged={load} />
+      </div>
+    </GuaranteeCtx.Provider>
+  );
+}
 
-      <Group title={`На смене · ${data.onShift.length}`} empty="Сейчас никого на смене">
-        {data.onShift.map((c) => (
-          <CourierCard key={c.id} c={c} busy={busy} act={act} reload={load} />
+const GUARANTEE_MODES: { mode: GuaranteeCfg['mode']; label: string }[] = [
+  { mode: 'OFF', label: 'Выключена' },
+  { mode: 'CORE', label: 'Основным' },
+  { mode: 'ALL', label: 'Всем' },
+];
+
+/**
+ * Гарантия за смену: кому включена и ставка. Отдельным курьерам —
+ * кнопкой в карточке курьера
+ */
+function GuaranteePanel({ cfg, onSaved }: { cfg: GuaranteeCfg; onSaved: (c: GuaranteeCfg) => void }) {
+  const [rate, setRate] = useState(String(cfg.rate));
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setRate(String(cfg.rate)), [cfg.rate]);
+  const save = async (body: Partial<GuaranteeCfg>) => {
+    setBusy(true);
+    try {
+      onSaved(await api.post<GuaranteeCfg>('/admin/couriers/guarantee', body));
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const rateNum = Number(rate);
+  return (
+    <section className="rounded-2xl bg-white p-3 text-sm dark:bg-neutral-900">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold">💰 Гарантия за смену</span>
+        {GUARANTEE_MODES.map((m) => (
+          <button
+            key={m.mode}
+            disabled={busy}
+            onClick={() => cfg.mode !== m.mode && save({ mode: m.mode })}
+            className={`rounded-lg px-2.5 py-1 ${
+              cfg.mode === m.mode ? 'bg-emerald-600 text-white' : 'border border-black/10 dark:border-white/15'
+            }`}
+          >
+            {m.label}
+          </button>
         ))}
-      </Group>
+        <span className="ml-1">ставка</span>
+        <input
+          inputMode="numeric"
+          value={rate}
+          onChange={(e) => setRate(e.target.value.replace(/\D/g, ''))}
+          className="w-20 rounded border px-1 py-0.5 dark:bg-neutral-800"
+        />
+        <span>₸/ч</span>
+        {rateNum !== cfg.rate && rate !== '' && (
+          <button disabled={busy} className="underline" onClick={() => save({ rate: rateNum })}>
+            Сохранить
+          </button>
+        )}
+      </div>
+      <p className="mt-1 text-xs text-neutral-500">
+        За часы графика в очереди — не меньше {formatTenge(cfg.rate)} за час, за весь день: платим большее из гарантии и
+        доставок. Приехал раньше графика сам — до начала графика не считается; откликнулся на вызов — с приезда. Время вне
+        очереди не считается; не забрал заказ больше {cfg.maxMissed} раз за день — гарантии нет. Доплата добавляется к
+        расчёту в конце смены.
+        {cfg.couriers.length > 0 && ` Отдельно включена курьерам: ${cfg.couriers.length}.`}
+      </p>
+    </section>
+  );
+}
 
-      {data.finished.length > 0 && (
-        <Group title={`Отработали сегодня · ${data.finished.length}`}>
-          {data.finished.map((c) => (
-            <CourierCard key={c.id} c={c} busy={busy} act={act} reload={load} />
-          ))}
-        </Group>
+/** Строка в карточке курьера: гарантия ему включена или нет */
+function GuaranteeRow({ c }: { c: { id: string; isCore?: boolean } }) {
+  const { cfg, reload } = useContext(GuaranteeCtx);
+  const [busy, setBusy] = useState(false);
+  if (!cfg) return null;
+  const own = cfg.couriers.includes(c.id);
+  const byMode = cfg.mode === 'ALL' || (cfg.mode === 'CORE' && !!c.isCore);
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/admin/couriers/${c.id}/guarantee`, { on: !own });
+      reload();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-1 text-xs">
+      {own ? (
+        <span className="text-emerald-700 dark:text-emerald-400">
+          💰 Гарантия включена отдельно ·{' '}
+          <button disabled={busy} className="underline" onClick={toggle}>
+            выключить
+          </button>
+        </span>
+      ) : byMode ? (
+        <span className="text-emerald-700 dark:text-emerald-400">
+          💰 Гарантия · {cfg.mode === 'ALL' ? 'включена всем' : 'включена основным'}
+        </span>
+      ) : (
+        <button disabled={busy} className="text-emerald-700 underline dark:text-emerald-400" onClick={toggle}>
+          💰 Включить гарантию
+        </button>
       )}
-
-      {data.others.length > 0 && (
-        <Group title={`Остальные курьеры · ${data.others.length}`}>
-          {data.others.map((c) => (
-            <li key={c.id} className="flex items-center gap-3 rounded-2xl bg-white p-3 dark:bg-neutral-900">
-              <Photo id={c.id} has={c.hasPhoto} size={40} />
-              <div className="flex-1">
-                <div className="font-medium">
-                  {c.isCore && '⭐ '}
-                  {c.name}
-                </div>
-                <div className="text-xs text-neutral-500">
-                  {c.phone ?? '—'} · последняя смена {dm(c.lastShiftAt)}
-                </div>
-                <CoreRow c={c} onSaved={load} />
-                <OwnerTools c={c} onDone={load} />
-              </div>
-              {c.cashOnHand > 0 && (
-                <span className="text-sm text-amber-700 dark:text-amber-400">на руках {formatTenge(c.cashOnHand)}</span>
-              )}
-            </li>
-          ))}
-        </Group>
-      )}
-
-      <ArchiveSection onChanged={load} />
     </div>
   );
 }
@@ -822,6 +943,7 @@ function OwnerTools({
   return (
     <div className="mt-1 text-xs">
       {paused}
+      <GuaranteeRow c={c} />
       {negative && (
         <div className="mt-1 text-red-600 dark:text-red-400">
           Счёт наличных в минусе: {formatTenge(-(c.cashOnHand ?? 0))} — сдал больше, чем числилось.{' '}

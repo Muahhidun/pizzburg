@@ -67,6 +67,16 @@ interface Queue {
   pause: (QueuePerson & { minutesLeft: number | null })[];
 }
 
+interface Guarantee {
+  rate: number;
+  maxMissed: number;
+  graph: { startHour: number; endHour: number } | null;
+  minutes: number;
+  guaranteed: number;
+  earned: number;
+  missed: boolean;
+}
+
 interface Me {
   courier: { name: string; status: 'PENDING' | 'ACTIVE'; pausedUntil?: string | null; newsSeen?: string | null };
   shift: {
@@ -83,6 +93,8 @@ interface Me {
   tasks: Task[];
   queue?: Queue;
   today: { deliveries: number; earned: number };
+  /** Гарантия за смену — только тем, кому включена */
+  guarantee?: Guarantee | null;
   cash: {
     balance: number;
     pendingHandover: { amount: number; createdAt: string } | null;
@@ -458,6 +470,8 @@ export default function CourierPage() {
       </header>
 
       {me.queue && <QueueStrip queue={me.queue} photos={photos} />}
+
+      {me.guarantee && <GuaranteeNote g={me.guarantee} />}
 
       {/* Что нового — не мешаем, пока везёт заказ */}
       {me.courier.status === 'ACTIVE' && me.tasks.length === 0 && 'newsSeen' in me.courier && (
@@ -1173,6 +1187,27 @@ function ShiftHistory({
 }
 
 /** Цвета берём из темы Telegram: приложение выглядит частью чата */
+/**
+ * Гарантия за смену (Дом, 16.12.2026): за часы графика в очереди — не
+ * меньше ставки за час; платим большее из гарантии и заработка
+ */
+function GuaranteeNote({ g }: { g: Guarantee }) {
+  const pad = (h: number) => `${String(h).padStart(2, '0')}:00`;
+  const time = `${Math.floor(g.minutes / 60)} ч${g.minutes % 60 ? ` ${g.minutes % 60} мин` : ''}`;
+  let text: string;
+  if (g.missed) {
+    text = `Гарантия ${tenge(g.rate)}/ч сегодня не действует: не забраны назначенные заказы больше ${g.maxMissed} раз.`;
+  } else if (!g.graph) {
+    text = `Гарантия ${tenge(g.rate)}/ч — только в часы графика. Сегодня вас нет в графике: оплата за доставки.`;
+  } else {
+    text =
+      `Гарантия ${tenge(g.rate)}/ч с ${pad(g.graph.startHour)} до ${pad(g.graph.endHour)}. ` +
+      `В очереди по графику ${time} — не меньше ${tenge(g.guaranteed)}, за доставки ${tenge(g.earned)}. ` +
+      'Заплатим большее. Время вне очереди не считается.';
+  }
+  return <div className="mb-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">💰 {text}</div>;
+}
+
 function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div

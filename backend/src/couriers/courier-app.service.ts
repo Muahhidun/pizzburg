@@ -16,6 +16,7 @@ import { courierSettings, queueOrderBy } from './courier-settings';
 import { CustomerNoticesService } from './customer-notices.service';
 import { HousePointsService } from './house-points';
 import { CourierScheduleService } from './courier-schedule.service';
+import { CourierGuaranteeService } from './courier-guarantee';
 import { verifyQrToken } from './dispatch-qr';
 import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-completion';
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
@@ -62,6 +63,7 @@ export class CourierAppService implements OnModuleInit {
     private readonly notices?: CustomerNoticesService,
     private readonly schedule?: CourierScheduleService,
     private readonly housePoints?: HousePointsService,
+    private readonly guarantee?: CourierGuaranteeService,
   ) {}
 
   private readonly logger = new Logger(CourierAppService.name);
@@ -250,11 +252,16 @@ export class CourierAppService implements OnModuleInit {
         : [];
 
     const since = startOfDay();
-    const today = await this.prisma.courierPayoutLine.aggregate({
-      where: { courierId: courier.id, createdAt: { gte: since } },
-      _sum: { amount: true },
-      _count: { _all: true },
-    });
+    const [today, todayTrips] = await Promise.all([
+      this.prisma.courierPayoutLine.aggregate({
+        where: { courierId: courier.id, createdAt: { gte: since } },
+        _sum: { amount: true },
+      }),
+      // Доплата по гарантии — тоже строка начисления, но не доставка
+      this.prisma.courierPayoutLine.count({
+        where: { courierId: courier.id, createdAt: { gte: since }, type: { in: ['DELIVERY', 'EXTRA_TRIP'] } },
+      }),
+    ]);
 
     return {
       courier: {
@@ -342,7 +349,9 @@ export class CourierAppService implements OnModuleInit {
             : {}),
         };
       })),
-      today: { deliveries: today._count._all, earned: today._sum.amount ?? 0 },
+      today: { deliveries: todayTrips, earned: today._sum.amount ?? 0 },
+      // Гарантия за смену (Дом, 16.12.2026): только тем, кому включена
+      guarantee: this.guarantee ? await this.guarantee.today(actor.tenantId, actor.tenantSettings, courier) : null,
       history: await this.history(courier.id),
     };
   }

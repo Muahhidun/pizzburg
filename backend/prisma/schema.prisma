@@ -1684,6 +1684,8 @@ enum CourierPayoutType {
   EXTRA_TRIP
   FAILED_TRIP
   ADJUSTMENT
+  /// Доплата до гарантии за смену (Дом, 16.12.2026)
+  GUARANTEE
 }
 
 /// Начисление курьеру. Итог смены = сумма строк смены; выплачено —
