@@ -7,6 +7,8 @@ import {
   findExact,
   findLoose,
   RENAMED_STREETS,
+  sameHouseNumber,
+  withoutFirstName,
   normalize,
   parseQuery,
   searchAddresses,
@@ -320,4 +322,47 @@ test('переименованные улицы в настоящем справ
   assert.ok(!searchStreets(book, 'комиссаров').includes('Сарыарка (Атыгай)'));
   // «көшесі» — тип улицы, а не слово для опечаток
   assert.deepEqual(searchStreets(book, 'кошербаева'), ['улица Ерганата Кушербаева']);
+});
+
+test('один дом — одна строка подсказки, даже под двумя названиями', () => {
+  const E: AddressEntry[] = [
+    { street: 'улица Маншук Маметовой', house: '67', lat: 51.7150617, lng: 75.2935923 },
+    { street: 'улица Маншук Маметовой', house: '69', lat: 51.7152469, lng: 75.2917791 },
+    { street: 'Московская', house: '67', lat: 51.715097, lng: 75.293698 },
+    { street: 'улица Беркимбаева', house: '95/1', lat: 51.723724, lng: 75.3057014 },
+    { street: 'улица Естая Беркимбаева', house: '95/1', lat: 51.723675, lng: 75.305722 },
+  ];
+  assert.deepEqual(
+    searchAddresses(E, 'московская 6').map((e) => `${e.street}, ${e.house}`),
+    ['улица Маншук Маметовой, 67', 'улица Маншук Маметовой, 69'],
+  );
+  assert.deepEqual(
+    searchAddresses(E, 'беркимбаева 95/1').map((e) => e.street),
+    ['улица Беркимбаева'],
+  );
+});
+
+test('имя перед фамилией в названии улицы: «Естая Беркимбаева»', () => {
+  assert.equal(withoutFirstName('Естая Беркимбаева 95/1'), 'беркимбаева 951');
+  assert.equal(withoutFirstName('Беркимбаева 95'), null);
+  const E: AddressEntry[] = [{ street: 'улица Беркимбаева', house: '95/1', lat: 1, lng: 1 }];
+  assert.equal(findLoose(E, 'улица Естая Беркимбаева', '95/1')?.street, 'улица Беркимбаева');
+  assert.equal(searchAddresses(E, 'естая беркимбаева 95/1')[0]?.house, '95/1');
+  assert.deepEqual(searchStreets(E, 'естая беркимбаева'), ['улица Беркимбаева']);
+  // На настоящем справочнике полное название по-прежнему находится напрямую
+  assert.equal(searchAddresses(book, 'каныша сатпаева 38')[0]?.street, 'улица Каныша Сатпаева');
+});
+
+test('тот же номер дома, записанный как попало', () => {
+  assert.ok(sameHouseNumber('186', '186 сто 4 колеса'));
+  assert.ok(sameHouseNumber('32', '32'));
+  assert.ok(sameHouseNumber('22/4', '22/4'));
+  assert.ok(sameHouseNumber('192Е', '192 е'));
+  assert.ok(sameHouseNumber('15', 'дом 15'));
+  // Дробь и литера — уже другой дом
+  assert.ok(!sameHouseNumber('7', 'дом 7-2'));
+  assert.ok(!sameHouseNumber('54', '54/3'));
+  assert.ok(!sameHouseNumber('2', '2 А'));
+  assert.ok(!sameHouseNumber('2', '2а'));
+  assert.ok(!sameHouseNumber('163', '56'));
 });

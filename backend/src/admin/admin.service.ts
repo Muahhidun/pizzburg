@@ -44,7 +44,7 @@ import { PosterSyncService } from '../poster/poster-sync.service';
 import { PromotionsService } from '../promotions/promotions.service';
 import { OrderStatus } from '@prisma/client';
 import { GeoService } from '../geo/geo.service';
-import { streetKey } from '../geo/address-search';
+import { metersBetween, sameHouseNumber, streetKey } from '../geo/address-search';
 import { groupMissing, houseKey, MissingTask, parsePoint, tidyAddress } from '../geo/missing-coords';
 import { Point, streetHouseOf } from '../couriers/batching';
 import { cityOf, mapUrl } from '../couriers/courier-app.service';
@@ -1347,7 +1347,10 @@ export class AdminService {
     const same = hit
       ? await this.prisma.address.findFirst({ where: { tenantId: tenant.id, street: hit.street, house: hit.house } })
       : null;
-    const existing = same ?? candidates.find((c) => houseKey(c.street, c.house) === key);
+    const existing =
+      same ??
+      candidates.find((c) => houseKey(c.street, c.house) === key) ??
+      (await this.buildingAt(tenant.id, point, house));
     let address;
     if (existing) {
       address = await this.prisma.address.update({
@@ -1374,6 +1377,31 @@ export class AdminService {
     }
     this.geo.invalidate();
     return { address, created: !existing, point };
+  }
+
+  /**
+   * Дом справочника с тем же номером там, куда поставили точку (19.12.2026).
+   * Клиенты пишут «Московская» вместо «Маметовой», «Маршхур Жусупа», «дом
+   * 7-2», «186 сто 4 колеса» — по названию такой дом не найти, а по месту
+   * он очевиден: тот же номер в 40 м — это он, а не новый дом.
+   */
+  private async buildingAt(tenantId: string, point: { lat: number; lng: number }, house: string) {
+    const near = await this.prisma.address.findMany({
+      where: {
+        tenantId,
+        lat: { gte: point.lat - 0.0005, lte: point.lat + 0.0005 },
+        lng: { gte: point.lng - 0.0008, lte: point.lng + 0.0008 },
+      },
+    });
+    return (
+      near.find(
+        (a) =>
+          a.lat !== null &&
+          a.lng !== null &&
+          metersBetween(a.lat, a.lng, point.lat, point.lng) <= 40 &&
+          sameHouseNumber(a.house, house),
+      ) ?? null
+    );
   }
 
   /** Заявки «моего адреса нет в списке» */

@@ -231,7 +231,9 @@ export function searchStreets(
   limit = 8,
 ): string[] {
   const exact = streetsBy(entries, query, limit, false);
-  const direct = exact.length ? exact : streetsBy(entries, query, limit, true);
+  let direct = exact.length ? exact : streetsBy(entries, query, limit, true);
+  const short = withoutFirstName(query);
+  if (direct.length === 0 && short) direct = streetsBy(entries, short, limit, false);
   // Старое название — сначала улица под новым
   const renamed = renamedQueries(query)
     .flatMap((q) => streetsBy(entries, q, limit, false))
@@ -370,20 +372,54 @@ export function searchAddresses(
   limit = 8,
 ): AddressEntry[] {
   const exact = addressesBy(entries, query, limit, false);
-  const direct = exact.length ? exact : addressesBy(entries, query, limit, true);
+  let direct = exact.length ? exact : addressesBy(entries, query, limit, true);
+  const short = withoutFirstName(query);
+  if (direct.length === 0 && short) direct = addressesBy(entries, short, limit, false);
   const renamed = renamedQueries(query)
     .flatMap((q) => addressesBy(entries, q, limit, false))
     .filter((e) => !inVillage(e.street));
-  if (renamed.length === 0) return direct;
-  const seen = new Set<string>();
-  return [...renamed, ...direct]
-    .filter((e) => {
-      const k = `${streetKey(e.street)}|${normalize(e.house).replace(/\s+/g, '')}`;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    })
-    .slice(0, limit);
+  return oneBuildingOnce([...renamed, ...direct]).slice(0, limit);
+}
+
+const compactHouse = (house: string) => normalize(house).replace(/\s+/g, '');
+
+/**
+ * Один дом — одна строка подсказки (19.12.2026). «Московская, 67» и «улица
+ * Маншук Маметовой, 67» — одно здание под старым и новым названием, и
+ * клиенту незачем выбирать между ними. Тот же номер и точки рядом — тот же
+ * дом; первым стоит лучшее совпадение, его и оставляем.
+ */
+function oneBuildingOnce(list: AddressEntry[]): AddressEntry[] {
+  const kept: AddressEntry[] = [];
+  for (const e of list) {
+    const h = compactHouse(e.house);
+    const twin = kept.some(
+      (k) =>
+        compactHouse(k.house) === h &&
+        (streetKey(k.street) === streetKey(e.street) ||
+          (typeof k.lat === 'number' &&
+            typeof k.lng === 'number' &&
+            typeof e.lat === 'number' &&
+            typeof e.lng === 'number' &&
+            metersBetween(k.lat, k.lng, e.lat, e.lng) <= SAME_BUILDING_M)),
+    );
+    if (!twin) kept.push(e);
+  }
+  return kept;
+}
+
+/**
+ * Запрос без имени перед фамилией: «Естая Беркимбаева 95/1» → «Беркимбаева
+ * 95/1». 2ГИС пишет «улица Естая Беркимбаева», OSM — «улица Беркимбаева»,
+ * и имени в справочнике может не быть вовсе. Только когда полный запрос не
+ * нашёл ничего.
+ */
+export function withoutFirstName(query: string): string | null {
+  const { words, house } = parseQuery(query);
+  if (words.length < 2) return null;
+  const last = words[words.length - 1];
+  if (last.length < 4 || isNumberToken(last)) return null;
+  return house ? `${last} ${house}` : last;
 }
 
 function addressesBy(entries: AddressEntry[], query: string, limit: number, fuzzy: boolean): AddressEntry[] {
@@ -472,6 +508,25 @@ export function findLoose(
       metersBetween(first.lat!, first.lng!, e.lat, e.lng) <= SAME_BUILDING_M,
   );
   return sameBuilding ? first : null;
+}
+
+/**
+ * Тот же номер дома, записанный как попало: «дом 7-2» — это 7, «186 сто 4
+ * колеса» — 186. Буква сразу за номером — уже другой дом: «2 А» не «2».
+ */
+export function sameHouseNumber(directory: string, typed: string): boolean {
+  const d = compactHouse(directory);
+  const t = compactHouse(typed);
+  if (!d || !t) return false;
+  if (d === t) return true;
+  if (!/^[0-9]+$/.test(d)) return false;
+  const m = typed.toLowerCase().trim().replace(/^дом\s*/, '').match(/^([0-9]+)\s*(.*)$/s);
+  if (!m || m[1] !== d) return false;
+  const rest = m[2];
+  // «7/2», «7-2» — дробь, другой корпус; «2 А», «2а», «2к1» — литера
+  if (/^[/-]?\s*[0-9]/.test(rest)) return false;
+  if (/^-?\s*\p{L}(?!\p{L})/u.test(rest)) return false;
+  return true;
 }
 
 /** Две точки ближе — один и тот же дом, записанный дважды */
