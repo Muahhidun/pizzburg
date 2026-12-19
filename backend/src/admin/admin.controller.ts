@@ -534,6 +534,12 @@ export class AdminController {
     return this.admin.missingCoords(Number(days) || 30);
   }
 
+  /** Подсказка точки одного дома: для карты по ссылке из Telegram */
+  @Get('addresses/point-hint')
+  pointHint(@Query('street') street?: string, @Query('house') house?: string) {
+    return this.admin.pointHint(street ?? '', house ?? '');
+  }
+
   @Post('addresses/point')
   async setAddressPoint(@AdminActor() actor: AdminActorValue, @Body() dto: SetAddressPointDto) {
     const result = await this.admin.setAddressPoint(dto);

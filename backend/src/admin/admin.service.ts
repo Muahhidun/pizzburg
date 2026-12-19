@@ -1178,8 +1178,34 @@ export class AdminService {
    * может проверить направление связки. Рядом — подсказка точки по
    * отметкам «Доставлен» курьеров.
    */
+  /**
+   * Список домов без точки считается дорого: на каждый заказ — нечёткий
+   * поиск по всему справочнику. 19.12.2026 он держал весь сервер 17–35 с
+   * (касса, планшет и приложение ждали). Теперь: одинаковые адреса ищем
+   * один раз, отдаём управление каждые 5 адресов и держим ответ 2 минуты.
+   */
+  private missingCache = new Map<string, { at: number; value: Promise<unknown> }>();
+
   async missingCoords(days = 30) {
     const tenant = await this.tenant();
+    const key = `${tenant.id}:${days}`;
+    const hit = this.missingCache.get(key);
+    if (hit && Date.now() - hit.at < 120_000) return hit.value as ReturnType<AdminService['computeMissingCoords']>;
+    const value = this.computeMissingCoords(tenant, days);
+    this.missingCache.set(key, { at: Date.now(), value });
+    value.catch(() => this.missingCache.delete(key));
+    return value;
+  }
+
+  private async computeMissingCoords(tenant: { id: string; slug: string }, days: number) {
+    const memo = new Map<string, Promise<{ lat: number; lng: number } | null>>();
+    let steps = 0;
+    const coordsOf = async (street: string, house: string) => {
+      if (++steps % 5 === 0) await new Promise((r) => setImmediate(r));
+      const k = houseKey(street, house);
+      if (!memo.has(k)) memo.set(k, this.geo.coordsOf(tenant.slug, street, house));
+      return memo.get(k)!;
+    };
     const since = new Date(Date.now() - Math.min(Math.max(days, 1), 120) * 86_400_000);
     const [tasks, venues, withoutCoords] = await Promise.all([
       this.prisma.deliveryTask.findMany({
@@ -1206,7 +1232,7 @@ export class AdminService {
       if (v.lat != null && v.lng != null) venuePoints.push({ lat: v.lat, lng: v.lng });
       else {
         const sh = streetHouseOf(v.address);
-        const p = sh ? await this.geo.coordsOf(tenant.slug, sh.street, sh.house) : null;
+        const p = sh ? await coordsOf(sh.street, sh.house) : null;
         if (p) venuePoints.push(p);
       }
     }
@@ -1228,7 +1254,7 @@ export class AdminService {
         noAddress++;
         continue;
       }
-      if (house && (await this.geo.coordsOf(tenant.slug, street, house))) continue;
+      if (house && (await coordsOf(street, house))) continue;
       missing.push({
         street,
         house,
@@ -1261,7 +1287,42 @@ export class AdminService {
    * заводим с координатами. Написание улицы подтягиваем к справочнику,
    * как при обычном добавлении.
    */
+  /**
+   * Подсказка точки одного дома — для карты из Telegram (Дом, 19.12.2026).
+   * Только заказы этого дома, без пересчёта всего списка.
+   */
+  async pointHint(street: string, house: string) {
+    const tenant = await this.tenant();
+    const since = new Date(Date.now() - 120 * 86_400_000);
+    const tasks = await this.prisma.deliveryTask.findMany({
+      where: {
+        tenantId: tenant.id,
+        kind: 'DELIVERY',
+        createdAt: { gte: since },
+        handoffLat: { not: null },
+        order: { address: { path: ['street'], equals: street } },
+      },
+      select: { createdAt: true, handoffLat: true, handoffLng: true, order: { select: { number: true, address: true } } },
+      take: 200,
+    });
+    const venues = await this.prisma.venue.findMany({ where: { tenantId: tenant.id }, select: { lat: true, lng: true } });
+    const venuePoints = venues.flatMap((v) => (v.lat != null && v.lng != null ? [{ lat: v.lat, lng: v.lng }] : []));
+    const want = houseKey(street, house);
+    const rows: MissingTask[] = tasks
+      .filter((t) => houseKey(street, String((t.order?.address as { house?: string } | null)?.house ?? '')) === want)
+      .map((t) => ({
+        street,
+        house,
+        number: String(t.order?.number ?? '—'),
+        at: t.createdAt,
+        handoff: { lat: t.handoffLat!, lng: t.handoffLng! },
+      }));
+    const point = await this.geo.coordsOf(tenant.slug, street, house);
+    return { point, suggestion: rows.length ? groupMissing(rows, venuePoints)[0]?.suggestion ?? null : null };
+  }
+
   async setAddressPoint(dto: SetAddressPointDto) {
+    this.missingCache.clear();
     const tenant = await this.tenant();
     const point = parsePoint(dto.point);
     if (!point) {

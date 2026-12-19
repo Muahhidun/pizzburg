@@ -3,7 +3,7 @@
 import 'leaflet/dist/leaflet.css';
 import { useEffect, useRef, useState } from 'react';
 import type { CircleMarker, Map as LeafletMap } from 'leaflet';
-import { AddressesResponse, api, MissingCoordsResponse } from '@/lib/api';
+import { AddressesResponse, api } from '@/lib/api';
 
 /**
  * Точка дома с телефона (Дом, 19.12.2026): из Telegram «у адреса нет точки»
@@ -30,17 +30,22 @@ export function FixPoint({ street, house, order }: { street: string; house: stri
     let dead = false;
     (async () => {
       const L = (await import('leaflet')).default;
-      const [dir, missing] = await Promise.all([
+      // Подсказка одного дома, а не весь список «без координат»: тот
+      // считается долго и держит сервер
+      const [dir, hintRes] = await Promise.all([
         api.get<AddressesResponse>(`/admin/addresses?q=${encodeURIComponent(street)}&page=1`).catch(() => null),
-        api.get<MissingCoordsResponse>('/admin/addresses/missing-coords?days=90').catch(() => null),
+        api
+          .get<{ suggestion: { lat: number; lng: number; used: number; total: number } | null }>(
+            `/admin/addresses/point-hint?street=${encodeURIComponent(street)}&house=${encodeURIComponent(house)}`,
+          )
+          .catch(() => null),
       ]);
       if (dead || !box.current) return;
       const sameStreet = (dir?.items ?? []).filter(
         (a) => norm(a.street) === norm(street) && typeof a.lat === 'number' && typeof a.lng === 'number',
       );
       const exact = sameStreet.find((a) => norm(a.house) === norm(house));
-      const suggestion = missing?.items.find((m) => norm(m.street) === norm(street) && norm(m.house) === norm(house))
-        ?.suggestion;
+      const suggestion = hintRes?.suggestion;
       let center = CITY;
       let zoom = 13;
       let start: { lat: number; lng: number } | null = null;

@@ -148,7 +148,7 @@ export default function AddressesPage() {
         </section>
       )}
 
-      <MissingCoords />
+      {!fix && <MissingCoords />}
 
       <section className="mt-6 rounded-2xl border border-black/10 p-4 dark:border-white/15">
         <h2 className="text-lg font-semibold">Добавить адрес</h2>
