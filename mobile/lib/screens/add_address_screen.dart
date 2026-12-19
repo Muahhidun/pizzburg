@@ -27,6 +27,7 @@ class _AddAddressScreenState extends State<AddAddressScreen> {
   final _flat = TextEditingController();
   final _entrance = TextEditingController();
   final _floor = TextEditingController();
+  final _picker = GlobalKey<AddressPickerState>();
   bool _saving = false;
   String? _error;
 
@@ -41,6 +42,12 @@ class _AddAddressScreenState extends State<AddAddressScreen> {
   }
 
   Future<void> _save() async {
+    // Единственная подсказка подставится сама; несколько — выбрать из списка
+    final notPicked = _picker.currentState?.checkPicked();
+    if (notPicked != null) {
+      setState(() => _error = notPicked);
+      return;
+    }
     if (_street.text.trim().isEmpty || _house.text.trim().isEmpty) {
       setState(() => _error = S.pickStreetFromHints);
       return;
@@ -108,7 +115,7 @@ class _AddAddressScreenState extends State<AddAddressScreen> {
             ),
             const SizedBox(height: Gap.block),
 
-            AddressPicker(street: _street, house: _house),
+            AddressPicker(key: _picker, street: _street, house: _house),
             const SizedBox(height: Gap.md),
             Row(
               children: [

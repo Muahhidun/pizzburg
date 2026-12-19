@@ -87,6 +87,16 @@ export class CustomerNoticesService {
     }, taskId);
   }
 
+  /** Везёт не наш курьер (такси): клиенту — то же «курьер едет» */
+  async carrierOnWay(orderId: string, tenantId: string) {
+    await this.safe(() => this.move(orderId, tenantId, 'ON_WAY', true), orderId);
+  }
+
+  /** Такси довезло: заказ закрывается тихо, как после «Доставлен» */
+  async carrierDelivered(orderId: string, tenantId: string) {
+    await this.safe(() => this.move(orderId, tenantId, 'DELIVERED', false), orderId);
+  }
+
   private async onWay(taskId: string) {
     const task = await this.load(taskId);
     if (!task || task.status !== 'PICKED_UP' || !this.on(task)) return;

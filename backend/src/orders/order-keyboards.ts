@@ -26,7 +26,12 @@ export function isAccepted(status: string): boolean {
   return status !== 'NEW' && status !== 'CANCELLED';
 }
 
-export function menuKeyboard(orderId: string, accepted = false, changeFulfillment = false): InlineButton[][] {
+export function menuKeyboard(
+  orderId: string,
+  accepted = false,
+  changeFulfillment = false,
+  extraRows: InlineButton[][] = [],
+): InlineButton[][] {
   return [
     // Глагол, а не метка: «✅ Принят» читался как статус (Дом, 28.11.2026)
     ...(accepted ? [] : [[{ text: '✅ Принять заказ', callback_data: `o:a:${orderId}` }]]),
@@ -35,6 +40,8 @@ export function menuKeyboard(orderId: string, accepted = false, changeFulfillmen
       { text: '🚫 Нет позиции', callback_data: `o:s:${orderId}:` },
     ],
     ...(changeFulfillment ? [[{ text: 'Изменить способ получения', callback_data: `o:f:${orderId}` }]] : []),
+    // «На такси» и обратно (Дом, 20.12.2026)
+    ...extraRows,
     [{ text: '◂ Свернуть', callback_data: `o:x:${orderId}` }],
   ];
 }

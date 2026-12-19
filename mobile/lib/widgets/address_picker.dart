@@ -47,10 +47,57 @@ class AddressPickerState extends State<AddressPicker> {
   bool _detectNeedsSettings = false;
   List<AddressSuggestion> _nearby = const [];
 
+  /// Для какого текста улицы пришли подсказки `_streets`: подставлять
+  /// единственный вариант можно, только если он про то, что сейчас в поле
+  String? _streetsFor;
+  final _streetFocus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    // Поле уже заполнено (адрес из своих данных) — он выбран, не набран
+    _streetPicked = widget.street.text.trim().isNotEmpty;
+    _streetFocus.addListener(() {
+      if (!_streetFocus.hasFocus) _pickOnlyChoice();
+    });
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
+    _streetFocus.dispose();
     super.dispose();
+  }
+
+  /// Единственная подсказка под набранным текстом (Дом, 20.12.2026).
+  ///
+  /// Не каждый догадается нажать на подсказку: набрал «московская 67»,
+  /// под полем остался один адрес — его и подставляем, когда человек ушёл
+  /// из поля или нажал «Заказать». Два и больше — выбирает сам.
+  AddressSuggestion? _onlyChoice() {
+    if (_manual || _streetPicked || _streets.length != 1) return null;
+    if (_streetsFor != widget.street.text) return null;
+    return _streets.first;
+  }
+
+  bool _pickOnlyChoice() {
+    final only = _onlyChoice();
+    if (only == null) return false;
+    _pickStreet(only);
+    return true;
+  }
+
+  /// Для экранов без формы (новый адрес в профиле): null — адрес выбран
+  String? checkPicked() => _validateStreet(widget.street.text);
+
+  /// Улица — только из справочника. Свободный ввод — через «Моего адреса
+  /// нет в списке»: иначе курьер едет по «Беркембаева 113», которой нет.
+  String? _validateStreet(String? value) {
+    final basic = validateStreet(value);
+    if (basic != null) return basic;
+    if (_manual || _streetPicked) return null;
+    if (_pickOnlyChoice()) return null;
+    return S.pickAddressFromList;
   }
 
   void _onStreetChanged(String value) {
@@ -68,7 +115,12 @@ class AddressPickerState extends State<AddressPicker> {
       }
       try {
         final items = await context.read<ApiClient>().suggestAddress(value);
-        if (mounted) setState(() => _streets = items);
+        if (mounted) {
+          setState(() {
+            _streets = items;
+            _streetsFor = value;
+          });
+        }
       } catch (_) {
         if (mounted) setState(() => _streets = const []);
       }
@@ -331,7 +383,8 @@ class AddressPickerState extends State<AddressPicker> {
           label: S.street,
           controller: widget.street,
           formatters: streetInputFormatters,
-          validator: validateStreet,
+          validator: _validateStreet,
+          focusNode: _streetFocus,
           capitalize: true,
           onChanged: _manual ? null : _onStreetChanged,
         ),
@@ -472,6 +525,7 @@ class FieldCard extends StatelessWidget {
   final int maxLines;
   final bool capitalize;
   final ValueChanged<String>? onChanged;
+  final FocusNode? focusNode;
 
   const FieldCard({
     super.key,
@@ -483,6 +537,7 @@ class FieldCard extends StatelessWidget {
     this.maxLines = 1,
     this.capitalize = false,
     this.onChanged,
+    this.focusNode,
   });
 
   @override
@@ -490,6 +545,7 @@ class FieldCard extends StatelessWidget {
     final c = context.colors;
     return TextFormField(
       controller: controller,
+      focusNode: focusNode,
       inputFormatters: formatters,
       keyboardType: keyboard,
       maxLines: maxLines,

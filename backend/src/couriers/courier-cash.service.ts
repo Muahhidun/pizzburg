@@ -113,6 +113,26 @@ export function handoverLines(rows: HandoverOrder[], amount: number): string {
 
 const tenge = (n: number) => `${n.toLocaleString('ru-RU')} ₸`;
 
+/**
+ * Итог расходов на доставку с такси (Дом, 20.12.2026): «На доставку
+ * 60 000 ₸: курьерам 56 000 ₸ · 40 дост., такси 4 000 ₸ · 4 дост. (~1 000 ₸
+ * за поездку)». Без такси строки нет — курьерская сумма уже выше.
+ */
+export function deliverySpendText(
+  couriers: number,
+  courierTrips: number,
+  taxis: { price: number | null; order: { number: number } }[],
+): string {
+  if (taxis.length === 0) return '';
+  const priced = taxis.filter((t) => t.price !== null);
+  const taxiSum = priced.reduce((sum, t) => sum + t.price!, 0);
+  const avg = priced.length ? ` (~${tenge(Math.round(taxiSum / priced.length))} за поездку)` : '';
+  const missing = taxis.filter((t) => t.price === null).map((t) => `№${t.order.number}`);
+  return `\n💸 На доставку ${tenge(couriers + taxiSum)}: курьерам ${tenge(couriers)} · ${courierTrips} дост., ` +
+    `такси ${tenge(taxiSum)} · ${taxis.length} дост.${avg}` +
+    (missing.length ? `\n⚠️ Такси без цены: ${missing.join(', ')} — ответьте боту ценой поездки` : '');
+}
+
 /** Общие отрезки поездки по связке в дороге считаются один раз. */
 export function courierRoadTime(intervals: (readonly [number, number])[]) {
   let total = 0;
@@ -1888,7 +1908,7 @@ export class CourierCashService implements OnModuleInit {
 
   async dailyReport(tenantId: string, since: Date, end: Date, shiftIds: string[], date: string) {
     const during = { gte: since, lt: end };
-    const [couriers, tasks, payouts, settlements] = await Promise.all([
+    const [couriers, tasks, payouts, settlements, taxis] = await Promise.all([
       this.prisma.courier.findMany({
         where: { tenantId, shifts: { some: { id: { in: shiftIds } } } },
         select: { id: true, fullName: true },
@@ -1914,6 +1934,12 @@ export class CourierCashService implements OnModuleInit {
       this.prisma.courierSettlement.findMany({
         where: { tenantId, status: 'CONFIRMED', OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, createdAt: during }] },
         select: { courierId: true, venuePays: true, earned: true },
+      }),
+      // Заказы, отправленные на такси (Дом, 20.12.2026)
+      this.prisma.taxiTrip.findMany({
+        where: { tenantId, cancelledAt: null, createdAt: during },
+        select: { price: true, order: { select: { number: true } } },
+        orderBy: { createdAt: 'asc' },
       }),
     ]);
     if (couriers.length === 0) return null;
@@ -1975,6 +2001,7 @@ export class CourierCashService implements OnModuleInit {
       (earned === paid ? `Курьерам выплачено ${tenge(paid)}` : `Курьерам: начислено ${tenge(earned)}, выдано ${tenge(paid)}`) +
       `${guaranteed ? ` · из них доплата по гарантии ${tenge(guaranteed)}` : ''}` +
       `${due ? ` · осталось выплатить ${tenge(due)}` : ''}${offset ? ` · зачтено ${tenge(offset)}` : ''}` +
+      deliverySpendText(earned, delivered.length + extras.length, taxis) +
       `${roadTiming}${orderTiming}`;
   }
 

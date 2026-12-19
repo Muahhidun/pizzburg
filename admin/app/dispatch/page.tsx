@@ -57,6 +57,8 @@ interface Task {
   alert: 'NO_COURIER' | 'NOT_READY' | 'ON_WAY' | null;
   /** Отдан курьеру Wolt: пакет отдают ему, наш курьер за заказом не придёт */
   wolt?: boolean;
+  /** Отправлен на такси: пакет отдают таксисту (Дом, 20.12.2026) */
+  taxi?: boolean;
   items: { name: string; qty: number; department: string | null; modifiers: string[] }[];
   /** Напитки с кассы WDrink: их приносят на раздачу */
   drinks?: { name: string; accepted: boolean } | null;
@@ -74,6 +76,8 @@ interface Task {
     canMarkDelivered?: boolean;
     /** Курьер Wolt забрал, а Wolt не сообщил — плитку снимает раздача */
     canMarkWoltTaken?: boolean;
+    /** Таксист забрал пакет */
+    canMarkTaxiTaken?: boolean;
     courierId?: string | null;
   };
 }
@@ -751,6 +755,7 @@ function Tile({
         )}
         {pickup && <span className="rounded bg-violet-600 px-1.5 py-0.5 text-white">самовывоз</span>}
         {task.wolt && <span className="rounded bg-sky-500 px-1.5 py-0.5 text-white">Wolt</span>}
+        {task.taxi && <span className="rounded bg-orange-500 px-1.5 py-0.5 text-white">такси</span>}
         {task.kind === 'EXTRA_TRIP' && (
           <span className="rounded bg-amber-500 px-1.5 py-0.5 text-white">довоз</span>
         )}
@@ -808,6 +813,8 @@ function Tile({
       ? 'bg-red-50 ring-2 ring-red-500'
       : task.wolt
         ? 'bg-sky-50 ring-2 ring-sky-400'
+        : task.taxi
+        ? 'bg-orange-50 ring-2 ring-orange-400'
         : pickup
         ? 'bg-violet-50 ring-2 ring-violet-300'
         : task.external
@@ -840,7 +847,7 @@ const STATUS_TEXT: Record<TaskStatus, string> = {
 };
 
 /** Большая карточка заказа: весь состав, адрес, телефон, оплата и действия */
-type TaskAction = 'ready' | 'undo-ready' | 'handed-over' | 'cancel' | 'picked-up' | 'delivered' | 'wolt-taken';
+type TaskAction = 'ready' | 'undo-ready' | 'handed-over' | 'cancel' | 'picked-up' | 'delivered' | 'wolt-taken' | 'taxi-taken';
 
 function TaskDialog({
   task,
@@ -895,6 +902,7 @@ function TaskDialog({
           {task.external && <span className="rounded bg-yellow-400 px-1.5 py-0.5 text-yellow-950">старое приложение</span>}
           {pickup && <span className="rounded bg-violet-600 px-1.5 py-0.5 text-white">самовывоз</span>}
           {task.wolt && <span className="rounded bg-sky-500 px-1.5 py-0.5 text-white">Wolt</span>}
+          {task.taxi && <span className="rounded bg-orange-500 px-1.5 py-0.5 text-white">такси</span>}
           {task.kind === 'EXTRA_TRIP' && <span className="rounded bg-amber-500 px-1.5 py-0.5 text-white">довоз</span>}
           {task.otherDepartments.map((x) => (
             <span key={x.name} className="rounded bg-teal-600 px-1.5 py-0.5 text-white">
@@ -904,7 +912,11 @@ function TaskDialog({
           ))}
         </div>
         <div className="mt-2 text-lg font-semibold">
-          {task.wolt ? 'Курьер Wolt — отдать пакет ему' : STATUS_TEXT[task.status]}
+          {task.wolt
+            ? 'Курьер Wolt — отдать пакет ему'
+            : task.taxi
+              ? 'Такси — отдать пакет таксисту'
+              : STATUS_TEXT[task.status]}
           {task.courier && <span className="text-emerald-700"> → {task.courier}</span>}
         </div>
 
@@ -1008,6 +1020,16 @@ function TaskDialog({
               className="rounded-xl bg-sky-500 py-3 text-xl font-semibold text-white"
             >
               Курьер Wolt забрал
+            </button>
+          )}
+          {d?.canMarkTaxiTaken && (
+            <button
+              onClick={() => {
+                if (confirm(`Таксист забрал №${task.number}? Плитка уйдёт с планшета.`)) onAction('taxi-taken');
+              }}
+              className="rounded-xl bg-orange-500 py-3 text-xl font-semibold text-white"
+            >
+              Таксист забрал
             </button>
           )}
           {d?.cancellable && (

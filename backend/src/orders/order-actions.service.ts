@@ -19,6 +19,7 @@ import { CancelReasonsService } from './cancel-reasons.service';
 import { newOrderMessage, OrdersService } from './orders.service';
 import { ShortageService } from './shortage.service';
 import { OrderFulfillmentService } from './order-fulfillment.service';
+import { paidOnline, taxiConfirmKeyboard, taxiMenuRow, TaxiActionsService } from './taxi-actions.service';
 
 /**
  * Кнопки под сообщением о заказе в группе кассиров.
@@ -56,6 +57,7 @@ export class OrderActionsService {
     private readonly shortage: ShortageService,
     private readonly cancelReasons: CancelReasonsService,
     private readonly fulfillment: OrderFulfillmentService,
+    private readonly taxi: TaxiActionsService,
   ) {}
 
   async handle(tenantId: string, q: Press, who: string) {
@@ -79,6 +81,7 @@ export class OrderActionsService {
         customer: true,
         tenant: { select: { settings: true } },
         dispatches: { select: { status: true, posterOrderId: true } },
+        taxiTrip: { select: { cancelledAt: true, pickedUpAt: true } },
       },
     });
     if (!order) return toast('Заказ не найден');
@@ -112,8 +115,30 @@ export class OrderActionsService {
     try {
       switch (step) {
         case 'm':
-          await setKeyboard(menuKeyboard(order.id, accepted, ['ACCEPTED', 'COOKING', 'READY'].includes(order.status)));
+          await setKeyboard(
+            menuKeyboard(
+              order.id,
+              accepted,
+              ['ACCEPTED', 'COOKING', 'READY'].includes(order.status),
+              taxiMenuRow(order.id, order, order.taxiTrip),
+            ),
+          );
           return toast('');
+        case 't':
+          await setKeyboard(taxiConfirmKeyboard(order.id));
+          return paidOnline(order)
+            ? toast('Подтвердите: заказ уйдёт из очереди наших курьеров')
+            : toast('Заказ не оплачен онлайн. Таксист деньги не берёт — сначала выставьте клиенту счёт Kaspi', true);
+        case 'ty': {
+          const text = await this.taxi.send(order, String(msg.chat.id), String(q.from.id), who);
+          await setKeyboard(actionsButton(order.id, accepted));
+          return toast(text, true);
+        }
+        case 'tr': {
+          const text = await this.taxi.release(order, who, String(q.from.id));
+          await setKeyboard(actionsButton(order.id, accepted));
+          return toast(text, true);
+        }
         case 'f':
           return toast(await this.fulfillment.start(tenantId, order.id, String(msg.chat.id), String(q.from.id), who));
         case 'fc':

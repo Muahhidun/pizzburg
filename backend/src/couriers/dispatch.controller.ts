@@ -98,6 +98,13 @@ export class DispatchController {
     return this.board.markWoltTaken(device, id);
   }
 
+  /** Таксист забрал пакет (Дом, 20.12.2026) */
+  @Post('tasks/:id/taxi-taken')
+  @HttpCode(200)
+  taxiTaken(@DispatchDevice() device: DispatchDeviceValue, @Param('id') id: string) {
+    return this.board.markTaxiTaken(device, id);
+  }
+
   /** Ручной статус: «Доставлен» (курьер успел отвезти, пока не было связи) */
   @Post('tasks/:id/delivered')
   @HttpCode(200)

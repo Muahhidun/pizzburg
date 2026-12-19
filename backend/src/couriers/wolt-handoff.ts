@@ -18,8 +18,16 @@ import { shortName } from './names';
  */
 export const WOLT_FLAG = 'WOLT';
 
-/** Фрагмент where: задачи, отданные Wolt, нашим курьерам не раздаём. */
-export const notHandedToWolt = { NOT: { flags: { has: WOLT_FLAG } } } satisfies Prisma.DeliveryTaskWhereInput;
+/** Заказ отправили на такси (taxi-handoff.ts): наши курьеры его не везут */
+export const TAXI_FLAG = 'TAXI';
+
+/**
+ * Фрагмент where: задачи, отданные Wolt или такси, нашим курьерам не
+ * раздаём, на смену под них не зовём и тревогу «нет курьера» не поднимаем.
+ */
+export const notHandedToWolt = {
+  NOT: { flags: { hasSome: [WOLT_FLAG, TAXI_FLAG] } },
+} satisfies Prisma.DeliveryTaskWhereInput;
 
 type Tx = Prisma.TransactionClient;
 
@@ -37,6 +45,7 @@ export function woltHandoffBlock(task: {
   courier?: { fullName: string } | null;
 } | null): string | null {
   if (!task || task.flags.includes(WOLT_FLAG)) return null;
+  if (task.flags.includes(TAXI_FLAG)) return 'Заказ уже отправлен на такси';
   const who = task.courier ? ` ${shortName(task.courier.fullName)}` : '';
   if (task.status === 'ASSIGNED') return `Заказ уже назначен нашему курьеру${who} — Wolt не нужен`;
   if (task.status === 'PICKED_UP') return `Заказ уже везёт наш курьер${who}`;

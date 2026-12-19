@@ -49,6 +49,7 @@ test('итог по курьерам: среднее на доставку, ко
     courier: { findMany: async () => [{ id: 'c', fullName: 'Абдуллаев Ростислав' }] },
     courierPayoutLine: { findMany: async () => [{ courierId: 'c', amount: 1600, settledAt: new Date() }] },
     courierSettlement: { findMany: async () => [{ courierId: 'c', venuePays: 1600, earned: 1600 }] },
+    taxiTrip: { findMany: async () => [] },
     // 10 и 30 мин в пути; от оформления 40 и 70 мин
     deliveryTask: { findMany: async () => [task([10, 0], [10, 10], [9, 30]), task([11, 0], [11, 30], [10, 20])] },
   } as never, {} as never, {} as never, {} as never, {} as never);
@@ -77,6 +78,7 @@ test('итог: предзаказ и «Доставлен» от раздачи
     courier: { findMany: async () => [{ id: 'c', fullName: 'Аманов Асылбек' }] },
     courierPayoutLine: { findMany: async () => [] },
     courierSettlement: { findMany: async () => [] },
+    taxiTrip: { findMany: async () => [] },
     deliveryTask: {
       findMany: async () => [
         t({}), // 30 мин

@@ -17,12 +17,15 @@ import { shortName } from './names';
 import { localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { deadlineAt, externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
 import { completeDelivery } from './delivery-completion';
-import { WOLT_FLAG, woltTookTask } from './wolt-handoff';
+import { TAXI_FLAG, WOLT_FLAG, woltTookTask } from './wolt-handoff';
+import { isTaxi, taxiTookTask } from './taxi-handoff';
 import { GeoService } from '../geo/geo.service';
 import { adminBaseUrl } from '../telegram/telegram.service';
 
 /** Отдан курьеру Wolt (flags есть у каждой плитки; у старых подмен в тестах — нет) */
 const isWolt = (t: { flags?: string[] | null }) => (t.flags ?? []).includes(WOLT_FLAG);
+/** Везёт не наш курьер: Wolt или такси */
+const handedOut = (t: { flags?: string[] | null }) => isWolt(t) || isTaxi(t);
 import { CourierAlertsService } from './courier-alerts.service';
 import { CustomerNoticesService } from './customer-notices.service';
 import { paymentLine } from './assignment.service';
@@ -181,14 +184,16 @@ export class DispatchBoardService implements OnModuleInit {
       where: {
         venueId,
         status: { in: ['NEW', 'READY'] },
-        flags: { has: WOLT_FLAG },
+        flags: { hasSome: [WOLT_FLAG, TAXI_FLAG] },
         order: { status: { in: ['ON_WAY', 'DELIVERED'] } },
       },
-      select: { id: true, orderId: true },
+      select: { id: true, orderId: true, flags: true },
     });
     for (const t of woltGone) {
       if (!t.orderId) continue;
-      const done = await this.prisma.$transaction((tx) => woltTookTask(tx, t.orderId!, now));
+      const done = await this.prisma.$transaction((tx) =>
+        isTaxi(t) ? taxiTookTask(tx, t.orderId!, now, 'SYSTEM') : woltTookTask(tx, t.orderId!, now),
+      );
       if (done) await this.notices?.closed(t.id);
     }
     return { created, cancelled: cancelled.length };
@@ -428,7 +433,9 @@ export class DispatchBoardService implements OnModuleInit {
         extraReason: t.extraReason,
         // Отдан Wolt: пакет отдают курьеру Wolt, наш за ним не придёт
         wolt: isWolt(raw),
-        alert: isWolt(raw) ? null : taskAlert(t, alertCtx, cfg, now),
+        // Отправлен на такси: пакет отдают таксисту (Дом, 20.12.2026)
+        taxi: isTaxi(raw),
+        alert: handedOut(raw) ? null : taskAlert(t, alertCtx, cfg, now),
         // Напитки готовит другая касса и приносит на раздачу: видно, приняла
         // ли она заказ, чтобы не нажать «Готов» без них
         drinks:
@@ -458,9 +465,10 @@ export class DispatchBoardService implements OnModuleInit {
             (raw.source === 'POSTER' || raw.kind === 'EXTRA_TRIP') && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
           // Ручные статусы — когда у планшета пропадала связь
           canMarkPickedUp:
-            raw.kind !== 'PICKUP' && !isWolt(raw) && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
-          canMarkDelivered: raw.kind !== 'PICKUP' && !isWolt(raw) && ACTIVE.includes(raw.status),
+            raw.kind !== 'PICKUP' && !handedOut(raw) && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
+          canMarkDelivered: raw.kind !== 'PICKUP' && !handedOut(raw) && ACTIVE.includes(raw.status),
           canMarkWoltTaken: isWolt(raw) && ['NEW', 'READY'].includes(raw.status),
+          canMarkTaxiTaken: isTaxi(raw) && ['NEW', 'READY'].includes(raw.status),
           courierId: raw.courierId,
         },
         // У довоза свой «состав» — причина; весь заказ на плитке путал бы
@@ -661,6 +669,9 @@ export class DispatchBoardService implements OnModuleInit {
     if (isWolt(task)) {
       throw new BadRequestException('Заказ отдан курьеру Wolt: отдайте пакет ему, наш курьер его не везёт');
     }
+    if (isTaxi(task)) {
+      throw new BadRequestException('Заказ отправлен на такси: отдайте пакет таксисту, наш курьер его не везёт');
+    }
     const shift = await this.venueShift(device, shiftId);
     if (task.status === 'PICKED_UP' && task.courierId === shift.courierId) return { status: task.status };
     if (!['NEW', 'READY', 'ASSIGNED'].includes(task.status)) {
@@ -758,6 +769,48 @@ export class DispatchBoardService implements OnModuleInit {
   }
 
   /**
+   * «Такси забрал» (Дом, 20.12.2026): плитка уходит с раздачи, клиенту —
+   * «курьер едет», через 30 минут заказ закрывается сам (taxiDeliveredTick).
+   */
+  async markTaxiTaken(device: DispatchDeviceValue, taskId: string) {
+    const task = await this.ownTask(device, taskId);
+    if (!isTaxi(task)) throw new BadRequestException('Этот заказ везёт наш курьер');
+    if (!['NEW', 'READY'].includes(task.status)) return { status: task.status };
+    const done = await this.prisma.$transaction((tx) =>
+      taxiTookTask(tx, task.orderId ?? '', new Date(), `DEVICE:${device.id}`),
+    );
+    if (!done) throw new BadRequestException('Заказ только что изменился, попробуйте ещё раз');
+    if (task.orderId) await this.notices?.carrierOnWay(task.orderId, device.tenantId);
+    await this.notices?.closed(taskId);
+    return { status: 'CANCELLED' as const };
+  }
+
+  /**
+   * Такси о доставке не сообщает: через 30 минут после «Такси забрал»
+   * заказ закрывается как доставленный — тихо, с кэшбэком, как у курьера.
+   */
+  @Cron('30 * * * * *')
+  async taxiDeliveredTick(now = new Date()) {
+    try {
+      const due = await this.prisma.taxiTrip.findMany({
+        where: {
+          cancelledAt: null,
+          deliveredAt: null,
+          pickedUpAt: { lte: new Date(now.getTime() - TAXI_DELIVERED_AFTER_MS) },
+        },
+        select: { id: true, orderId: true, tenantId: true },
+        take: 50,
+      });
+      for (const t of due) {
+        await this.notices?.carrierDelivered(t.orderId, t.tenantId);
+        await this.prisma.taxiTrip.update({ where: { id: t.id }, data: { deliveredAt: now } });
+      }
+    } catch (e) {
+      this.logger.warn(`Закрытие заказов на такси: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+
+  /**
    * «Доставлен»: курьер успел забрать и отвезти, пока планшет был без
    * связи. Доставка засчитывается курьеру в оплату, наличные — на нём,
    * как после его собственного «Доставлен». У заказа, который ещё никто
@@ -769,6 +822,9 @@ export class DispatchBoardService implements OnModuleInit {
     if (task.status === 'DELIVERED') return { status: task.status };
     if (isWolt(task)) {
       throw new BadRequestException('Заказ везёт курьер Wolt: «Доставлен» отметит сам Wolt');
+    }
+    if (isTaxi(task)) {
+      throw new BadRequestException('Заказ везёт такси: «Доставлен» отметится сам');
     }
     if (!['NEW', 'READY', 'ASSIGNED', 'PICKED_UP'].includes(task.status)) {
       throw new BadRequestException('Заказ уже закрыт');
@@ -1252,6 +1308,9 @@ export function otherDepartments(items: DeptItem[], d: Departments) {
 }
 
 const tengeText = (n: number) => `${n.toLocaleString('ru-RU')} ₸`;
+
+/** Через сколько после «Такси забрал» заказ закрывается доставленным */
+export const TAXI_DELIVERED_AFTER_MS = 30 * 60_000;
 
 export { shortName } from './names';
 
