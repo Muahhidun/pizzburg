@@ -1919,26 +1919,43 @@ export class OrdersService {
         items: true,
         dispatches: { include: { posterAccount: { select: { name: true } } } },
         deliveryTasks: {
-          where: { kind: 'DELIVERY', status: { in: ['READY', 'ASSIGNED', 'PICKED_UP'] } },
-          select: { id: true },
-          take: 1,
+          where: { kind: { in: ['DELIVERY', 'PICKUP'] } },
+          select: { id: true, kind: true, status: true, deliveredAt: true },
         },
+        woltDriveDelivery: { select: { deliveredAt: true } },
       },
     });
     if (!o) throw new NotFoundException("Заказ не найден");
     // Лимит обращений отдаём вместе со статусом: экран заказа его и так
     // опрашивает, а кнопка «Написать нам» должна знать своё состояние
     // до нажатия, а не после отказа (DECISIONS §12.21).
-    const { deliveryTasks, ...order } = o;
+    const { deliveryTasks, woltDriveDelivery, ...order } = o;
     return {
       ...order,
+      deliveredAt: deliveredAtOf({ ...order, deliveryTasks, woltDriveDelivery }),
       deliveryReady:
         order.type === 'DELIVERY' &&
         (order.status === 'ACCEPTED' || order.status === 'COOKING') &&
-        deliveryTasks.length > 0,
+        deliveryTasks.some((t) => t.kind === 'DELIVERY' && ['READY', 'ASSIGNED', 'PICKED_UP'].includes(t.status)),
       messages: await this.messages.state(orderId),
     };
   }
+}
+
+/**
+ * Когда клиент получил заказ — для «Доставлен HH:MM» в приложении (Дом,
+ * 19.12.2026). Время отдачи курьером или раздачей, у Wolt — из Wolt;
+ * у заказов без задач (старое приложение) — когда статус сменился.
+ */
+export function deliveredAtOf(o: {
+  status: string;
+  updatedAt: Date;
+  deliveryTasks?: { status: string; deliveredAt: Date | null }[];
+  woltDriveDelivery?: { deliveredAt: Date | null } | null;
+}): Date | null {
+  if (o.status !== 'DELIVERED') return null;
+  const task = o.deliveryTasks?.find((t) => t.status === 'DELIVERED' && t.deliveredAt)?.deliveredAt;
+  return task ?? o.woltDriveDelivery?.deliveredAt ?? o.updatedAt;
 }
 
 const esc = (v: unknown) =>

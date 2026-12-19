@@ -1,3 +1,4 @@
+import { deliveredAtOf } from '../orders/orders.service';
 import {
   Body,
   Controller,
@@ -289,6 +290,11 @@ export class AuthController {
           paymentMethod: true,
           paymentStatus: true,
           createdAt: true,
+          // «Предзаказ на HH:MM» и «Доставлен HH:MM» в истории (Дом, 19.12.2026)
+          scheduledAt: true,
+          updatedAt: true,
+          deliveryTasks: { where: { kind: { in: ['DELIVERY', 'PICKUP'] } }, select: { status: true, deliveredAt: true } },
+          woltDriveDelivery: { select: { deliveredAt: true } },
           items: { select: { name: true, qty: true, price: true, isGift: true } },
         },
       }),
@@ -305,7 +311,10 @@ export class AuthController {
     ]);
     return {
       customer,
-      orders,
+      orders: orders.map(({ deliveryTasks, woltDriveDelivery, updatedAt, ...o }) => ({
+        ...o,
+        deliveredAt: deliveredAtOf({ status: o.status, updatedAt, deliveryTasks, woltDriveDelivery }),
+      })),
       loyaltyTransactions,
       // Уровень считаем на сервере целиком: приложение не должно знать
       // пороги и заново их сравнивать — иначе старая сборка покажет

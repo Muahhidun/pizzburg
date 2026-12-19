@@ -13,6 +13,7 @@ import '../utils/haptics.dart';
 import '../widgets/motion.dart';
 import '../widgets/push_prompt.dart';
 import '../i18n/strings.dart';
+import '../utils/order_times.dart' show orderTimesLine;
 import 'kaspi_payment_screen.dart';
 import '../widgets/app_route.dart';
 
@@ -510,6 +511,22 @@ class _OrderScreenState extends State<OrderScreen> {
                   color: loaded ? c.surface : c.surface.withValues(alpha: 0.35),
                 ),
               ),
+
+              // «Оформлен в 14:02 · 38 мин назад» / «Предзаказ на 19:00» /
+              // «Оформлен 14:02 · Доставлен 14:48» (Дом, 19.12.2026)
+              if (loaded)
+                if (orderTimesLine(_data!) case final times?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: Gap.sm),
+                    child: Text(
+                      times,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: c.surface.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  ),
 
               if (!loaded && _loadError != null) ...[
                 const SizedBox(height: Gap.md),

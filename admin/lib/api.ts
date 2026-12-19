@@ -357,6 +357,8 @@ export interface WoltDriveDelivery {
   pickupEtaMinutes: number | null;
   /** Откуда Wolt поедет забирать — адрес точки в настройках Wolt */
   pickupAddress?: string | null;
+  /** Адрес забора у Wolt не похож на адрес точки */
+  pickupWrong?: boolean;
   dropoffEtaMinutes: number | null;
   preparationTimeMinutes: number;
   bagCount: number;

@@ -91,6 +91,18 @@ class S {
       t('Заказов ещё не было', 'Әзірге тапсырыс болған жоқ');
   static String get repeat => t('Повтор', 'Қайталау');
   static String get finished => t('Завершён', 'Аяқталды');
+
+  // ── Время заказа ──
+  static String placedIn(String time) => t('Оформлен в $time', 'Рәсімделді: $time');
+  static String placedAt(String time) => t('Оформлен $time', 'Рәсімделді $time');
+  static String deliveredAt(String time) => t('Доставлен $time', 'Жеткізілді $time');
+  static String preorderFor(String time) => t('Предзаказ на $time', 'Алдын ала тапсырыс: $time');
+  static String agoMinutes(int min) {
+    if (min < 1) return t('только что', 'жаңа ғана');
+    if (min < 60) return t('$min мин назад', '$min мин бұрын');
+    final h = min ~/ 60, m = min % 60;
+    return m == 0 ? t('$h ч назад', '$h сағ бұрын') : t('$h ч $m мин назад', '$h сағ $m мин бұрын');
+  }
   static String activeOrder(String number) =>
       t('Активный · № $number', 'Белсенді · № $number');
   static String get nothingFromThatOrder =>

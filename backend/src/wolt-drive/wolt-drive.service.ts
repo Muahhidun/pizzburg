@@ -241,12 +241,12 @@ export class WoltDriveService {
   }
 
   async state(tenantId: string, orderId: string) {
-    await this.order(tenantId, orderId);
+    const order = await this.order(tenantId, orderId);
     const [settings, delivery] = await Promise.all([
       this.publicSettings(tenantId),
       this.prisma.woltDriveDelivery.findUnique({ where: { orderId } }),
     ]);
-    return { settings, delivery: delivery ? this.present(delivery) : null };
+    return { settings, delivery: delivery ? this.present(delivery, order.venue?.address) : null };
   }
 
   async quote(
@@ -342,7 +342,7 @@ export class WoltDriveService {
         errorMessage: null,
       },
     });
-    return this.present(delivery);
+    return this.present(delivery, order.venue?.address);
   }
 
   async dispatch(tenantId: string, orderId: string, actorName: string) {
@@ -879,10 +879,14 @@ export class WoltDriveService {
     errorMessage: string | null;
     updatedAt: Date;
     promisePickup?: unknown;
-  }) {
+  }, venueAddress?: string | null) {
+    const pickupAddress = pickupAddressOf(delivery.promisePickup);
     return {
       ...delivery,
-      pickupAddress: pickupAddressOf(delivery.promisePickup),
+      pickupAddress,
+      // Wolt поедет не к нам (19.12.2026: в настройках точки у Wolt стоял
+      // домашний адрес) — кассе предупреждение, вызов только с подтверждением
+      pickupWrong: pickupLooksWrong(pickupAddress, venueAddress),
       promiseValidUntil: delivery.promiseValidUntil.toISOString(),
       pickupEta: delivery.pickupEta?.toISOString() ?? null,
       dropoffEtaMin: delivery.dropoffEtaMin?.toISOString() ?? null,
@@ -959,4 +963,20 @@ export function pickupAddressOf(location: unknown): string | null {
 export function woltPickupComment(number: number, bags: number, venueAddress?: string | null): string {
   const where = venueAddress?.trim();
   return `Заказ №${number}, пакетов: ${bags}` + (where ? `. Забрать: ${where}` : '');
+}
+
+/**
+ * Адрес забора у Wolt не похож на адрес точки: нет улицы или номера дома
+ * точки. Нет одного из адресов — не судим.
+ */
+export function pickupLooksWrong(pickup: string | null | undefined, venueAddress: string | null | undefined): boolean {
+  if (!pickup || !venueAddress) return false;
+  const norm = (v: string) => v.toLowerCase().replaceAll('ё', 'е');
+  const p = norm(pickup);
+  // «Экибастуз, Ауэзова 47б, ТРЦ…» → улица «ауэзова», дом «47»
+  const m = norm(venueAddress).match(/([a-zа-яәіңғүұқөһ-]{4,})\s*,?\s*(?:д\.?\s*)?(\d+)/i);
+  if (!m) return false;
+  const [, street, house] = m;
+  const stem = street.slice(0, Math.max(4, street.length - 2));
+  return !p.includes(stem) || !new RegExp(`(^|\\D)${house}(\\D|$)`).test(p);
 }

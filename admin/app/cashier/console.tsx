@@ -476,6 +476,10 @@ function WoltDriveDialog({ order, onClose }: { order: CashierOrder; onClose: () 
   }
 
   async function dispatch() {
+    if (
+      delivery?.pickupWrong &&
+      !window.confirm(`Курьер Wolt поедет забирать НЕ к нам: ${delivery.pickupAddress}. Всё равно вызвать?`)
+    ) return;
     if (!window.confirm('Вызвать платного курьера Wolt по показанной цене?')) return;
     setBusy('dispatch'); setError('');
     try {
@@ -547,6 +551,7 @@ function WoltDriveDialog({ order, onClose }: { order: CashierOrder; onClose: () 
         <div className="flex justify-between gap-3"><b>{WOLT_STATUS_RU[delivery.status] ?? delivery.status}</b><b>{formatTenge(Math.round(delivery.quotePriceAmount / 100))}</b></div>
         <p className="mt-1 text-neutral-500">Подача: {delivery.pickupEtaMinutes ?? '—'} мин · до клиента: {delivery.dropoffEtaMinutes ?? '—'} мин · пакетов: {delivery.bagCount}</p>
         {delivery.pickupAddress && <p className="mt-1 text-neutral-500">Курьер поедет забирать: <b className="text-neutral-800 dark:text-neutral-200">{delivery.pickupAddress}</b></p>}
+        {delivery.pickupWrong && <p className="mt-2 rounded-lg bg-red-50 px-2 py-1.5 font-semibold text-red-700 dark:bg-red-950 dark:text-red-300">⚠️ Это не наш адрес — курьер Wolt поедет не к ресторану. Лучше не вызывать, пока Wolt не исправит адрес точки.</p>}
         {delivery.courierVehicleType && <p className="mt-1 text-neutral-500">Транспорт курьера: {delivery.courierVehicleType}</p>}
         {delivery.handshakePin && <p className="mt-1 font-medium text-amber-700 dark:text-amber-300">Код передачи заказа: {delivery.handshakePin}</p>}
         {!called && <p className="mt-1 text-xs text-neutral-400">Расчёт действует до {new Date(delivery.promiseValidUntil).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</p>}

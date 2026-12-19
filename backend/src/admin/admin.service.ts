@@ -438,9 +438,9 @@ export class AdminService {
   }
 
   /** Дашборд: показатели дня + сравнение со вчера */
-  async dashboard(dateStr?: string) {
+  async dashboard(dateStr?: string, now = new Date()) {
     const tenant = await this.tenant();
-    const from = new Date();
+    const from = new Date(now);
     if (dateStr) {
       const [y, m, d] = dateStr.split('-').map(Number);
       from.setFullYear(y, m - 1, d);
@@ -458,24 +458,35 @@ export class AdminService {
       }),
       this.prisma.order.findMany({
         where: { tenantId: tenant.id, createdAt: { gte: prevFrom, lt: from } },
-        select: { total: true, status: true },
+        select: { total: true, status: true, createdAt: true },
       }),
     ]);
 
     const paid = today.filter((o) => o.status !== 'CANCELLED');
     const revenue = paid.reduce((s, o) => s + o.total, 0);
-    const prevPaid = yesterday.filter((o) => o.status !== 'CANCELLED');
+    // Сегодня — со вчера к этому же часу и минуте (Дом, 19.12.2026): утром
+    // сравнение с целым вчерашним днём всегда было в минусе
+    const live = now >= from && now < to;
+    const sameTime = live ? new Date(now.getTime() - (from.getTime() - prevFrom.getTime())) : from;
+    const prevPaid = yesterday.filter((o) => o.status !== 'CANCELLED' && o.createdAt < sameTime);
 
-    // выручка по часам
+    // выручка по часам, с разбивкой по способам оплаты
     const byHour = Array.from({ length: 24 }, (_, h) => ({
       hour: h,
       orders: 0,
       revenue: 0,
+      cash: { orders: 0, revenue: 0 },
+      card: { orders: 0, revenue: 0 },
+      online: { orders: 0, revenue: 0 },
     }));
+    const payKey = (m: string) => (m === 'CASH' ? 'cash' : m === 'CARD_ON_DELIVERY' ? 'card' : 'online') as 'cash' | 'card' | 'online';
     for (const o of paid) {
       const h = new Date(o.createdAt).getHours();
       byHour[h].orders++;
       byHour[h].revenue += o.total;
+      const k = payKey(o.paymentMethod);
+      byHour[h][k].orders++;
+      byHour[h][k].revenue += o.total;
     }
 
     // топ товаров
@@ -498,6 +509,8 @@ export class AdminService {
       comparison: {
         orders: prevPaid.length,
         revenue: prevPaid.reduce((s, o) => s + o.total, 0),
+        // До какого времени взят вчерашний день (сегодня — «к этому часу»)
+        until: live ? `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}` : null,
       },
       byType: {
         delivery: paid.filter((o) => o.type === 'DELIVERY').length,
@@ -509,8 +522,9 @@ export class AdminService {
         online: paid.filter((o) => o.paymentMethod === 'KASPI_ONLINE').length,
       },
       byHour,
+      // По выручке, а не по штукам (Дом, 19.12.2026): что приносит деньги
       topProducts: [...productStats.values()]
-        .sort((a, b) => b.qty - a.qty)
+        .sort((a, b) => b.sum - a.sum || b.qty - a.qty)
         .slice(0, 10),
     };
   }

@@ -9,12 +9,22 @@ interface Dashboard {
   revenue: number;
   averageCheck: number;
   cancelled: number;
-  comparison: { orders: number; revenue: number };
+  /** until — сегодня вчерашний день взят до этого времени («HH:MM») */
+  comparison: { orders: number; revenue: number; until?: string | null };
   byType: { delivery: number; pickup: number };
   byPayment: { cash: number; card: number; online: number };
-  byHour: { hour: number; orders: number; revenue: number }[];
+  byHour: ({ hour: number; orders: number; revenue: number } & Record<PayKey, { orders: number; revenue: number }>)[];
   topProducts: { name: string; qty: number; sum: number }[];
 }
+
+type PayKey = 'cash' | 'card' | 'online';
+
+/** Способы оплаты: цвет сегмента в столбце часа и в подписи */
+const PAY: { key: PayKey; label: string; color: string }[] = [
+  { key: 'online', label: 'Kaspi онлайн', color: 'bg-rose-500' },
+  { key: 'card', label: 'Карта курьеру', color: 'bg-sky-500' },
+  { key: 'cash', label: 'Наличные', color: 'bg-emerald-500' },
+];
 
 export default function DashboardPage() {
   const [date, setDate] = useState(todayLocal);
@@ -58,12 +68,17 @@ export default function DashboardPage() {
           value={formatTenge(d.revenue)}
           hint={
             revenueDiff !== null
-              ? `${revenueDiff >= 0 ? '+' : ''}${revenueDiff}% ко вчера`
+              ? `${revenueDiff >= 0 ? '+' : ''}${revenueDiff}% ко вчера` +
+                (d.comparison.until ? ` на ${d.comparison.until} (${formatTenge(d.comparison.revenue)})` : '')
               : 'вчера заказов не было'
           }
           positive={revenueDiff === null ? undefined : revenueDiff >= 0}
         />
-        <Stat label="Заказов" value={String(d.orders)} hint={`вчера ${d.comparison.orders}`} />
+        <Stat
+          label="Заказов"
+          value={String(d.orders)}
+          hint={`вчера ${d.comparison.until ? `на ${d.comparison.until} ` : ''}${d.comparison.orders}`}
+        />
         <Stat label="Средний чек" value={formatTenge(d.averageCheck)} />
         <Stat
           label="Доставка / самовывоз"
@@ -75,16 +90,30 @@ export default function DashboardPage() {
       <div className="grid gap-4 lg:grid-cols-[1fr_360px]">
         <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
           <h2 className="mb-4 font-semibold">Выручка по часам</h2>
+          {/* Столбец часа делится по способам оплаты, доля — по выручке (Дом, 19.12.2026) */}
           <div className="flex h-40 items-end gap-1">
             {d.byHour.map((h) => (
               <div key={h.hour} className="group relative flex-1">
                 <div
-                  className="w-full rounded-t bg-emerald-500/80 transition group-hover:bg-emerald-500"
+                  className="flex w-full flex-col-reverse overflow-hidden rounded-t opacity-85 transition group-hover:opacity-100"
                   style={{ height: `${(h.revenue / maxHour) * 150}px`, minHeight: h.revenue ? 3 : 0 }}
-                />
+                >
+                  {PAY.map((p) =>
+                    h[p.key]?.revenue ? (
+                      <div key={p.key} className={p.color} style={{ height: `${(h[p.key].revenue / h.revenue) * 100}%` }} />
+                    ) : null,
+                  )}
+                </div>
                 {h.revenue > 0 && (
                   <div className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 hidden -translate-x-1/2 whitespace-nowrap rounded-lg bg-black px-2 py-1 text-xs text-white group-hover:block dark:bg-white dark:text-black">
-                    {h.hour}:00 — {h.orders} зак. · {formatTenge(h.revenue)}
+                    <div>
+                      {h.hour}:00 — {h.orders} зак. · {formatTenge(h.revenue)}
+                    </div>
+                    {PAY.filter((p) => h[p.key]?.orders).map((p) => (
+                      <div key={p.key}>
+                        {p.label}: {h[p.key].orders} · {formatTenge(h[p.key].revenue)}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -97,15 +126,15 @@ export default function DashboardPage() {
           </div>
 
           <h2 className="mb-2 mt-6 font-semibold">Способы оплаты</h2>
-          <div className="flex gap-2 text-sm">
-            <Pill label="Наличные" value={d.byPayment.cash} />
-            <Pill label="Карта курьеру" value={d.byPayment.card} />
-            <Pill label="Kaspi онлайн" value={d.byPayment.online} />
+          <div className="flex flex-wrap gap-2 text-sm">
+            {PAY.map((p) => (
+              <Pill key={p.key} label={p.label} value={d.byPayment[p.key]} color={p.color} />
+            ))}
           </div>
         </section>
 
         <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
-          <h2 className="mb-3 font-semibold">Топ товаров</h2>
+          <h2 className="mb-3 font-semibold">Топ товаров по выручке</h2>
           {d.topProducts.length === 0 && (
             <p className="text-sm text-neutral-500">Заказов пока нет</p>
           )}
@@ -114,8 +143,8 @@ export default function DashboardPage() {
               <li key={p.name} className="flex items-baseline gap-2 text-sm">
                 <span className="w-4 shrink-0 text-neutral-400">{i + 1}</span>
                 <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                <span className="shrink-0 font-medium">{p.qty} шт</span>
-                <span className="shrink-0 text-neutral-400">{formatTenge(p.sum)}</span>
+                <span className="shrink-0 font-medium">{formatTenge(p.sum)}</span>
+                <span className="shrink-0 text-neutral-400">{p.qty} шт</span>
               </li>
             ))}
           </ol>
@@ -157,9 +186,10 @@ function Stat({
   );
 }
 
-function Pill({ label, value }: { label: string; value: number }) {
+function Pill({ label, value, color }: { label: string; value: number; color?: string }) {
   return (
-    <span className="rounded-xl bg-black/5 px-3 py-1.5 dark:bg-white/10">
+    <span className="inline-flex items-center gap-1.5 rounded-xl bg-black/5 px-3 py-1.5 dark:bg-white/10">
+      {color && <span className={`h-2.5 w-2.5 rounded-sm ${color}`} />}
       {label}: <b>{value}</b>
     </span>
   );

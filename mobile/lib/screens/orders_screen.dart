@@ -10,6 +10,7 @@ import '../utils/haptics.dart';
 import '../widgets/motion.dart';
 import 'order_screen.dart';
 import '../i18n/strings.dart';
+import '../utils/order_times.dart';
 import '../widgets/app_route.dart';
 
 /// Экран «Заказы»: активный заказ крупно, ниже история с повтором.
@@ -303,8 +304,12 @@ class _HistoryRow extends StatelessWidget {
                   Builder(
                     builder: (_) {
                       final cancelled = order['status'] == 'CANCELLED';
+                      // Время: «Оформлен 14:02 · Доставлен 14:48» (Дом, 19.12.2026)
+                      final times = orderTimesLine(order);
                       return Text(
-                        cancelled ? S.statusCancelled : S.finished,
+                        cancelled
+                            ? [S.statusCancelled, ?times].join(' · ')
+                            : times ?? S.finished,
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
