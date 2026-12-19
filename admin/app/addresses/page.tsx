@@ -8,6 +8,7 @@ import {
   CityAddress,
 } from '@/lib/api';
 import { MissingCoords } from './missing-coords';
+import { FixPoint } from './fix-point';
 
 /**
  * Адресный справочник города.
@@ -31,6 +32,14 @@ export default function AddressesPage() {
   const [house, setHouse] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  // Из Telegram «у адреса нет точки»: ?fix=<улица>&house=<дом>&order=<№>
+  const [fix, setFix] = useState<{ street: string; house: string; order?: string } | null>(null);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const street = p.get('fix');
+    if (street) setFix({ street, house: p.get('house') ?? '', order: p.get('order') ?? undefined });
+  }, []);
 
   const load = useCallback(async () => {
     setData(
@@ -91,9 +100,13 @@ export default function AddressesPage() {
         импортом.
       </p>
 
+      {fix && <FixPoint street={fix.street} house={fix.house} order={fix.order} />}
+
       {error && (
         <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950">
-          {error}
+          {/failed to fetch|load failed|networkerror/i.test(error)
+            ? 'Не удалось загрузить список — нет связи с сервером. Обновите страницу.'
+            : error}
         </p>
       )}
 

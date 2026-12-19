@@ -213,7 +213,11 @@ export class DispatchBoardService implements OnModuleInit {
       await this.telegram.notify(
         o.tenantId,
         `📍 №${o.number}: у адреса «${escHtml(where)}» нет точки на карте — поставьте точку` +
-          (base ? `\n<a href="${base}/addresses">Открыть «Адреса»</a>` : ''),
+          (base && a.house
+            ? `\n<a href="${base}/addresses?fix=${encodeURIComponent(a.street ?? '')}&amp;house=${encodeURIComponent(a.house)}&amp;order=${o.number}">Поставить точку на карте</a>`
+            : base
+              ? `\n<a href="${base}/addresses">Открыть «Адреса»</a>`
+              : ''),
         'alerts',
       );
     }
