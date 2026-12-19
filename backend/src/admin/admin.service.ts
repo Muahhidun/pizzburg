@@ -1341,7 +1341,13 @@ export class AdminService {
     const candidates = await this.prisma.address.findMany({
       where: { tenantId: tenant.id, house: { equals: house, mode: 'insensitive' } },
     });
-    const existing = candidates.find((c) => houseKey(c.street, c.house) === key);
+    // Тот же дом под другим написанием («Маншук Маметова» при «улице Маншук
+    // Маметовой», старое название улицы) — обновляем его, а не заводим двойника
+    const hit = await this.geo.entryOf(tenant.slug, street, house).catch(() => null);
+    const same = hit
+      ? await this.prisma.address.findFirst({ where: { tenantId: tenant.id, street: hit.street, house: hit.house } })
+      : null;
+    const existing = same ?? candidates.find((c) => houseKey(c.street, c.house) === key);
     let address;
     if (existing) {
       address = await this.prisma.address.update({

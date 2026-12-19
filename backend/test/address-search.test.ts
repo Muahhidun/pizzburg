@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import {
   AddressEntry,
   findExact,
+  findLoose,
+  RENAMED_STREETS,
   normalize,
   parseQuery,
   searchAddresses,
@@ -227,7 +229,9 @@ test('опечатка в улице: одна буква — находим, н
   // Короткие слова не «угадываем»: «абая» не должна найти «абыл…»
   assert.deepEqual(searchStreetsT(typoBook, 'абая'), ['улица Абая']);
   assert.equal(typoMatches('абы', 'абая'), false);
-  assert.equal(searchStreetsT(typoBook, 'ленина').length, 0);
+  // «ленина» опечаткой ничего не находит — только как старое название Машхур Жусупа
+  assert.deepEqual(searchStreetsT(typoBook, 'ленина'), ['улица Машхур Жусупа']);
+  assert.equal(searchStreetsT(typoBook, 'лермонтова').length, 0);
   assert.equal(editDistance('беркембаева', 'беркимбаева'), 1);
 });
 
@@ -269,4 +273,51 @@ test('координаты дома, записанного в справочн�
     { street: 'Қонаев', house: '134', lat: 51.7600, lng: 75.3600 },
   ];
   assert.equal(findLooseT(far, 'Кунаева', '134'), null);
+});
+
+test('дом с дробью одной строкой: «беркимбаева 95/1» (19.12.2026)', () => {
+  const E = [
+    { street: 'улица Беркимбаева', house: '95/1', lat: 1, lng: 1 },
+    { street: 'улица Беркимбаева', house: '95', lat: 1, lng: 1 },
+    { street: 'улица Маншук Маметовой', house: '54/3', lat: 2, lng: 2 },
+  ];
+  assert.deepEqual(parseQuery('беркимбаева 95/1'), { words: ['беркимбаева'], house: '951' });
+  assert.deepEqual(parseQuery('12-я линейная 5'), { words: ['12', 'я', 'линейная'], house: '5' });
+  assert.deepEqual(parseQuery('207 квартал'), { words: ['207'], house: null });
+  assert.deepEqual(searchAddresses(E, 'беркимбаева 95/1').map((e) => e.house), ['95/1']);
+  assert.equal(findLoose(E, 'Маншук Маметова', '54/3')?.street, 'улица Маншук Маметовой');
+});
+
+test('старое название улицы находит дом под новым (19.12.2026)', () => {
+  const E = [
+    { street: 'улица Машхур Жусупа', house: '5', lat: 1, lng: 1 },
+    { street: 'улица Мухтара Ауэзова', house: '47Б', lat: 1, lng: 1 },
+    { street: 'улица Маншук Маметовой', house: '54/3', lat: 2, lng: 2 },
+    { street: 'Московская', house: '3', lat: 3, lng: 3 },
+    { street: 'Западная (Энергостроитель)', house: '7', lat: 4, lng: 4 },
+    { street: 'улица Ерганата Кошербаева', house: '7', lat: 5, lng: 5 },
+  ];
+  assert.equal(findLoose(E, 'Ленина', '5')?.street, 'улица Машхур Жусупа');
+  assert.equal(findLoose(E, 'ул. Карла Маркса', '47б')?.street, 'улица Мухтара Ауэзова');
+  assert.equal(searchAddresses(E, 'московская 54/3')[0]?.street, 'улица Маншук Маметовой');
+  // Новое название — первым, старое из OSM тоже остаётся
+  assert.deepEqual(searchStreets(E, 'московская'), ['улица Маншук Маметовой', 'Московская']);
+  // «Западная (Энергостроитель)» — не та Западная: не переносим
+  assert.equal(findLoose(E, 'Западная (Энергостроитель)', '7')?.street, 'Западная (Энергостроитель)');
+  assert.equal(findLoose(E, 'Западная', '7')?.street, 'улица Ерганата Кошербаева');
+});
+
+test('переименованные улицы в настоящем справочнике, в обе стороны', () => {
+  const first = (q: string) => searchStreets(book, q)[0];
+  assert.equal(first('Московская'), 'улица Маншук Маметовой');
+  assert.equal(first('Карла Маркса'), 'улица Мухтара Ауэзова');
+  assert.equal(first('Строительная'), 'улица Бауыржана Момышулы');
+  assert.equal(first('Киевская'), 'улица Шакарим');
+  // В OSM ещё старое — находим по новому
+  assert.equal(first('энергетиктер'), 'улица Энергетиков');
+  assert.equal(first('сарыарка'), 'улица Комиссаров');
+  // Посёлковые улицы под новое название не уводим
+  assert.ok(!searchStreets(book, 'комиссаров').includes('Сарыарка (Атыгай)'));
+  // «көшесі» — тип улицы, а не слово для опечаток
+  assert.deepEqual(searchStreets(book, 'кошербаева'), ['улица Ерганата Кушербаева']);
 });

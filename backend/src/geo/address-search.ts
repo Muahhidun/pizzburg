@@ -41,6 +41,12 @@ const STREET_TYPES = new Set([
   'дангылы',
   'шағын',
   'ауданы',
+  // Сравниваем уже после normalize(), где «ө» стало «о», «і» — «и»: казахские
+  // типы выше так не совпадали, и «Кеншілер көшесі» была отдельной улицей
+  // от «улицы Кеншилер», а «көшесі» ловила опечатки (19.12.2026)
+  'коше',
+  'кошеси',
+  'шагын',
 ]);
 
 /// Казахская кириллица к русской. Клиент печатает «Конаева», а в OSM
@@ -162,11 +168,16 @@ export function parseQuery(query: string): ParsedQuery {
   // Дом — только **последний** числовой кусок и только если перед ним что-то
   // есть. Иначе «207 квартал» превратится в дом без улицы и не найдётся
   // вовсе, а в «12-я линейная 5» домом станет «12».
-  const last = tokens[tokens.length - 1];
-  const hasHouse = tokens.length > 1 && last !== undefined && isNumberToken(last);
+  //
+  // Дробь — тоже дом (19.12.2026): «беркимбаева 95/1» разбивалось на «95»
+  // и «1», «95» уходило в название улицы, и клиент не находил ничего. Два
+  // числа подряд в конце — один номер «95/1» (в справочнике он «951»).
+  let start = tokens.length;
+  while (start > 1 && tokens.length - start < 2 && isNumberToken(tokens[start - 1])) start--;
+  const hasHouse = start < tokens.length;
   return {
-    words: hasHouse ? tokens.slice(0, -1) : tokens,
-    house: hasHouse ? last : null,
+    words: tokens.slice(0, start),
+    house: hasHouse ? tokens.slice(start).join('') : null,
   };
 }
 
@@ -220,8 +231,86 @@ export function searchStreets(
   limit = 8,
 ): string[] {
   const exact = streetsBy(entries, query, limit, false);
-  return exact.length ? exact : streetsBy(entries, query, limit, true);
+  const direct = exact.length ? exact : streetsBy(entries, query, limit, true);
+  // Старое название — сначала улица под новым
+  const renamed = renamedQueries(query)
+    .flatMap((q) => streetsBy(entries, q, limit, false))
+    .filter((street) => !inVillage(street));
+  return [...new Set([...renamed, ...direct])].slice(0, limit);
 }
+
+/**
+ * Переименованные улицы Экибастуза (список Дома, 19.12.2026). Люди и
+ * старые записи в OSM пишут «Ленина», «Московская», «Карла Маркса» — дом
+ * должен находиться и под старым названием, и показываться под новым.
+ * Справа — основа нового названия, как она совпадёт со справочником при
+ * любом окончании и казахском/русском написании.
+ *
+ * Номерные проезды («1-й Северный проезд» → Дуйсембаева и т. п.) не
+ * переносим: тип улицы при сравнении отбрасывается, и «1-й Северный
+ * переулок», который есть сейчас, тоже ушёл бы на новое название.
+ */
+export const RENAMED_STREETS: ReadonlyArray<readonly [old: string, now: string]> = [
+  ['Строительная', 'Момышулы'],
+  ['Горняков', 'Кеншилер'],
+  ['Московская', 'Маметов'],
+  ['Энергетиков', 'Энергетиктер'],
+  ['Киевская', 'Шакарим'],
+  ['Новоселов', 'Молдагулов'],
+  ['70 лет ВЛКСМ', 'Болашак'],
+  ['Комиссаров', 'Сарыарка'],
+  ['Крупской', 'Ынтымак'],
+  ['Западная', 'Кошербаев'],
+  ['Декабристов', 'Жигер'],
+  ['Молодогвардейцев', 'Татулык'],
+  ['Октябрьская', 'Акжол'],
+  ['Пионерская', 'Балдаурен'],
+  ['Советов', 'Наурыз'],
+  ['Омская', 'Астана'],
+  ['Энергостроителей', 'Марденов'],
+  ['Октябрьский', 'Береке'],
+  ['Школьный', 'Сагиденов'],
+  ['Комсомольский', 'Нурлы'],
+  ['Геологическая', 'Нуралин'],
+  ['Ленина', 'Машхур Жусуп'],
+  ['Привокзальная', '50 лет Экибастуз'],
+  ['Урожайная', 'Маргулан'],
+  ['Карла Маркса', 'Ауэзов'],
+  ['Энергетическая', '40 лет Экибастуз'],
+  ['Отрар', 'Кудушев'],
+  ['Широтный', 'Кадренов'],
+];
+
+const RENAMED_TOKENS = RENAMED_STREETS.map(([old, now]) => ({
+  old,
+  now,
+  oldTokens: streetTokens(old),
+  nowTokens: streetTokens(now),
+}));
+
+/** Слово запроса — это слово названия: с начала, или с лишним окончанием («кошербаева») */
+const nameWord = (w: string, t: string) =>
+  isNumberToken(w) ? t === w : w.length >= 4 && (t.startsWith(w) || (t.length >= 4 && w.startsWith(t)));
+
+/**
+ * Тот же запрос под другим названием улицы, в обе стороны: «ленина 5» →
+ * «Машхур Жусуп 5» (клиент помнит старое), «энергетиктер 5» → «Энергетиков 5»
+ * (в OSM ещё старое).
+ */
+export function renamedQueries(query: string): string[] {
+  const { words, house } = parseQuery(query);
+  if (words.length === 0) return [];
+  const out: string[] = [];
+  for (const r of RENAMED_TOKENS) {
+    if (words.every((w) => r.oldTokens.some((t) => nameWord(w, t)))) out.push(r.now);
+    else if (words.every((w) => r.nowTokens.some((t) => nameWord(w, t)))) out.push(r.old);
+  }
+  return out.map((name) => (house ? `${name} ${house}` : name));
+}
+
+/// Улица с посёлком в скобках — «Западная (Энергостроитель)», «Сарыарка
+/// (Атыгай)» — это другая улица, не переименованная городская
+const inVillage = (street: string) => street.includes('(');
 
 function streetsBy(entries: AddressEntry[], query: string, limit: number, fuzzy: boolean): string[] {
   const { words } = parseQuery(query);
@@ -281,7 +370,20 @@ export function searchAddresses(
   limit = 8,
 ): AddressEntry[] {
   const exact = addressesBy(entries, query, limit, false);
-  return exact.length ? exact : addressesBy(entries, query, limit, true);
+  const direct = exact.length ? exact : addressesBy(entries, query, limit, true);
+  const renamed = renamedQueries(query)
+    .flatMap((q) => addressesBy(entries, q, limit, false))
+    .filter((e) => !inVillage(e.street));
+  if (renamed.length === 0) return direct;
+  const seen = new Set<string>();
+  return [...renamed, ...direct]
+    .filter((e) => {
+      const k = `${streetKey(e.street)}|${normalize(e.house).replace(/\s+/g, '')}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
+    .slice(0, limit);
 }
 
 function addressesBy(entries: AddressEntry[], query: string, limit: number, fuzzy: boolean): AddressEntry[] {
@@ -348,6 +450,13 @@ export function findLoose(
   const found = searchAddresses(entries, `${street} ${house}`, 50).filter(
     (e) => normalize(e.house).replace(/\s+/g, '') === h,
   );
+  // «Ленина 5» — это «Машхур Жусупа, 5»: сначала дом под новым названием
+  const renamed = renamedQueries(`${street} ${house}`).flatMap((q) =>
+    addressesBy(entries, q, 50, false).filter(
+      (e) => !inVillage(e.street) && normalize(e.house).replace(/\s+/g, '') === h,
+    ),
+  );
+  if (renamed.length > 0 && new Set(renamed.map((e) => streetKey(e.street))).size === 1) return renamed[0];
   if (found.length === 0) return null;
   if (new Set(found.map((e) => streetKey(e.street))).size === 1) return found[0];
   // Один дом в OSM бывает записан дважды: «проспект Дінмұхамед Қонаев» и
