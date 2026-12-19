@@ -355,6 +355,8 @@ export interface WoltDriveDelivery {
   quoteCurrency: string;
   quoteIsBinding: boolean;
   pickupEtaMinutes: number | null;
+  /** Откуда Wolt поедет забирать — адрес точки в настройках Wolt */
+  pickupAddress?: string | null;
   dropoffEtaMinutes: number | null;
   preparationTimeMinutes: number;
   bagCount: number;

@@ -72,6 +72,8 @@ interface Task {
     /** Ручные статусы — когда у планшета пропадала связь */
     canMarkPickedUp?: boolean;
     canMarkDelivered?: boolean;
+    /** Курьер Wolt забрал, а Wolt не сообщил — плитку снимает раздача */
+    canMarkWoltTaken?: boolean;
     courierId?: string | null;
   };
 }
@@ -838,7 +840,7 @@ const STATUS_TEXT: Record<TaskStatus, string> = {
 };
 
 /** Большая карточка заказа: весь состав, адрес, телефон, оплата и действия */
-type TaskAction = 'ready' | 'undo-ready' | 'handed-over' | 'cancel' | 'picked-up' | 'delivered';
+type TaskAction = 'ready' | 'undo-ready' | 'handed-over' | 'cancel' | 'picked-up' | 'delivered' | 'wolt-taken';
 
 function TaskDialog({
   task,
@@ -996,6 +998,16 @@ function TaskDialog({
               className="rounded-xl bg-emerald-600 py-3 text-xl font-semibold text-white"
             >
               {task.status === 'PICKED_UP' ? 'Доставлен' : 'Доставлен (выбрать курьера)'}
+            </button>
+          )}
+          {d?.canMarkWoltTaken && (
+            <button
+              onClick={() => {
+                if (confirm(`Курьер Wolt забрал №${task.number}? Плитка уйдёт с планшета.`)) onAction('wolt-taken');
+              }}
+              className="rounded-xl bg-sky-500 py-3 text-xl font-semibold text-white"
+            >
+              Курьер Wolt забрал
             </button>
           )}
           {d?.cancellable && (

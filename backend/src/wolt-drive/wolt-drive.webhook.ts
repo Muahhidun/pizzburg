@@ -63,6 +63,18 @@ export function verifyWoltWebhookToken(token: string, secret: string): WoltWebho
   return payload;
 }
 
+/**
+ * Ключ события для защиты от повторов (Дом, 19.12.2026). `details.id` у
+ * Wolt — не номер события, а номер доставки: у всех событий одной доставки
+ * он один и тот же. Записывая его как ключ, мы принимали только первое
+ * событие («принят»), а «курьер у вас», «забрал», «доставлен» отбрасывали
+ * как повторы — №1912 и №1952 так и висели «отдан Wolt». Повтор того же
+ * события Wolt шлёт с тем же типом и временем отправки.
+ */
+export function woltEventKey(payload: Pick<WoltWebhookPayload, 'type' | 'dispatched_at' | 'details'>): string {
+  return `${payload.details.id}:${payload.type}:${payload.dispatched_at}`;
+}
+
 const EVENT_STATUS: Record<string, string> = {
   'order.received': 'RECEIVED',
   'order.rejected': 'REJECTED',

@@ -546,6 +546,7 @@ function WoltDriveDialog({ order, onClose }: { order: CashierOrder; onClose: () 
       {delivery && <div className="mt-4 rounded-xl bg-black/[.04] p-3 text-sm dark:bg-white/[.06]">
         <div className="flex justify-between gap-3"><b>{WOLT_STATUS_RU[delivery.status] ?? delivery.status}</b><b>{formatTenge(Math.round(delivery.quotePriceAmount / 100))}</b></div>
         <p className="mt-1 text-neutral-500">Подача: {delivery.pickupEtaMinutes ?? '—'} мин · до клиента: {delivery.dropoffEtaMinutes ?? '—'} мин · пакетов: {delivery.bagCount}</p>
+        {delivery.pickupAddress && <p className="mt-1 text-neutral-500">Курьер поедет забирать: <b className="text-neutral-800 dark:text-neutral-200">{delivery.pickupAddress}</b></p>}
         {delivery.courierVehicleType && <p className="mt-1 text-neutral-500">Транспорт курьера: {delivery.courierVehicleType}</p>}
         {delivery.handshakePin && <p className="mt-1 font-medium text-amber-700 dark:text-amber-300">Код передачи заказа: {delivery.handshakePin}</p>}
         {!called && <p className="mt-1 text-xs text-neutral-400">Расчёт действует до {new Date(delivery.promiseValidUntil).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</p>}

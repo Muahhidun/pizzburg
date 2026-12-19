@@ -30,6 +30,7 @@ import {
   decodeUnverifiedWoltWebhookToken,
   nextWoltDeliveryStatus,
   verifyWoltWebhookToken,
+  woltEventKey,
   WoltWebhookPayload,
 } from './wolt-drive.webhook';
 import {
@@ -313,6 +314,7 @@ export class WoltDriveService {
         shipmentPromiseId: promise.id,
         promiseValidUntil: new Date(promise.valid_until),
         promiseDropoff: promise.dropoff.location as Prisma.InputJsonValue,
+        promisePickup: (promise.pickup.location ?? Prisma.DbNull) as Prisma.InputJsonValue,
         quotePriceAmount: promise.price.amount,
         quoteCurrency: promise.price.currency,
         quoteIsBinding: promise.is_binding,
@@ -328,6 +330,7 @@ export class WoltDriveService {
         shipmentPromiseId: promise.id,
         promiseValidUntil: new Date(promise.valid_until),
         promiseDropoff: promise.dropoff.location as Prisma.InputJsonValue,
+        promisePickup: (promise.pickup.location ?? Prisma.DbNull) as Prisma.InputJsonValue,
         quotePriceAmount: promise.price.amount,
         quoteCurrency: promise.price.currency,
         quoteIsBinding: promise.is_binding,
@@ -400,7 +403,7 @@ export class WoltDriveService {
       ...(text(support.phone) ? { phone_number: text(support.phone) } : {}),
     };
     const body = {
-      pickup: { comment: `Заказ №${order.number}, пакетов: ${quoted.bagCount}` },
+      pickup: { comment: woltPickupComment(order.number, quoted.bagCount, order.venue?.address) },
       dropoff: {
         location: {
           ...(promiseLocation.coordinates
@@ -587,7 +590,7 @@ export class WoltDriveService {
           data: {
             tenantId: account.tenantId,
             deliveryId: delivery?.id ?? null,
-            eventId: payload.details.id,
+            eventId: woltEventKey(payload),
             type: payload.type,
             dispatchedAt,
             woltOrderReferenceId: woltReference,
@@ -661,7 +664,12 @@ export class WoltDriveService {
    */
   private async notifyCalled(
     order: WoltOrder,
-    delivery: { quotePriceAmount: number; pickupEtaMinutes: number | null; dropoffEtaMinutes: number | null },
+    delivery: {
+      quotePriceAmount: number;
+      pickupEtaMinutes: number | null;
+      dropoffEtaMinutes: number | null;
+      promisePickup?: unknown;
+    },
     actorName: string,
   ) {
     if (!this.telegram) return;
@@ -691,6 +699,7 @@ export class WoltDriveService {
           limitTenge: woltDeliveryPriceLimitTenge(order.total),
           pickupEtaMinutes: delivery.pickupEtaMinutes,
           dropoffEtaMinutes: delivery.dropoffEtaMinutes,
+          pickupAddress: pickupAddressOf(delivery.promisePickup),
           today: { wolt, deliveries },
         }),
         'reports',
@@ -869,9 +878,11 @@ export class WoltDriveService {
     errorCode: string | null;
     errorMessage: string | null;
     updatedAt: Date;
+    promisePickup?: unknown;
   }) {
     return {
       ...delivery,
+      pickupAddress: pickupAddressOf(delivery.promisePickup),
       promiseValidUntil: delivery.promiseValidUntil.toISOString(),
       pickupEta: delivery.pickupEta?.toISOString() ?? null,
       dropoffEtaMin: delivery.dropoffEtaMin?.toISOString() ?? null,
@@ -933,4 +944,19 @@ export class WoltDriveService {
     }
     throw new ServiceUnavailableException('Wolt Drive временно недоступен');
   }
+}
+
+/** Адрес забора из расчёта Wolt — его видит кассир до вызова */
+export function pickupAddressOf(location: unknown): string | null {
+  const address = (location as { formatted_address?: unknown } | null)?.formatted_address;
+  return typeof address === 'string' && address.trim() ? address.trim() : null;
+}
+
+/**
+ * Комментарий курьеру Wolt у точки (Дом, 19.12.2026): адрес и этаж ТРЦ,
+ * чтобы курьер не ехал по адресу из регистрации в Wolt.
+ */
+export function woltPickupComment(number: number, bags: number, venueAddress?: string | null): string {
+  const where = venueAddress?.trim();
+  return `Заказ №${number}, пакетов: ${bags}` + (where ? `. Забрать: ${where}` : '');
 }

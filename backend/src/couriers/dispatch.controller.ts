@@ -91,6 +91,13 @@ export class DispatchController {
     return this.board.markPickedUp(device, id, dto.shiftId);
   }
 
+  /** Курьер Wolt забрал, а Wolt не сообщил */
+  @Post('tasks/:id/wolt-taken')
+  @HttpCode(200)
+  woltTaken(@DispatchDevice() device: DispatchDeviceValue, @Param('id') id: string) {
+    return this.board.markWoltTaken(device, id);
+  }
+
   /** Ручной статус: «Доставлен» (курьер успел отвезти, пока не было связи) */
   @Post('tasks/:id/delivered')
   @HttpCode(200)

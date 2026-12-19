@@ -853,6 +853,8 @@ model WoltDriveDelivery {
   shipmentPromiseId      String
   promiseValidUntil      DateTime
   promiseDropoff         Json
+  /// Откуда Wolt поедет забирать (адрес точки в настройках Wolt)
+  promisePickup          Json?
   quotePriceAmount       Int
   quoteCurrency          String
   quoteIsBinding         Boolean

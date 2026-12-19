@@ -63,6 +63,7 @@ export function woltCalledMessage(input: {
   limitTenge: number;
   pickupEtaMinutes: number | null;
   dropoffEtaMinutes: number | null;
+  pickupAddress?: string | null;
   today: { wolt: number; deliveries: number };
 }) {
   const share = input.today.deliveries
@@ -73,6 +74,7 @@ export function woltCalledMessage(input: {
     `Вызвал(а): ${esc(input.actorName)}`,
     `Заказ ${tenge(input.orderTotal)} · Wolt ${tenge(input.priceMinor / 100)} (лимит ${tenge(input.limitTenge)})`,
     `Обещают: курьер у нас через ${mins(input.pickupEtaMinutes)}, у клиента через ${mins(input.dropoffEtaMinutes)}`,
+    ...(input.pickupAddress ? [`Забирать поедет: ${esc(input.pickupAddress)}`] : []),
     `Сегодня через Wolt: ${input.today.wolt} из ${input.today.deliveries} доставок` +
       (share === null ? '' : ` (${share}%)`),
   ].join('\n');

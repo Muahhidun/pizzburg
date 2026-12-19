@@ -16,7 +16,7 @@ import { shortName } from './names';
 import { localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { deadlineAt, externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
 import { completeDelivery } from './delivery-completion';
-import { WOLT_FLAG } from './wolt-handoff';
+import { WOLT_FLAG, woltTookTask } from './wolt-handoff';
 
 /** Отдан курьеру Wolt (flags есть у каждой плитки; у старых подмен в тестах — нет) */
 const isWolt = (t: { flags?: string[] | null }) => (t.flags ?? []).includes(WOLT_FLAG);
@@ -407,6 +407,7 @@ export class DispatchBoardService implements OnModuleInit {
           canMarkPickedUp:
             raw.kind !== 'PICKUP' && !isWolt(raw) && ['NEW', 'READY', 'ASSIGNED'].includes(raw.status),
           canMarkDelivered: raw.kind !== 'PICKUP' && !isWolt(raw) && ACTIVE.includes(raw.status),
+          canMarkWoltTaken: isWolt(raw) && ['NEW', 'READY'].includes(raw.status),
           courierId: raw.courierId,
         },
         // У довоза свой «состав» — причина; весь заказ на плитке путал бы
@@ -683,6 +684,24 @@ export class DispatchBoardService implements OnModuleInit {
     // Освободился назначенный курьер — ему может достаться следующий заказ
     if (before.status === 'ASSIGNED') await this.assignment.assignVenue(device.venueId);
     return { status: 'PICKED_UP' as const };
+  }
+
+  /**
+   * «Курьер Wolt забрал» (Дом, 19.12.2026): обычно плитку снимает событие
+   * Wolt «забрал». Если Wolt его не прислал или не дошёл до нас, отданный
+   * заказ висел бы на планшете весь день.
+   */
+  async markWoltTaken(device: DispatchDeviceValue, taskId: string) {
+    const task = await this.ownTask(device, taskId);
+    if (!isWolt(task)) throw new BadRequestException('Этот заказ везёт наш курьер');
+    if (!['NEW', 'READY'].includes(task.status)) return { status: task.status };
+    const now = new Date();
+    const done = await this.prisma.$transaction(async (tx) => {
+      return woltTookTask(tx, task.orderId ?? '', now);
+    });
+    if (!done) throw new BadRequestException('Заказ только что изменился, попробуйте ещё раз');
+    await this.notices?.closed(taskId);
+    return { status: 'CANCELLED' as const };
   }
 
   /**
