@@ -1092,6 +1092,16 @@ export class CourierCashService implements OnModuleInit {
     // Гарантия за смену (Дом, 16.12.2026): доплата строкой начисления до
     // расчёта, чтобы касса выдала всё одной суммой. Выключена — null
     const applied = this.guarantee ? await this.guarantee.apply(tenantId, courier, shiftId, now) : null;
+    // Только этот день (Дом, 18.12.2026): вчерашнее закрыто концом дня, и
+    // если что-то осталось — курьеру это уже отдали, второй раз не платим
+    await this.dropOlderDays(tenantId, courier.id, shiftId, now);
+    // Вторая смена за день, а первый расчёт кассир ещё не закрыл: одна
+    // карточка на всё, старую убираем
+    const stale = await this.prisma.courierSettlement.findMany({ where: { courierId: courier.id, status: 'PENDING' } });
+    for (const st of stale) {
+      const gone = await this.prisma.courierSettlement.deleteMany({ where: { id: st.id, status: 'PENDING' } });
+      if (gone.count) await this.closeCard(tenantId, st.cardChatId, st.cardMessageId, '↪️ Сумма изменилась — новая карточка ниже');
+    }
     const { earned, deliveries } = await this.unsettled(courier.id, now);
     const cashHeld = onHand;
     if (earned === 0) return null;
@@ -1164,6 +1174,21 @@ export class CourierCashService implements OnModuleInit {
           : 'Подойдите к кассиру для расчёта.'),
     );
     return settlement;
+  }
+
+  /** Невыплаченное до начала дня смены — уже не долг: списываем без выплаты */
+  private async dropOlderDays(tenantId: string, courierId: string, shiftId: string | null, now: Date) {
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { settings: true } });
+    const { timezone } = this.availability.localTime(tenant?.settings, now);
+    const shift = shiftId
+      ? await this.prisma.courierShift.findUnique({ where: { id: shiftId }, select: { startedAt: true } })
+      : null;
+    const dayStart = localDayStartUtc(localYmd(shift?.startedAt ?? now, timezone), timezone);
+    const dropped = await this.prisma.courierPayoutLine.updateMany({
+      where: { courierId, settledAt: null, createdAt: { lt: dayStart } },
+      data: { settledAt: now },
+    });
+    if (dropped.count) this.logger.warn(`Расчёт: ${dropped.count} строк с прошлых дней списаны без выплаты (курьер ${courierId})`);
   }
 
   // ─── Кнопки и ответы кассира ───────────────────────────────────
@@ -1453,33 +1478,7 @@ export class CourierCashService implements OnModuleInit {
     });
     if (!s) return false;
     const now = new Date();
-    const done = await this.prisma.$transaction(async (tx) => {
-      const changed = await tx.courierSettlement.updateMany({
-        where: { id, status: 'PENDING' },
-        data: { status: 'CONFIRMED', resolvedBy: who, resolvedAt: now },
-      });
-      if (changed.count === 0) return false;
-      await tx.courierPayoutLine.updateMany({
-        where: { courierId: s.courierId, settledAt: null, createdAt: { lte: s.createdAt } },
-        data: { settledAt: now },
-      });
-      const offset = settlementOffset(s);
-      const entries: Prisma.CourierCashEntryCreateManyInput[] = [];
-      if (offset > 0) {
-        entries.push({
-          tenantId, courierId: s.courierId, type: 'PAYOUT_OFFSET', status: 'CONFIRMED',
-          amount: -offset, resolvedBy: who, resolvedAt: now, note: `Расчёт ${id}`,
-        });
-      }
-      if (s.courierPays > 0) {
-        entries.push({
-          tenantId, courierId: s.courierId, type: 'HANDED_IN', status: 'CONFIRMED',
-          amount: -s.courierPays, resolvedBy: who, resolvedAt: now, note: `Расчёт ${id}`,
-        });
-      }
-      if (entries.length) await tx.courierCashEntry.createMany({ data: entries });
-      return true;
-    });
+    const done = await this.settle(s, who, now);
     if (!done) return false;
     await this.closeCard(tenantId, s.cardChatId, s.cardMessageId, `✅ Рассчитались: ${esc(who)}`);
     await this.assignment.sendToCourier(tenantId, s.courier.telegramUserId, '✅ Расчёт за смену закрыт. Спасибо!');
@@ -1710,6 +1709,183 @@ export class CourierCashService implements OnModuleInit {
     return closed;
   }
 
+  /**
+   * Конец дня (Дом, 18.12.2026): каждый курьер вечером рассчитывается и
+   * уходит в ноль. Не нажали «Рассчитались» — всё равно считаем, что
+   * рассчитались: иначе долг переходит на завтра, и другой кассир выдаст
+   * курьеру деньги, которые он уже получил. В `dayCloseHour` по местному
+   * времени закрываем незакрытые смены (без заказа на руках), расчёты,
+   * сдачу наличных и невыплаченные доставки. Руководству — одно сообщение,
+   * по кому кнопку не нажали.
+   */
+  @Cron('0 5 * * * *')
+  async dayCloseTick(now = new Date()) {
+    try {
+      const tenants = await this.prisma.tenant.findMany({
+        where: { dispatchDevices: { some: { isActive: true } } },
+        select: { id: true, settings: true },
+      });
+      for (const t of tenants) {
+        const hour = courierSettings(t.settings).dayCloseHour;
+        if (hour < 0 || Math.floor(this.availability.localTime(t.settings, now).minutes / 60) !== hour) continue;
+        await this.closeDay(t.id, now);
+      }
+    } catch (e) {
+      this.logger.error(`Конец дня по курьерам: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  async closeDay(tenantId: string, now = new Date()) {
+    const who = 'автоматически в конце дня';
+    // Смены, которые забыли закрыть. С заказом на руках — не трогаем
+    const open = await this.prisma.courierShift.findMany({
+      where: { tenantId, endedAt: null, tasks: { none: { status: { in: ['ASSIGNED', 'PICKED_UP'] } } } },
+      select: { id: true, courierId: true },
+    });
+    for (const sh of open) {
+      const changed = await this.prisma.courierShift.updateMany({
+        where: { id: sh.id, endedAt: null },
+        data: { endedAt: now, endedBy: 'AUTO', state: 'AWAY', pauseUntil: null },
+      });
+      if (changed.count === 0) continue;
+      await this.prisma.courier.update({ where: { id: sh.courierId }, data: { completedShifts: { increment: 1 } } });
+      await this.prisma.deliveryTaskEvent.create({
+        data: { tenantId, shiftId: sh.id, courierId: sh.courierId, type: 'SHIFT_END', actor: 'SYSTEM', meta: { auto: true, dayClose: true } },
+      });
+      // Гарантия за смену — как при обычном закрытии (если включена)
+      if (this.guarantee) {
+        const courier = await this.prisma.courier.findUnique({ where: { id: sh.courierId } });
+        if (courier) await this.guarantee.apply(tenantId, courier, sh.id, now);
+      }
+    }
+    const stillOpen = new Set(
+      (await this.prisma.courierShift.findMany({ where: { tenantId, endedAt: null }, select: { courierId: true } }))
+        .map((x) => x.courierId),
+    );
+    const couriers = await this.prisma.courier.findMany({ where: { tenantId }, select: { id: true, fullName: true } });
+    const report: { name: string; paid: number; cash: number; disputed: boolean }[] = [];
+    for (const c of couriers) {
+      if (stillOpen.has(c.id)) continue;
+      const row = { name: shortName(c.fullName), paid: 0, cash: 0, disputed: false };
+      // Карточки «сдаёт»: принято столько, сколько курьер заявил
+      const cards = await this.prisma.courierCashEntry.findMany({
+        where: { courierId: c.id, type: 'HANDED_IN', status: 'PENDING' },
+      });
+      for (const e of cards) {
+        const claimed = e.claimedAmount ?? -e.amount;
+        const changed = await this.prisma.courierCashEntry.updateMany({
+          where: { id: e.id, status: 'PENDING' },
+          data: { status: 'CONFIRMED', amount: -claimed, resolvedBy: who, resolvedAt: now },
+        });
+        if (changed.count === 0) continue;
+        row.cash += claimed;
+        await this.closeCard(tenantId, e.cardChatId, e.cardMessageId, `✅ Принято ${tenge(claimed)} — ${who}`);
+      }
+      // Расчёты без «Рассчитались»
+      const pending = await this.prisma.courierSettlement.findMany({ where: { courierId: c.id, status: 'PENDING' } });
+      for (const st of pending) {
+        if (!(await this.settle(st, who, now))) continue;
+        row.paid += st.venuePays;
+        await this.closeCard(tenantId, st.cardChatId, st.cardMessageId, `✅ Рассчитались — ${who}`);
+      }
+      // Доставки, по которым расчёта не было вовсе: расчёт сразу закрытым
+      const lines = await this.prisma.courierPayoutLine.findMany({
+        where: { courierId: c.id, settledAt: null, createdAt: { lte: now } },
+        select: { id: true, amount: true, type: true, shiftId: true, createdAt: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      if (lines.length) {
+        const earned = lines.reduce((sum, l) => sum + l.amount, 0);
+        const disputed = await this.prisma.courierSettlement.count({
+          where: { courierId: c.id, status: 'DISPUTED', resolvedAt: { gt: new Date(now.getTime() - 24 * 3_600_000) } },
+        });
+        await this.prisma.$transaction(async (tx) => {
+          await tx.courierPayoutLine.updateMany({ where: { id: { in: lines.map((l) => l.id) } }, data: { settledAt: now } });
+          // «Не сошлось» разбирает руководство — второй расчёт не придумываем
+          if (disputed || earned <= 0) return;
+          await tx.courierSettlement.create({
+            data: {
+              tenantId, courierId: c.id, shiftId: lines[lines.length - 1].shiftId, earned, cashHeld: 0,
+              courierPays: 0, venuePays: earned, status: 'CONFIRMED', resolvedBy: who, resolvedAt: now,
+              deliveries: lines.filter((l) => l.type === 'DELIVERY' || l.type === 'EXTRA_TRIP').length,
+              createdAt: now,
+            },
+          });
+        });
+        if (disputed) row.disputed = true;
+        else if (earned > 0) row.paid += earned;
+      }
+      // Наличные без карточки: считаем сданными
+      const held = await this.balance(c.id);
+      if (held > 0) {
+        await this.prisma.courierCashEntry.create({
+          data: {
+            tenantId, courierId: c.id, type: 'ADJUSTMENT', status: 'CONFIRMED', amount: -held,
+            resolvedBy: who, resolvedAt: now, note: 'Конец дня — считаем сданными',
+          },
+        });
+        row.cash += held;
+      }
+      if (row.paid || row.cash || row.disputed) report.push(row);
+    }
+    if (report.length) {
+      const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { settings: true } });
+      const { timezone } = this.availability.localTime(tenant?.settings, now);
+      const day = localYmd(new Date(now.getTime() - 6 * 3_600_000), timezone).split('-').reverse().join('.');
+      const text =
+        `🌙 <b>Конец дня ${day}: расчёты закрыты автоматически</b>\n` +
+        'Кнопку «Рассчитались» или «Принял» не нажали — считаем, что рассчитались, на завтра долг не переходит:\n' +
+        report
+          .map((r) =>
+            `• ${esc(r.name)} — ` +
+            [
+              r.paid ? `оплата за доставки ${tenge(r.paid)}` : '',
+              r.cash ? `сдал наличные ${tenge(r.cash)}` : '',
+              r.disputed ? '⚠️ было «Не сошлось» — разберитесь' : '',
+            ].filter(Boolean).join(', '),
+          )
+          .join('\n');
+      await this.telegram.notify(tenantId, text, 'money');
+    }
+    if (stillOpen.size) this.logger.warn(`Конец дня: смен с заказом на руках ${stillOpen.size} — не закрыты`);
+    return report;
+  }
+
+  /** Закрыть расчёт: выплаченные доставки, зачёт и сдача наличных — как «Рассчитались» */
+  private async settle(
+    s: { id: string; tenantId: string; courierId: string; createdAt: Date; earned: number; venuePays: number; courierPays: number },
+    who: string,
+    now: Date,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.courierSettlement.updateMany({
+        where: { id: s.id, status: 'PENDING' },
+        data: { status: 'CONFIRMED', resolvedBy: who, resolvedAt: now },
+      });
+      if (changed.count === 0) return false;
+      await tx.courierPayoutLine.updateMany({
+        where: { courierId: s.courierId, settledAt: null, createdAt: { lte: s.createdAt } },
+        data: { settledAt: now },
+      });
+      const offset = settlementOffset(s);
+      const entries: Prisma.CourierCashEntryCreateManyInput[] = [];
+      if (offset > 0) {
+        entries.push({
+          tenantId: s.tenantId, courierId: s.courierId, type: 'PAYOUT_OFFSET', status: 'CONFIRMED',
+          amount: -offset, resolvedBy: who, resolvedAt: now, note: `Расчёт ${s.id}`,
+        });
+      }
+      if (s.courierPays > 0) {
+        entries.push({
+          tenantId: s.tenantId, courierId: s.courierId, type: 'HANDED_IN', status: 'CONFIRMED',
+          amount: -s.courierPays, resolvedBy: who, resolvedAt: now, note: `Расчёт ${s.id}`,
+        });
+      }
+      if (entries.length) await tx.courierCashEntry.createMany({ data: entries });
+      return true;
+    });
+  }
+
   async dailyReport(tenantId: string, since: Date, end: Date, shiftIds: string[], date: string) {
     const during = { gte: since, lt: end };
     const [couriers, tasks, payouts, settlements] = await Promise.all([
@@ -1767,27 +1943,36 @@ export class CourierCashService implements OnModuleInit {
       return `• <b>${esc(shortName(c.fullName))}</b> · ${count} дост.${extraCount ? ` + ${extraCount} довоз.` : ''} · ` +
         `${perOrder} · ${money}${topUp ? ` (из них гарантия ${tenge(topUp)})` : ''}`;
     });
-    const timing = (label: string, times: number[], overHour = false) => {
+    // Без «по скольким заказам» (Дом, 18.12.2026): только как прошёл день.
+    // Предзаказы не считаем — у них своё время. Где «Доставлен» нажала
+    // раздача, а не курьер, момента вручения нет — такие тоже не считаем.
+    const timing = (label: string, times: number[], unit: [string, string], overHour = false) => {
       if (times.length === 0) return '';
       const late = overHour ? times.filter((t) => t > 60 * 60_000).length : 0;
       return `\n${label}: в среднем ${minutes(times.reduce((a, b) => a + b, 0) / times.length)} мин, ` +
-        `быстрее ${minutes(Math.min(...times))}, дольше ${minutes(Math.max(...times))} мин (${times.length} заказов)` +
-        (overHour ? ` · дольше часа: ${late}` : '');
+        `${unit[0]} ${minutes(Math.min(...times))} мин, ${unit[1]} ${minutes(Math.max(...times))} мин` +
+        (late ? ` · дольше часа — ${late} ${plural(late, 'заказ', 'заказа', 'заказов')}` : '');
     };
     const timedDeliveries = withTiming.filter((t) => t.kind === 'DELIVERY');
-    const roadTiming = timing('От «Забрал» до «Доставлен»',
-      timedDeliveries.map((t) => t.deliveredAt!.getTime() - t.pickedUpAt!.getTime()));
-    const orderTiming = timing('От оформления до доставки (без предзаказов)',
-      timedDeliveries.filter((t) => t.order && !t.order.scheduledAt && t.order.createdAt <= t.deliveredAt!)
-        .map((t) => t.deliveredAt!.getTime() - t.order!.createdAt.getTime()), true);
+    const roadTiming = timing('🚗 В дороге (от «Забрал» до «Доставлен»)',
+      timedDeliveries.map((t) => t.deliveredAt!.getTime() - t.pickedUpAt!.getTime()),
+      ['самая быстрая', 'самая долгая']);
+    // Для всего заказа неважно, кто нажал «Забрал», важен момент вручения
+    const handedByCourier = delivered.filter((t) => t.handoffMethod !== 'DISPATCH' && t.deliveredAt);
+    const orderTiming = timing('⏱ Весь заказ (от оформления до вручения)',
+      handedByCourier.filter((t) => t.order && !t.order.scheduledAt && t.order.createdAt <= t.deliveredAt!)
+        .map((t) => t.deliveredAt!.getTime() - t.order!.createdAt.getTime()),
+      ['самый быстрый', 'самый долгий'], true);
     const earned = payouts.reduce((sum, p) => sum + p.amount, 0);
     const due = payouts.filter((p) => !p.settledAt).reduce((sum, p) => sum + p.amount, 0);
     const paid = settlements.reduce((sum, s) => sum + s.venuePays, 0);
     const offset = settlements.reduce((sum, s) => sum + settlementOffset(s), 0);
     const guaranteed = payouts.filter((p) => p.type === 'GUARANTEE').reduce((sum, p) => sum + p.amount, 0);
     return `📊 <b>Курьеры за день · ${date.split('-').reverse().join('.')}</b>\n` +
-      `Курьеров ${couriers.length} · доставок ${delivered.length} · довозов ${extras.length} · не вручено ${failed}\n` +
-      `${rows.join('\n')}\n\nКурьерам: начислено ${tenge(earned)}, выдано ${tenge(paid)}` +
+      `Курьеров ${couriers.length} · доставок ${delivered.length}` +
+      `${extras.length ? ` · довозов ${extras.length}` : ''}${failed ? ` · не вручено ${failed}` : ''}\n` +
+      `${rows.join('\n')}\n\n` +
+      (earned === paid ? `Курьерам выплачено ${tenge(paid)}` : `Курьерам: начислено ${tenge(earned)}, выдано ${tenge(paid)}`) +
       `${guaranteed ? ` · из них доплата по гарантии ${tenge(guaranteed)}` : ''}` +
       `${due ? ` · осталось выплатить ${tenge(due)}` : ''}${offset ? ` · зачтено ${tenge(offset)}` : ''}` +
       `${roadTiming}${orderTiming}`;
@@ -1825,4 +2010,12 @@ export function cardCheckText(courierName: string, number: string, total: number
     `💳 <b>${esc(shortName(courierName))}: №${esc(number)} — оплата картой${total != null ? ` ${tenge(total)}` : ''}</b>\n` +
     'Курьер вернулся. Проверьте на терминале, что оплата прошла.'
   );
+}
+
+function plural(n: number, one: string, few: string, many: string) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
 }

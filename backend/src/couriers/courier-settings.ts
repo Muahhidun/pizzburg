@@ -55,6 +55,9 @@ export interface CourierSettings {
   stopMin: number;
   /// Час (время сервера), когда незакрытые смены закрываются сами (−1 — не закрывать)
   shiftAutoCloseHour: number;
+  /// Местный час конца дня (Дом, 18.12.2026): все расчёты за день считаются
+  /// закрытыми, долг на другой день не переходит (−1 — не закрывать)
+  dayCloseHour: number;
   /// Заказы старого приложения из Poster: берём принятые не раньше стольких минут назад (0 — не брать)
   posterImportWindowMin: number;
   /// «Я на месте»: на каком расстоянии от адреса засчитываем, м
@@ -116,6 +119,7 @@ export const COURIER_DEFAULTS: CourierSettings = {
   stopMin: 7,
   // Работаем до 21:30, последний заказ довозят до ~23:00
   shiftAutoCloseHour: 0,
+  dayCloseHour: 2,
   // Старше полутора часов заказ уже точно увезли по-старому
   posterImportWindowMin: 90,
   // Дом, 28.11.2026: телефон у многоэтажек ошибается на десятки метров, а
@@ -168,6 +172,7 @@ export function courierSettings(tenantSettings: unknown): CourierSettings {
       raw.shiftAutoCloseHour === -1
         ? -1
         : num(raw.shiftAutoCloseHour, COURIER_DEFAULTS.shiftAutoCloseHour),
+    dayCloseHour: raw.dayCloseHour === -1 ? -1 : num(raw.dayCloseHour, COURIER_DEFAULTS.dayCloseHour),
     posterImportWindowMin: num(raw.posterImportWindowMin, COURIER_DEFAULTS.posterImportWindowMin),
     arrivedRadiusM: num(raw.arrivedRadiusM, COURIER_DEFAULTS.arrivedRadiusM),
     deliverAfterMin: num(raw.deliverAfterMin, COURIER_DEFAULTS.deliverAfterMin),
