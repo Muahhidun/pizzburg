@@ -257,6 +257,21 @@ export class AdminCouriersController {
     return this.housePoints.reportFor(actor.tenantId);
   }
 
+  /** Трансляция обязательна всем курьерам: включена ли (только владелец) */
+  @Get('live-all')
+  @AdminRoles(StaffRole.OWNER)
+  liveAllConfig(@AdminActor() actor: AdminActorValue) {
+    return this.live.liveAllConfig(actor.tenantId);
+  }
+
+  /** Трансляция обязательна всем: включить или выключить (только владелец) */
+  @Post('live-all')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  setLiveAll(@AdminActor() actor: AdminActorValue, @Body() dto: { on?: boolean }) {
+    return this.live.setLiveAll(actor.tenantId, dto?.on === true);
+  }
+
   /** Проба трансляции геопозиции: включить курьеру (только владелец) */
   @Post(':id/live-pilot')
   @AdminRoles(StaffRole.OWNER)

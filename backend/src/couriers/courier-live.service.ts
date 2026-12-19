@@ -13,7 +13,9 @@ import { TgUpdate } from '../telegram/telegram.types';
  * приходит боту как `edited_message`. Выключение тоже видно: последняя правка
  * приходит без `live_period` (проба 08.12). По точкам смены курьеру сами
  * отмечаются «Я на месте» и «Доставлен» (courier-trace.ts, Дом, 09.12.2026).
- * Принимаем только от курьеров из `settings.couriers.livePilot`.
+ * Принимаем от курьеров из `settings.couriers.livePilot`, а с
+ * `settings.couriers.liveAll` — от всех (Дом, 19.12.2026: трансляция
+ * обязательна всем, без неё скан QR не выдаёт заказ).
  */
 export const LIVE_EVENT = 'LIVE_LOCATION';
 
@@ -59,7 +61,7 @@ export class CourierLiveService implements OnModuleInit {
       where: { tenantId_telegramUserId: { tenantId, telegramUserId: String(msg.from.id) } },
       select: { id: true, tenant: { select: { settings: true } } },
     });
-    if (!courier || !livePilot(courier.tenant.settings).includes(courier.id)) return false;
+    if (!courier || !liveCourier(courier.tenant.settings, courier.id)) return false;
 
     const loc = msg.location;
     const shift = await this.prisma.courierShift.findFirst({
@@ -141,6 +143,24 @@ export class CourierLiveService implements OnModuleInit {
     });
   }
 
+  /** Включена ли обязательная трансляция и у скольких курьеров она сейчас идёт */
+  async liveAllConfig(tenantId: string) {
+    const tenant = await this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { settings: true } });
+    return { liveAll: liveAll(tenant.settings) };
+  }
+
+  /** Трансляция обязательна всем — включить или выключить (только владелец) */
+  async setLiveAll(tenantId: string, on: boolean) {
+    const tenant = await this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { settings: true } });
+    const settings = (tenant.settings ?? {}) as Record<string, any>;
+    const couriers = { ...(settings.couriers ?? {}), liveAll: on };
+    await this.prisma.tenant.update({
+      where: { id: tenantId },
+      data: { settings: { ...settings, couriers } as Prisma.InputJsonValue },
+    });
+    return { liveAll: on };
+  }
+
   /** Включить или выключить пробу курьеру */
   async setPilot(tenantId: string, courierId: string, on: boolean) {
     const tenant = await this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { settings: true } });
@@ -179,6 +199,16 @@ export function startText(live: number | null): string {
     );
   }
   return '📡 Трансляция геопозиции идёт. Спасибо! «Я на месте» и «Доставлен» будут отмечаться сами — выключите её, когда закроете смену.';
+}
+
+/** Трансляция обязательна всем курьерам (выключатель в «Курьерах») */
+export function liveAll(settings: unknown): boolean {
+  return (settings as any)?.couriers?.liveAll === true;
+}
+
+/** Этому курьеру нужна трансляция: всем включена или он в пробе */
+export function liveCourier(settings: unknown, courierId: string): boolean {
+  return liveAll(settings) || livePilot(settings).includes(courierId);
 }
 
 export function livePilot(settings: unknown): string[] {

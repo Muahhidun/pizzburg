@@ -127,6 +127,7 @@ export function CouriersTab() {
       <div className="space-y-5">
         {error && <p className="text-sm text-red-600">{error}</p>}
         {guarantee && <GuaranteePanel cfg={guarantee} onSaved={setGuarantee} />}
+        {isOwner && <LiveAllPanel />}
 
         {data.applications.length > 0 && (
           <section>
@@ -313,6 +314,56 @@ function GuaranteePanel({ cfg, onSaved }: { cfg: GuaranteeCfg; onSaved: (c: Guar
         очереди не считается; не забрал заказ больше {cfg.maxMissed} раз за день — гарантии нет. Доплата добавляется к
         расчёту в конце смены.
         {cfg.couriers.length > 0 && ` Отдельно включена курьерам: ${cfg.couriers.length}.`}
+      </p>
+    </section>
+  );
+}
+
+/**
+ * Трансляция геопозиции обязательна всем (Дом, 19.12.2026): без неё скан QR
+ * не выдаёт заказ, «Доставлен» проверяется по треку и ставится сам.
+ */
+function LiveAllPanel() {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.get<{ liveAll: boolean }>('/admin/couriers/live-all').then((r) => setOn(r.liveAll)).catch(() => {});
+  }, []);
+  if (on === null) return null;
+  const toggle = async () => {
+    const next = !on;
+    if (
+      next &&
+      !confirm(
+        'Включить всем? Без трансляции в Telegram курьер не получит заказ на раздаче. Перед этим всем курьерам нужно поставить Telegram доступ к геопозиции «Всегда».',
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      setOn((await api.post<{ liveAll: boolean }>('/admin/couriers/live-all', { on: next })).liveAll);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="rounded-2xl bg-white p-3 text-sm dark:bg-neutral-900">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold">📍 Трансляция геопозиции</span>
+        <button
+          disabled={busy}
+          onClick={toggle}
+          className={`rounded-lg px-2.5 py-1 ${on ? 'bg-emerald-600 text-white' : 'border border-black/10 dark:border-white/15'}`}
+        >
+          {on ? 'Обязательна всем' : 'Только проба'}
+        </button>
+      </div>
+      <p className="mt-1 text-xs text-neutral-500">
+        {on
+          ? 'Без трансляции курьер не получит заказ на раздаче. «Доставлен» проверяется по треку и ставится сам, когда курьер уехал от клиента или вернулся на раздачу.'
+          : 'Трансляция нужна только курьерам из пробы. Остальные отмечают «Доставлен» по GPS телефона.'}
       </p>
     </section>
   );

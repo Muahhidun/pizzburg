@@ -22,7 +22,7 @@ import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-comple
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
 import { shortName } from './names';
 import { distanceKm } from './batching';
-import { LIVE_EVENT, LIVE_HOWTO, livePilot, liveStatus } from './courier-live.service';
+import { LIVE_EVENT, LIVE_HOWTO, liveAll, liveCourier, livePilot, liveStatus } from './courier-live.service';
 import { findVisit, handoffAt, TRACE, tracePoints, Visit } from './courier-trace';
 import { externalOf, externalPaymentLine, orderOf, telNumber } from './task-order';
 
@@ -283,8 +283,8 @@ export class CourierAppService implements OnModuleInit {
         : null,
       pauseMin: cfg.pauseMin,
       pickupTimeoutMin: cfg.pickupTimeoutMin,
-      // Проба трансляции геопозиции — только курьерам из списка
-      live: livePilot(actor.tenantSettings).includes(courier.id)
+      // Трансляция геопозиции — всем (liveAll) или курьерам из пробы
+      live: liveCourier(actor.tenantSettings, courier.id)
         ? liveStatus(
             await this.prisma.deliveryTaskEvent.findFirst({
               where: { courierId: courier.id, type: LIVE_EVENT },
@@ -722,22 +722,36 @@ export class CourierAppService implements OnModuleInit {
         select: { meta: true },
       });
       const arrivedChecked = (arrived?.meta as { verified?: boolean } | null)?.verified === true;
-      if (!arrivedChecked) {
+      const full = arrivedChecked
+        ? null
+        : await this.prisma.deliveryTask.findUnique({
+            where: { id: taskId },
+            include: { order: { select: { number: true, address: true } } },
+          });
+      const addr = arrivedChecked ? null : await this.withCoords(actor.tenantSlug, orderOf(full ?? task).address);
+      // У адреса нет точки на карте — сверять не с чем, засчитываем сразу
+      // (Дом, 19.12.2026): раньше сначала требовали GPS, и курьер жал
+      // «Не получается отметить», хотя проверять было нечего
+      const noPoint = !arrivedChecked && !hasPoint(addr);
+      if (!arrivedChecked && !noPoint) {
+        // С трансляцией сначала трек: без ожидания GPS телефона
+        if (await byTrace()) return this.me(actor);
+        if ((lat == null || lng == null) && this.isPilot(actor)) {
+          // Только подъехал (визита по треку ещё нет) — свежая точка трансляции
+          const p = await this.freshTracePoint(actor.courier.id, now);
+          if (p) {
+            lat = p.lat;
+            lng = p.lng;
+          }
+        }
         if (lat == null || lng == null) {
-          if (await byTrace()) return this.me(actor);
           await this.event(actor, taskId, 'DELIVER_REJECTED', { noGeo: true });
           throw new BadRequestException(
             'Не видим, где вы. Разрешите Telegram доступ к геолокации и отметьте ещё раз.',
           );
         }
-        const full = await this.prisma.deliveryTask.findUnique({
-          where: { id: taskId },
-          include: { order: { select: { number: true, address: true } } },
-        });
-        const addr = await this.withCoords(actor.tenantSlug, orderOf(full ?? task).address);
         const check = arrivalCheck({ lat, lng }, addr, cfg.arrivedRadiusM);
         if (!check.ok) {
-          if (await byTrace()) return this.me(actor);
           await this.event(actor, taskId, 'DELIVER_REJECTED', { lat, lng, distanceM: check.distanceM });
           throw new BadRequestException(
             `Вы в ${check.distanceM} м от адреса клиента. Отметьте «Доставлен», когда отдадите заказ.`,
@@ -1011,9 +1025,10 @@ export class CourierAppService implements OnModuleInit {
       const tenants = await this.prisma.tenant.findMany({ select: { id: true, slug: true, settings: true } });
       for (const t of tenants) {
         const pilot = livePilot(t.settings);
-        if (pilot.length === 0 || !traceAutoOn(t.settings)) continue;
+        const all = liveAll(t.settings);
+        if ((!all && pilot.length === 0) || !traceAutoOn(t.settings)) continue;
         const tasks = await this.prisma.deliveryTask.findMany({
-          where: { tenantId: t.id, status: 'PICKED_UP', courierId: { in: pilot } },
+          where: { tenantId: t.id, status: 'PICKED_UP', courierId: all ? { not: null } : { in: pilot } },
           include: { order: { select: { number: true } }, courier: true },
           orderBy: [{ batchSeq: 'asc' }, { pickedUpAt: 'asc' }],
         });
@@ -1148,15 +1163,8 @@ export class CourierAppService implements OnModuleInit {
     });
     await this.notices?.closed(task.id);
     await this.alerts?.batchDone(task.batchId);
-    if (how === 'AUTO' || how === 'QR') {
-      const { error } = await this.telegram.call(actor.tenantId, 'sendMessage', {
-        chat_id: actor.courier.telegramUserId,
-        parse_mode: 'HTML',
-        text: traceDeliveredText(orderOf(task).number, visit.arrivedAt, at),
-        reply_markup: { inline_keyboard: [[{ text: '❗ Заказ не отдан', callback_data: `dv:n:${task.id}` }]] },
-      });
-      if (error) this.logger.warn(`Сообщение об автозакрытии №${orderOf(task).number} не ушло: ${error}`);
-    }
+    // Курьеру ничего не шлём (Дом, 19.12.2026): не отданный заказ — редкость,
+    // его отмечают в админке, а лишние сообщения курьеров только отвлекают
     return true;
   }
 
@@ -1177,8 +1185,21 @@ export class CourierAppService implements OnModuleInit {
     }
   }
 
+  /** Последняя точка трансляции не старше 90 с и не грубее 100 м */
+  private async freshTracePoint(courierId: string, now: Date) {
+    const last = await this.prisma.deliveryTaskEvent.findFirst({
+      where: { courierId, type: LIVE_EVENT, at: { gte: new Date(now.getTime() - 90_000), lte: now } },
+      orderBy: { at: 'desc' },
+      select: { meta: true },
+    });
+    const m = (last?.meta ?? null) as { lat?: unknown; lng?: unknown; acc?: unknown } | null;
+    if (!m || typeof m.lat !== 'number' || typeof m.lng !== 'number') return null;
+    if (typeof m.acc === 'number' && m.acc > TRACE.maxAccM) return null;
+    return { lat: m.lat, lng: m.lng };
+  }
+
   private isPilot(actor: CourierActorValue) {
-    return livePilot(actor.tenantSettings).includes(actor.courier.id);
+    return liveCourier(actor.tenantSettings, actor.courier.id);
   }
 
   private async liveOn(courierId: string, now: Date) {
@@ -1586,12 +1607,17 @@ export function batchOrderWarnText(first: string | number, second: string | numb
 /**
  * Автоотметки по треку: «Я на месте» и «Доставлен» без нажатия курьера.
  *
- * Выключены (Дом, 13.12.2026): у половины адресов ещё нет координат, и
- * курьер не знает, отметится заказ сам или нет. Пока не наберём точки
- * домов, курьеры отмечают сами; трансляция и точки при этом пишутся.
- * Включить — `settings.couriers.traceAuto = true`.
+ * С 13.12.2026 были выключены: у половины адресов не было координат. С
+ * 19.12.2026 включены (Дом): трансляция обязательна всем, точки домов
+ * набираются по трекам, а адреса без точки приходят админам. Выключить —
+ * `settings.couriers.traceAuto = false`.
  */
 export function traceAutoOn(settings: unknown): boolean {
   const couriers = ((settings ?? {}) as { couriers?: { traceAuto?: unknown } }).couriers;
-  return couriers?.traceAuto === true;
+  return couriers?.traceAuto !== false;
+}
+
+/** У адреса есть точка на карте — есть с чем сверять «Доставлен» */
+export function hasPoint(addr: { lat?: unknown; lng?: unknown } | null | undefined): boolean {
+  return !!addr && typeof addr.lat === 'number' && typeof addr.lng === 'number';
 }

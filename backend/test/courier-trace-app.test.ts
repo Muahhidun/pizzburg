@@ -76,7 +76,7 @@ function world(opts: { pilot?: boolean; live?: boolean; trace?: [number, number]
 // Едет 10 мин, 3 мин у дома, уезжает
 const TRIP: [number, number][] = [[0, 4000], [300, 2000], [600, 120], [610, 30], [780, 40], [790, 200], [796, 450]];
 
-test('уехал от клиента — «Доставлен» сам, временем отъезда, с кнопкой «Заказ не отдан»', async () => {
+test('уехал от клиента — «Доставлен» сам, временем отъезда, курьеру без сообщений', async () => {
   const w = world({ trace: TRIP });
   await w.svc.traceTick(sec(900));
   assert.equal(w.task.status, 'DELIVERED');
@@ -87,9 +87,8 @@ test('уехал от клиента — «Доставлен» сам, врем
   assert.ok(types.includes('DELIVERED'));
   // Уже уехал — клиенту «курьер приехал» не шлём
   assert.ok(!types.includes('PUSH_ARRIVED'));
-  const msg = w.sent.find((s) => s.chat_id === '555');
-  assert.match(msg.text, /№1086 отмечен доставленным/);
-  assert.equal(msg.reply_markup.inline_keyboard[0][0].callback_data, 'dv:n:k1');
+  // Не отдан — редкость, это отмечают в админке (Дом, 19.12.2026)
+  assert.equal(w.sent.find((s) => s.chat_id === '555'), undefined);
 });
 
 test('ещё у дома — только «Я на месте» и пуш клиенту', async () => {
@@ -154,4 +153,34 @@ test('«Заказ не отдан» под автозакрытием — ад�
   assert.equal(admin.length, 1);
   assert.match(admin[0].text, /№1086: курьер пишет, что заказ не отдан/);
   assert.ok(w.task.flags.includes('TRACE_DISPUTED'));
+});
+
+test('трансляция всем (liveAll): курьер не из пробы тоже закрывается по треку', async () => {
+  const w = world({ pilot: false, trace: TRIP });
+  (w.actor.tenantSettings.couriers as any).liveAll = true;
+  await w.svc.traceTick(sec(900));
+  assert.equal(w.task.status, 'DELIVERED');
+});
+
+test('автоотметки включены, если traceAuto не задан', async () => {
+  const { traceAutoOn } = await import('../src/couriers/courier-app.service');
+  assert.equal(traceAutoOn({ couriers: {} }), true);
+  assert.equal(traceAutoOn({ couriers: { traceAuto: false } }), false);
+});
+
+test('«Доставлен» без GPS телефона: по треку был у клиента — засчитываем сразу', async () => {
+  const w = world({ trace: [...TRIP.slice(0, 5)] });
+  await w.svc.delivered(w.actor, 'k1');
+  assert.equal(w.task.status, 'DELIVERED');
+  assert.ok(!w.events.some((e) => e.type === 'DELIVER_REJECTED'));
+});
+
+test('«Доставлен» по адресу без точки на карте — сразу, GPS не нужен', async () => {
+  const w = world({ trace: [] });
+  w.task.order.address = { street: 'Новая', house: '5' };
+  (w.svc as any).geo = { coordsOf: async () => null };
+  (w.svc as any).housePoints = undefined;
+  await w.svc.delivered(w.actor, 'k1');
+  assert.equal(w.task.status, 'DELIVERED');
+  assert.ok(!w.events.some((e) => e.type === 'DELIVER_REJECTED'));
 });

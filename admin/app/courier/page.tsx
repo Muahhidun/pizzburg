@@ -403,7 +403,23 @@ export default function CourierPage() {
     // Сервер пускает «Доставлен» только у адреса клиента и не раньше 4 минут
     // после «Забрал» (Дом, 07.12.2026). Не прошло по месту — даём запасную
     // кнопку «Не получается отметить», о ней узнают админы.
-    const send = async (lat?: number, lng?: number) => {
+    // С трансляцией (Дом, 19.12.2026) сначала без GPS телефона: место
+    // сервер берёт из трека, и ползунок не ждёт 10 секунд. Трек не помог —
+    // тогда уже спрашиваем GPS телефона.
+    const viaGps = (): void => {
+      if (!navigator.geolocation) {
+        void send();
+        return;
+      }
+      setBusy(true);
+      navigator.geolocation.getCurrentPosition(
+        (p) => void send(p.coords.latitude, p.coords.longitude),
+        () => void send(),
+        { enableHighAccuracy: true, timeout: 10_000, maximumAge: 15_000 },
+      );
+    };
+    const send = async (lat?: number, lng?: number, retryGps = false): Promise<void> => {
+      let fallback = false;
       setBusy(true);
       setError(null);
       try {
@@ -416,20 +432,23 @@ export default function CourierPage() {
         tg()?.HapticFeedback?.notificationOccurred('success');
       } catch (e: any) {
         const msg: string = e?.message ?? String(e);
+        if (retryGps && /где вы/.test(msg)) {
+          fallback = true;
+          return;
+        }
         setError(msg);
         if (/от адреса|где вы/.test(msg)) setCantMarkFor(task.id);
         tg()?.HapticFeedback?.notificationOccurred('error');
       } finally {
-        setBusy(false);
+        if (fallback) viaGps();
+        else setBusy(false);
       }
     };
-    if (!navigator.geolocation) return send();
-    setBusy(true);
-    navigator.geolocation.getCurrentPosition(
-      (p) => send(p.coords.latitude, p.coords.longitude),
-      () => send(),
-      { enableHighAccuracy: true, timeout: 10_000, maximumAge: 15_000 },
-    );
+    if (me?.live?.on && !unverified) {
+      void send(undefined, undefined, true);
+      return;
+    }
+    viaGps();
   }
 
   if (fatal) {

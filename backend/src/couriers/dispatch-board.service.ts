@@ -17,6 +17,8 @@ import { localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { deadlineAt, externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
 import { completeDelivery } from './delivery-completion';
 import { WOLT_FLAG, woltTookTask } from './wolt-handoff';
+import { GeoService } from '../geo/geo.service';
+import { adminBaseUrl } from '../telegram/telegram.service';
 
 /** Отдан курьеру Wolt (flags есть у каждой плитки; у старых подмен в тестах — нет) */
 const isWolt = (t: { flags?: string[] | null }) => (t.flags ?? []).includes(WOLT_FLAG);
@@ -73,6 +75,7 @@ export class DispatchBoardService implements OnModuleInit {
     private readonly alerts?: CourierAlertsService,
     private readonly notices?: CustomerNoticesService,
     private readonly updates?: TelegramUpdatesService,
+    private readonly geo?: GeoService,
   ) {}
 
   onModuleInit() {
@@ -154,6 +157,8 @@ export class DispatchBoardService implements OnModuleInit {
       });
     }
 
+    if (created > 0) await this.warnNoPoint(ids).catch((e) => this.logger.warn(`Адрес без точки: ${e}`));
+
     const cancelled = await this.prisma.deliveryTask.findMany({
       where: {
         venueId,
@@ -169,7 +174,49 @@ export class DispatchBoardService implements OnModuleInit {
       });
       await this.event(t.tenantId, t.id, 'CANCELLED', 'SYSTEM');
     }
+    // Wolt увёз, а событие не дошло — заказ закрыли в админке: плитку
+    // снимаем сами (Дом, 19.12.2026: №1912 и №1952 висели на раздаче)
+    const woltGone = await this.prisma.deliveryTask.findMany({
+      where: {
+        venueId,
+        status: { in: ['NEW', 'READY'] },
+        flags: { has: WOLT_FLAG },
+        order: { status: { in: ['ON_WAY', 'DELIVERED'] } },
+      },
+      select: { id: true, orderId: true },
+    });
+    for (const t of woltGone) {
+      if (!t.orderId) continue;
+      const done = await this.prisma.$transaction((tx) => woltTookTask(tx, t.orderId!, now));
+      if (done) await this.notices?.closed(t.id);
+    }
     return { created, cancelled: cancelled.length };
+  }
+
+  /**
+   * Заказ пришёл на адрес без точки на карте — админам сразу (Дом,
+   * 19.12.2026): «Доставлен» по такому адресу засчитывается без проверки,
+   * а связки собираются вслепую. Пока курьер в пути, точку успевают поставить.
+   */
+  private async warnNoPoint(orderIds: string[]) {
+    const orders = await this.prisma.order.findMany({
+      where: { id: { in: orderIds }, type: 'DELIVERY' },
+      select: { number: true, tenantId: true, address: true, tenant: { select: { slug: true } } },
+    });
+    for (const o of orders) {
+      const a = (o.address ?? null) as { street?: string; house?: string; lat?: unknown; lng?: unknown } | null;
+      if (!a || (typeof a.lat === 'number' && typeof a.lng === 'number')) continue;
+      const point = await this.geo?.coordsOf(o.tenant.slug, a.street ?? '', a.house ?? '').catch(() => null);
+      if (point) continue;
+      const where = [a.street, a.house].filter(Boolean).join(', ') || 'адрес без улицы';
+      const base = adminBaseUrl();
+      await this.telegram.notify(
+        o.tenantId,
+        `📍 №${o.number}: у адреса «${escHtml(where)}» нет точки на карте — поставьте точку` +
+          (base ? `\n<a href="${base}/addresses">Открыть «Адреса»</a>` : ''),
+        'alerts',
+      );
+    }
   }
 
   // ─── Доска ─────────────────────────────────────────────────────
@@ -1201,3 +1248,5 @@ export function otherDepartments(items: DeptItem[], d: Departments) {
 const tengeText = (n: number) => `${n.toLocaleString('ru-RU')} ₸`;
 
 export { shortName } from './names';
+
+const escHtml = (v: string) => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
