@@ -16,7 +16,22 @@ const CITY = { lat: 51.7236, lng: 75.3227 };
 
 const norm = (v: string) => v.toLowerCase().replaceAll('ё', 'е').replace(/\s+/g, ' ').trim();
 
-export function FixPoint({ street, house, order }: { street: string; house: string; order?: string }) {
+export function FixPoint({
+  street,
+  house,
+  order,
+  next,
+  onSaved,
+  onClose,
+}: {
+  street: string;
+  house: string;
+  order?: string;
+  /** Следующий дом без точки — пройти список подряд */
+  next?: { label: string; go: () => void } | null;
+  onSaved?: () => void;
+  onClose?: () => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<LeafletMap | null>(null);
   const marker = useRef<CircleMarker | null>(null);
@@ -28,6 +43,10 @@ export function FixPoint({ street, house, order }: { street: string; house: stri
 
   useEffect(() => {
     let dead = false;
+    setPoint(null);
+    setSaved(false);
+    setError('');
+    setHint('');
     (async () => {
       const L = (await import('leaflet')).default;
       // Подсказка одного дома, а не весь список «без координат»: тот
@@ -110,6 +129,7 @@ export function FixPoint({ street, house, order }: { street: string; house: stri
         point: `${point.lat.toFixed(6)}, ${point.lng.toFixed(6)}`,
       });
       setSaved(true);
+      onSaved?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -126,7 +146,8 @@ export function FixPoint({ street, house, order }: { street: string; house: stri
         {order && <span className="font-normal text-neutral-500"> · заказ №{order}</span>}
       </h2>
       <p className="mt-1 text-sm text-neutral-500">{hint || 'Загружаем карту…'}</p>
-      <div ref={box} className="mt-3 h-[60vh] min-h-72 w-full overflow-hidden rounded-xl" />
+      {/* relative z-0: слои карты не поверх выезжающего меню (19.12.2026) */}
+      <div ref={box} className="relative z-0 mt-3 h-[60vh] min-h-72 w-full overflow-hidden rounded-xl" />
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <button
           onClick={save}
@@ -135,9 +156,24 @@ export function FixPoint({ street, house, order }: { street: string; house: stri
         >
           {saved ? '✅ Точка сохранена' : busy ? 'Сохраняем…' : 'Сохранить точку'}
         </button>
+        {next && (
+          <button
+            onClick={next.go}
+            className={`rounded-xl px-4 py-2.5 font-semibold ${
+              saved ? 'bg-black text-white dark:bg-white dark:text-black' : 'border border-black/15 dark:border-white/20'
+            }`}
+          >
+            {saved ? 'Дальше' : 'Пропустить'}: {next.label} →
+          </button>
+        )}
         <a href={search2gis} target="_blank" rel="noreferrer" className="text-sm text-blue-600 underline">
           Проверить дом в 2ГИС
         </a>
+        {onClose && (
+          <button onClick={onClose} className="ml-auto text-sm text-neutral-500 underline">
+            Закрыть карту
+          </button>
+        )}
       </div>
       {!point && <p className="mt-2 text-sm text-neutral-500">Нажмите на дом на карте — появится синяя точка.</p>}
       {saved && <p className="mt-2 text-sm text-green-700 dark:text-green-400">Готово: дальше по этому дому «Доставлен» и связки проверяются по точке.</p>}

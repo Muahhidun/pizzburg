@@ -1,11 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AddressRequestRow,
   AddressesResponse,
   api,
   CityAddress,
+  MissingCoordsItem,
 } from '@/lib/api';
 import { MissingCoords } from './missing-coords';
 import { FixPoint } from './fix-point';
@@ -40,6 +41,31 @@ export default function AddressesPage() {
     const street = p.get('fix');
     if (street) setFix({ street, house: p.get('house') ?? '', order: p.get('order') ?? undefined });
   }, []);
+
+  // Дома без точки подряд (Дом, 19.12.2026): «На карте» → точка →
+  // «Дальше» — следующий по числу заказов, без возврата к списку
+  const [queue, setQueue] = useState<MissingCoordsItem[]>([]);
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const [reloadKey, setReloadKey] = useState(0);
+  const keyOf = (f: { street: string; house: string }) =>
+    `${f.street}|${f.house}`.toLowerCase().replaceAll('ё', 'е').replace(/\s+/g, ' ');
+  const pick = useCallback((item: { street: string; house: string; lastNumber?: string }) => {
+    setFix({ street: item.street, house: item.house, order: item.lastNumber });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+  const next = useMemo(() => {
+    if (!fix) return null;
+    const cur = keyOf(fix);
+    const rest = queue.filter((i) => keyOf(i) !== cur && !done.has(keyOf(i)));
+    const at = queue.findIndex((i) => keyOf(i) === cur);
+    const after = at >= 0 ? queue.slice(at + 1).filter((i) => !done.has(keyOf(i))) : rest;
+    const item = after[0] ?? rest[0];
+    return item ? { label: `${item.street}, ${item.house}`, go: () => pick(item) } : null;
+  }, [fix, queue, done, pick]);
+  const currentKey = useMemo(() => {
+    if (!fix) return undefined;
+    return queue.find((i) => keyOf(i) === keyOf(fix))?.key;
+  }, [fix, queue]);
 
   const load = useCallback(async () => {
     setData(
@@ -100,7 +126,21 @@ export default function AddressesPage() {
         импортом.
       </p>
 
-      {fix && <FixPoint street={fix.street} house={fix.house} order={fix.order} />}
+      {fix && (
+        <FixPoint
+          street={fix.street}
+          house={fix.house}
+          order={fix.order}
+          next={next}
+          onSaved={() => {
+            setDone((d) => new Set(d).add(keyOf(fix)));
+            setReloadKey((k) => k + 1);
+          }}
+          onClose={() => setFix(null)}
+        />
+      )}
+
+      <MissingCoords onPick={pick} onItems={setQueue} reloadKey={reloadKey} current={currentKey} />
 
       {error && (
         <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950">
@@ -110,15 +150,20 @@ export default function AddressesPage() {
         </p>
       )}
 
+
+
       {requests !== null && requests.length > 0 && (
-        <section className="mt-6 rounded-2xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950">
-          <h2 className="text-lg font-semibold">
-            Клиенты не нашли свой адрес ({requests.length})
-          </h2>
-          <p className="mt-1 text-sm text-amber-800 dark:text-amber-200">
-            Заказ у них прошёл, адрес оператор проверяет вручную. Если адрес
-            настоящий — добавьте его ниже, и следующему клиенту он уже
-            предложится.
+        <details className="mt-6 rounded-2xl border border-black/10 p-4 dark:border-white/15">
+          <summary className="cursor-pointer text-lg font-semibold">
+            Адреса, введённые вручную ({requests.length})
+          </summary>
+          <p className="mt-1 text-sm text-neutral-500">
+            Клиент не нашёл свой дом в подсказках приложения и вписал адрес
+            сам — заказ при этом прошёл, его адрес кассир видел. Здесь только
+            проверить, нет ли нового дома, которого нет в справочнике: такой
+            добавьте в «Справочник домов» ниже. Обрывки вроде «Ака» или улицы
+            без номера убирайте «Разобрался» — это только скрывает строку,
+            заказы и адреса не меняются.
           </p>
           <div className="mt-3 space-y-2">
             {requests.map((r) => (
@@ -145,11 +190,17 @@ export default function AddressesPage() {
               </div>
             ))}
           </div>
-        </section>
+        </details>
       )}
 
-      {!fix && <MissingCoords />}
 
+      <details className="mt-6 rounded-2xl border border-black/10 p-4 dark:border-white/15">
+        <summary className="cursor-pointer text-lg font-semibold">
+          Справочник домов города{data ? ` (${data.totalAll.toLocaleString('ru-RU')})` : ''}
+        </summary>
+        <p className="mt-1 text-sm text-neutral-500">
+          Из него клиент выбирает адрес. «Не возим сюда» — дом остаётся, но в приложении не предлагается.
+        </p>
       <section className="mt-6 rounded-2xl border border-black/10 p-4 dark:border-white/15">
         <h2 className="text-lg font-semibold">Добавить адрес</h2>
         <div className="mt-3 flex flex-wrap gap-2">
@@ -258,6 +309,8 @@ export default function AddressesPage() {
           )}
         </>
       )}
+
+      </details>
 
       <p className="mt-8 text-xs text-neutral-400">
         Данные адресов © участники OpenStreetMap, лицензия ODbL.
