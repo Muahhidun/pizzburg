@@ -45,7 +45,7 @@ import { PromotionsService } from '../promotions/promotions.service';
 import { OrderStatus } from '@prisma/client';
 import { GeoService } from '../geo/geo.service';
 import { streetKey } from '../geo/address-search';
-import { groupMissing, houseKey, MissingTask, parsePoint } from '../geo/missing-coords';
+import { groupMissing, houseKey, MissingTask, parsePoint, tidyAddress } from '../geo/missing-coords';
 import { Point, streetHouseOf } from '../couriers/batching';
 import { cityOf, mapUrl } from '../couriers/courier-app.service';
 import { PaymentsService } from '../payments/payments.service';
@@ -1248,8 +1248,8 @@ export class AdminService {
         lng?: unknown;
       } | null;
       if (a && typeof a.lat === 'number' && typeof a.lng === 'number') continue;
-      const street = (a?.street ?? '').trim();
-      const house = (a?.house ?? '').trim();
+      // Номер дома в улице («…Ауэзова 32/3» + «32/3») — один дом с «…Ауэзова, 32/3»
+      const { street, house } = tidyAddress(a?.street ?? '', a?.house ?? '');
       if (!street) {
         noAddress++;
         continue;
@@ -1291,7 +1291,8 @@ export class AdminService {
    * Подсказка точки одного дома — для карты из Telegram (Дом, 19.12.2026).
    * Только заказы этого дома, без пересчёта всего списка.
    */
-  async pointHint(street: string, house: string) {
+  async pointHint(rawStreet: string, rawHouse: string) {
+    const { street, house } = tidyAddress(rawStreet, rawHouse);
     const tenant = await this.tenant();
     const since = new Date(Date.now() - 120 * 86_400_000);
     const tasks = await this.prisma.deliveryTask.findMany({
@@ -1300,16 +1301,19 @@ export class AdminService {
         kind: 'DELIVERY',
         createdAt: { gte: since },
         handoffLat: { not: null },
-        order: { address: { path: ['street'], equals: street } },
       },
       select: { createdAt: true, handoffLat: true, handoffLng: true, order: { select: { number: true, address: true } } },
-      take: 200,
     });
     const venues = await this.prisma.venue.findMany({ where: { tenantId: tenant.id }, select: { lat: true, lng: true } });
     const venuePoints = venues.flatMap((v) => (v.lat != null && v.lng != null ? [{ lat: v.lat, lng: v.lng }] : []));
+    // Тот же дом под любым написанием, и с номером, вписанным в улицу
     const want = houseKey(street, house);
     const rows: MissingTask[] = tasks
-      .filter((t) => houseKey(street, String((t.order?.address as { house?: string } | null)?.house ?? '')) === want)
+      .filter((t) => {
+        const a = (t.order?.address ?? null) as { street?: string; house?: string } | null;
+        const x = tidyAddress(String(a?.street ?? ''), String(a?.house ?? ''));
+        return houseKey(x.street, x.house) === want;
+      })
       .map((t) => ({
         street,
         house,
@@ -1330,8 +1334,8 @@ export class AdminService {
         'Не понял точку. Вставьте «широта, долгота» (51.7298, 75.3221) или ссылку 2ГИС',
       );
     }
-    const street = dto.street.trim();
-    const house = dto.house.trim();
+    // Номер, вписанный в улицу, в справочник не попадает: «…Ауэзова», «32/3»
+    const { street, house } = tidyAddress(dto.street, dto.house);
     if (!house) throw new BadRequestException('Без номера дома точку не сохранить');
     const key = houseKey(street, house);
     const candidates = await this.prisma.address.findMany({

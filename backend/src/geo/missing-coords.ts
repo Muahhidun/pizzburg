@@ -10,11 +10,40 @@
  */
 
 import { distanceKm, Point } from '../couriers/batching';
-import { normalize, streetKey } from './address-search';
+import { normalize, streetKey, streetTokens } from './address-search';
 
 /** Один и тот же дом под разным написанием — один ключ */
 export function houseKey(street: string, house: string): string {
   return `${streetKey(street)}|${normalize(house).replace(/\s+/g, '')}`;
+}
+
+/**
+ * Номер дома, вписанный в улицу (Дом, 19.12.2026): клиент, не нашедший дом
+ * в подсказках, пишет «улица Мухтара Ауэзова 32/3» в улицу и ещё раз «32/3»
+ * (или подъезд «2», или «абая 72») в дом. Такой адрес не находился в
+ * справочнике, на карте показывался «32/3, 32/3», а сохранённая точка
+ * завела бы в справочник улицу «…Ауэзова 32/3». Номер в конце улицы —
+ * и есть дом: в поле «дом» тогда чаще подъезд или квартира.
+ *
+ * Не трогаем, если без номера от улицы остаётся только тип («мкр 6»: 6 —
+ * это микрорайон, не дом) или короткий обрывок.
+ */
+const TAIL_NUMBER = /^(.*?[^\d\s,./-])[\s,]+(?:д\.?|дом)?\s*(\d+\s*[а-яёa-z]?(?:\s*[/-]\s*\d+\s*[а-яёa-z]?)?)\s*$/i;
+
+export function tidyAddress(street: string, house: string): { street: string; house: string } {
+  const s = street.trim().replace(/[\s,]+$/, '');
+  const h = house.trim();
+  const m = s.match(TAIL_NUMBER);
+  if (m) {
+    const base = m[1].trim();
+    if (streetTokens(base).some((w) => w.length >= 3 && /[a-zа-я]/.test(w))) {
+      return { street: base, house: m[2].replace(/\s+/g, '') };
+    }
+  }
+  // Улица записана ещё раз в поле дома: «Абая» + «абая 72»
+  const hm = h.match(TAIL_NUMBER);
+  if (hm && s && streetKey(hm[1]) === streetKey(s)) return { street: s, house: hm[2].replace(/\s+/g, '') };
+  return { street: s, house: h };
 }
 
 const inRange = (p: Point) =>

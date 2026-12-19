@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { groupMissing, handoffSuggestion, houseKey, parsePoint } from '../src/geo/missing-coords';
+import { groupMissing, handoffSuggestion, houseKey, parsePoint, tidyAddress } from '../src/geo/missing-coords';
 
 const V = { lat: 51.72, lng: 75.32 }; // раздача
 const home = { lat: 51.729, lng: 75.32 }; // ~1 км на север
@@ -53,4 +53,20 @@ test('группировка: самые частые дома первыми, �
   assert.equal(items[0].lastNumber, '12');
   assert.equal(items[0].suggestion?.used, 1);
   assert.equal(items[1].suggestion, null);
+});
+
+test('номер дома, вписанный в улицу, уходит в дом (19.12.2026)', () => {
+  const t = (s: string, h: string) => { const r = tidyAddress(s, h); return `${r.street} | ${r.house}`; };
+  assert.equal(t('улица Мухтара Ауэзова 32/3', '32/3'), 'улица Мухтара Ауэзова | 32/3');
+  assert.equal(t('Беркимбаева 104/2', '2'), 'Беркимбаева | 104/2');
+  assert.equal(t('улица Каныша Сатпаева 37', '3'), 'улица Каныша Сатпаева | 37');
+  assert.equal(t('Кунаева 5', '5'), 'Кунаева | 5');
+  assert.equal(t('Абая, 72а', ''), 'Абая | 72а');
+  assert.equal(t('Ауэзова д. 47 Б', '1'), 'Ауэзова | 47Б');
+  assert.equal(t('Абая', 'абая 72'), 'Абая | 72');
+  // не трогаем
+  assert.equal(t('улица Абая', '72'), 'улица Абая | 72');
+  assert.equal(t('1-й Линейный переулок', '2 А'), '1-й Линейный переулок | 2 А');
+  assert.equal(t('мкр 6', '12'), 'мкр 6 | 12');
+  assert.equal(t('23 Мкр', '12 дом'), '23 Мкр | 12 дом');
 });

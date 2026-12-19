@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { tidyAddress } from './missing-coords';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   AddressEntry,
@@ -130,7 +131,13 @@ export class GeoService {
   ): Promise<{ lat: number; lng: number } | null> {
     if (!street.trim() || !house.trim()) return null;
     // «Ауэзова 47б» из чека Poster или адреса заведения — тоже находим
-    const found = findLoose(await this.book(tenantSlug), street, house);
+    const book = await this.book(tenantSlug);
+    let found = findLoose(book, street, house);
+    // «улица Мухтара Ауэзова 32/3» + «32/3» — номер дома вписан в улицу
+    if (!found) {
+      const t = tidyAddress(street, house);
+      if (t.street !== street.trim() || t.house !== house.trim()) found = findLoose(book, t.street, t.house);
+    }
     return typeof found?.lat === 'number' && typeof found?.lng === 'number'
       ? { lat: found.lat, lng: found.lng }
       : null;

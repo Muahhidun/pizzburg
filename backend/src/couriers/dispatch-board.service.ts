@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { tidyAddress } from '../geo/missing-coords';
 import { esc, TelegramService } from '../telegram/telegram.service';
 import { Cron } from '@nestjs/schedule';
 import { DeliveryTaskStatus, Prisma } from '@prisma/client';
@@ -208,13 +209,14 @@ export class DispatchBoardService implements OnModuleInit {
       if (!a || (typeof a.lat === 'number' && typeof a.lng === 'number')) continue;
       const point = await this.geo?.coordsOf(o.tenant.slug, a.street ?? '', a.house ?? '').catch(() => null);
       if (point) continue;
-      const where = [a.street, a.house].filter(Boolean).join(', ') || 'адрес без улицы';
+      const t = tidyAddress(a.street ?? '', a.house ?? '');
+      const where = [t.street, t.house].filter(Boolean).join(', ') || 'адрес без улицы';
       const base = adminBaseUrl();
       await this.telegram.notify(
         o.tenantId,
         `📍 №${o.number}: у адреса «${escHtml(where)}» нет точки на карте — поставьте точку` +
-          (base && a.house
-            ? `\n<a href="${base}/addresses?fix=${encodeURIComponent(a.street ?? '')}&amp;house=${encodeURIComponent(a.house)}&amp;order=${o.number}">Поставить точку на карте</a>`
+          (base && t.house
+            ? `\n<a href="${base}/addresses?fix=${encodeURIComponent(t.street)}&amp;house=${encodeURIComponent(t.house)}&amp;order=${o.number}">Поставить точку на карте</a>`
             : base
               ? `\n<a href="${base}/addresses">Открыть «Адреса»</a>`
               : ''),
