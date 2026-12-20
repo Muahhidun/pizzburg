@@ -1641,15 +1641,9 @@ export class AdminService {
   /** Общий помощник: патч одной секции настроек тенанта */
   private async patchSettings(section: string, patch: Record<string, unknown>) {
     const tenant = await this.tenant();
-    const current = (tenant.settings as any) ?? {};
     return this.prisma.tenant.update({
       where: { id: tenant.id },
-      data: {
-        settings: {
-          ...current,
-          [section]: { ...(current[section] ?? {}), ...patch },
-        },
-      },
+      data: { settings: mergeSettingsSection(tenant.settings, section, patch) as any },
       select: { settings: true },
     });
   }
@@ -1866,4 +1860,22 @@ export class AdminService {
     });
     return acc;
   }
+}
+
+/**
+ * Новые настройки после патча одной секции. Поле, которого нет в запросе,
+ * остаётся как было. DTO из class-transformer несёт необъявленные поля как
+ * `undefined`, и обычный spread стирал ими сохранённые значения: 20.12.2026
+ * запрос с одним `prepayFrom` выключил Kaspi онлайн. Сбросить поле можно
+ * явным `null`.
+ */
+export function mergeSettingsSection(
+  settings: unknown,
+  section: string,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const current = ((settings ?? {}) as Record<string, unknown>) || {};
+  const prev = (current[section] ?? {}) as Record<string, unknown>;
+  const given = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
+  return { ...current, [section]: { ...prev, ...given } };
 }
