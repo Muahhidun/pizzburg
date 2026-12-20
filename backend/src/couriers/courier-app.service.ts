@@ -22,7 +22,7 @@ import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-comple
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
 import { shortName } from './names';
 import { distanceKm } from './batching';
-import { LIVE_EVENT, LIVE_LOOKBACK, LIVE_STEPS, liveAll, liveCourier, livePilot, liveStatus } from './courier-live.service';
+import { LIVE_EVENT, LIVE_LOOKBACK, LIVE_RESTART_STEPS, LIVE_STEPS, liveAll, liveCourier, livePilot, liveStatus } from './courier-live.service';
 import { findVisit, handoffAt, TRACE, tracePoints, Visit } from './courier-trace';
 import { externalOf, externalPaymentLine, orderOf, telNumber } from './task-order';
 
@@ -1201,6 +1201,31 @@ export class CourierAppService implements OnModuleInit {
 
   private isPilot(actor: CourierActorValue) {
     return liveCourier(actor.tenantSettings, actor.courier.id);
+  }
+
+  /**
+   * «Перейти в чат с ботом»: Mini App закрывается, а инструкция должна ждать
+   * в чате последним сообщением — иначе курьер видит пустой чат и не знает,
+   * что жать (Дом, 20.12.2026). Шаги те же, что в карточке приложения.
+   */
+  async liveHowto(actor: CourierActorValue) {
+    const recent = await this.prisma.deliveryTaskEvent.findMany({
+      where: { courierId: actor.courier.id, type: LIVE_EVENT },
+      orderBy: { at: 'desc' },
+      take: LIVE_LOOKBACK,
+      select: { at: true, meta: true },
+    });
+    const status = liveStatus(recent, new Date());
+    if (status.on && !status.until) return { sent: false, on: true };
+    const text = status.on
+      ? `📡 Трансляция выключится сама — выбрано не «Пока не выключу». Включите заново:\n${LIVE_RESTART_STEPS}`
+      : `📡 Как включить трансляцию геопозиции:\n${LIVE_STEPS}`;
+    const { error } = await this.telegram.call(actor.tenantId, 'sendMessage', {
+      chat_id: actor.courier.telegramUserId,
+      text,
+    });
+    if (error) this.logger.warn(`Инструкция по трансляции не ушла курьеру: ${error}`);
+    return { sent: !error, on: status.on };
   }
 
   private async liveOn(courierId: string, now: Date) {

@@ -399,6 +399,17 @@ export default function CourierPage() {
     );
   }
 
+  // Инструкция уходит в чат до закрытия: в чате курьер увидит шаги
+  // последним сообщением (Дом, 20.12.2026)
+  async function toLiveChat() {
+    try {
+      await request('/live-howto', {});
+    } catch {
+      // Шаги есть и на этой карточке — закрываем в любом случае
+    }
+    tg()?.close();
+  }
+
   function delivered(task: Task, unverified = false) {
     // Сервер пускает «Доставлен» только у адреса клиента и не раньше 4 минут
     // после «Забрал» (Дом, 07.12.2026). Не прошло по месту — даём запасную
@@ -977,7 +988,7 @@ export default function CourierPage() {
               <div className="font-semibold">📡 Трансляция выключится сама в {hhmm(me.live.until)}</div>
               <div className="mt-1 text-sm">Выбрано не «Пока не выключу», а нужна на всю смену. Включите заново:</div>
               <LiveSteps restart />
-              <button className="btn-secondary mt-2 w-full" onClick={() => tg()?.close()}>
+              <button className="btn-secondary mt-2 w-full" onClick={toLiveChat}>
                 Перейти в чат с ботом
               </button>
             </>
@@ -990,9 +1001,11 @@ export default function CourierPage() {
           ) : (
             <>
               <div className="font-semibold">📡 Включите трансляцию геопозиции</div>
-              <div className="mt-1 text-sm">Нужна на всю смену. Как включить:</div>
+              <div className="mt-1 text-sm">
+                Нужна на всю смену. Нажмите кнопку ниже — эти же шаги будут ждать вас в чате последним сообщением.
+              </div>
               <LiveSteps />
-              <button className="btn-secondary mt-2 w-full" onClick={() => tg()?.close()}>
+              <button className="btn-secondary mt-2 w-full" onClick={toLiveChat}>
                 Перейти в чат с ботом
               </button>
             </>

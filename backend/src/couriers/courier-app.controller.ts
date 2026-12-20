@@ -108,6 +108,13 @@ export class CourierAppController {
     return this.ratings.forCourier(actor);
   }
 
+  /** Инструкция по трансляции — в чат с ботом, перед тем как Mini App закроется */
+  @Post('live-howto')
+  @HttpCode(200)
+  liveHowto(@CourierActor() actor: CourierActorValue) {
+    return this.app.liveHowto(actor);
+  }
+
   @Get('me')
   me(@CourierActor() actor: CourierActorValue) {
     return this.app.me(actor);
