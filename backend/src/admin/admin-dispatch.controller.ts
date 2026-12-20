@@ -1,3 +1,4 @@
+import { PrismaService } from '../prisma/prisma.service';
 import { StaffRole } from '@prisma/client';
 import {
   BadRequestException,
@@ -163,6 +164,7 @@ export class AdminCouriersController {
     private readonly housePoints: HousePointsService,
     private readonly activity: CourierActivityService,
     private readonly guarantee: CourierGuaranteeService,
+    private readonly prisma: PrismaService,
   ) {}
 
   /** Гарантия за смену: кому включена и ставка (только владелец) */
@@ -270,6 +272,50 @@ export class AdminCouriersController {
   @AdminRoles(StaffRole.OWNER)
   setLiveAll(@AdminActor() actor: AdminActorValue, @Body() dto: { on?: boolean }) {
     return this.live.setLiveAll(actor.tenantId, dto?.on === true);
+  }
+
+  /** Правила курьеров: трансляция, автоотметки, уведомления клиентам (только владелец) */
+  @Get('rules')
+  @AdminRoles(StaffRole.OWNER)
+  rules(@AdminActor() actor: AdminActorValue) {
+    return this.live.rules(actor.tenantId);
+  }
+
+  @Post('rules')
+  @HttpCode(200)
+  @AdminRoles(StaffRole.OWNER)
+  setRule(@AdminActor() actor: AdminActorValue, @Body() dto: { key?: string; on?: boolean }) {
+    return this.live.setRule(actor.tenantId, String(dto?.key ?? ''), dto?.on === true);
+  }
+
+  /** Поездки на такси за N дней: когда, заказ, цена, кто отправил (только владелец) */
+  @Get('taxi')
+  @AdminRoles(StaffRole.OWNER)
+  async taxi(@AdminActor() actor: AdminActorValue, @Query('days') days?: string) {
+    const n = Math.min(Math.max(Number(days) || 7, 1), 90);
+    const trips = await this.prisma.taxiTrip.findMany({
+      where: { tenantId: actor.tenantId, createdAt: { gte: new Date(Date.now() - n * 86_400_000) } },
+      orderBy: { createdAt: 'desc' },
+      take: 300,
+      select: {
+        id: true,
+        price: true,
+        sentBy: true,
+        createdAt: true,
+        pickedUpAt: true,
+        deliveredAt: true,
+        cancelledAt: true,
+        order: { select: { id: true, number: true, total: true } },
+      },
+    });
+    const live = trips.filter((t) => !t.cancelledAt);
+    return {
+      days: n,
+      trips,
+      total: live.reduce((a, t) => a + (t.price ?? 0), 0),
+      count: live.length,
+      withoutPrice: live.filter((t) => t.price == null).length,
+    };
   }
 
   /** Проба трансляции геопозиции: включить курьеру (только владелец) */

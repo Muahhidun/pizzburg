@@ -1,17 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Settings, TelegramSettings, WoltDriveSettings, BASE, api, formatTenge } from '@/lib/api';
+import { Settings, TelegramSettings, api, formatTenge } from '@/lib/api';
 
 export default function SettingsPage() {
   const [data, setData] = useState<Settings | null>(null);
   const [minOrder, setMinOrder] = useState('');
   const [fee, setFee] = useState('');
   const [freeFrom, setFreeFrom] = useState('');
-  const [flatPct, setFlatPct] = useState<number | null>(null);
-  const [earnWhenPointsSpent, setEarnWhenPointsSpent] = useState(false);
-  const [allowPointsWithPromotions, setAllowPointsWithPromotions] = useState(false);
-  const [earnOnPromotionalOrders, setEarnOnPromotionalOrders] = useState(false);
   const [saved, setSaved] = useState(false);
   const [adding, setAdding] = useState(false);
 
@@ -21,10 +17,6 @@ export default function SettingsPage() {
     setMinOrder(String(d.settings.delivery?.minOrder ?? 0));
     setFee(String(d.settings.delivery?.fee ?? 0));
     setFreeFrom(String(d.settings.delivery?.freeFrom ?? 0));
-    setFlatPct(d.settings.loyalty?.cashbackPct ?? null);
-    setEarnWhenPointsSpent(d.settings.loyalty?.earnWhenPointsSpent === true);
-    setAllowPointsWithPromotions(d.settings.loyalty?.allowPointsWithPromotions === true);
-    setEarnOnPromotionalOrders(d.settings.loyalty?.earnOnPromotionalOrders === true);
   }, []);
 
   useEffect(() => {
@@ -48,25 +40,11 @@ export default function SettingsPage() {
     setTimeout(() => setSaved(false), 2000);
   }
 
-  // Процент кэшбэка здесь больше не задаётся (15.12.2026): поле «Кэшбэк, %»
-  // по умолчанию 3 сохранялось той же кнопкой, что и правила ниже, и
-  // единым процентом перекрывало уровни — клиент видел 6%, получал 3%.
-  // Проценты — только на странице «Уровни кэшбэка».
-  async function saveLoyalty() {
-    await api.patch('/admin/settings', {
-      earnWhenPointsSpent,
-      allowPointsWithPromotions,
-      earnOnPromotionalOrders,
-    });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
-  }
-
   if (!data) return <p className="text-neutral-500">Загрузка…</p>;
 
   return (
     <div className="space-y-4">
-      <h1 className="text-2xl font-bold">Настройки</h1>
+      <h1 className="text-2xl font-bold">Доставка и точки</h1>
 
       <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
         <h2 className="mb-1 font-semibold">Доставка</h2>
@@ -133,52 +111,6 @@ export default function SettingsPage() {
         </p>
       </section>
 
-      <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
-        <h2 className="mb-1 font-semibold">Кэшбэк приложения</h2>
-        <p className="mb-4 text-sm text-neutral-500">
-          Начисляется после статуса «Доставлен». Бонусы Poster, включая их 7%, здесь не
-          используются.
-        </p>
-        <p className="mb-2 text-sm">
-          Процент зависит от уровня клиента — настраивается на странице{' '}
-          <a href="/loyalty" className="font-medium underline">
-            «Уровни кэшбэка»
-          </a>
-          .
-        </p>
-        {flatPct != null && (
-          <p className="mb-2 text-sm text-red-600">
-            Сейчас задан единый кэшбэк {flatPct}% для всех — он перекрывает уровни. Чтобы
-            работали уровни, сохраните их на странице «Уровни кэшбэка».
-          </p>
-        )}
-        <div className="mt-5 space-y-3">
-          <PolicyToggle
-            checked={earnWhenPointsSpent}
-            onChange={setEarnWhenPointsSpent}
-            title="Начислять кэшбэк, если заказ частично оплачен баллами"
-            description="Выключено: любое списание баллов отменяет начисление кэшбэка за этот заказ."
-          />
-          <PolicyToggle
-            checked={allowPointsWithPromotions}
-            onChange={setAllowPointsWithPromotions}
-            title="Разрешать использовать баллы вместе с акциями"
-            description="Выключено: клиент выбирает либо подарок/скидку по акции, либо оплату баллами."
-          />
-          <PolicyToggle
-            checked={earnOnPromotionalOrders}
-            onChange={setEarnOnPromotionalOrders}
-            title="Начислять кэшбэк за заказы с акциями"
-            description="Выключено: за заказ с подарком или скидкой новый кэшбэк не начисляется."
-          />
-        </div>
-        <button
-          onClick={saveLoyalty}
-          className="mt-4 rounded-xl bg-black px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-black"
-        >
-          Сохранить правила
-        </button>
-      </section>
 
       <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
         <div className="mb-3 flex items-center justify-between">
@@ -224,7 +156,6 @@ export default function SettingsPage() {
 
       <DispatchDevicesSection />
 
-      <WoltDriveSection />
 
       <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
         <h2 className="mb-3 font-semibold">Точки</h2>
@@ -251,32 +182,6 @@ export default function SettingsPage() {
   );
 }
 
-function PolicyToggle({
-  checked,
-  onChange,
-  title,
-  description,
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  title: string;
-  description: string;
-}) {
-  return (
-    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-black/10 p-3 dark:border-white/15">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-        className="mt-1 h-4 w-4 accent-black dark:accent-white"
-      />
-      <span>
-        <span className="block text-sm font-medium">{title}</span>
-        <span className="mt-0.5 block text-xs text-neutral-500">{description}</span>
-      </span>
-    </label>
-  );
-}
 
 function AddAccount({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const [kind, setKind] = useState<'POSTER' | 'WDRINK'>('POSTER');
@@ -809,103 +714,4 @@ function TelegramSection() {
       {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
     </section>
   );
-}
-
-/**
- * Wolt выдаёт тестовые и боевые доступы отдельно. Ключ никогда не
- * возвращается из API: поле пустое, пока его не меняют.
- */
-function WoltDriveSection() {
-  const [state, setState] = useState<WoltDriveSettings | null>(null);
-  const [mode, setMode] = useState<WoltDriveSettings['mode']>('disabled');
-  const [merchantKey, setMerchantKey] = useState('');
-  const [merchantId, setMerchantId] = useState('');
-  const [venueId, setVenueId] = useState('');
-  const [city, setCity] = useState('');
-  const [postCode, setPostCode] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState('');
-  const [error, setError] = useState('');
-
-  const load = useCallback(async () => {
-    const next = await api.get<WoltDriveSettings>('/admin/settings/wolt-drive');
-    setState(next);
-    setMode(next.mode);
-    setMerchantId(next.merchantId);
-    setVenueId(next.venueId);
-    setCity(next.city);
-    setPostCode(next.postCode);
-  }, []);
-
-  useEffect(() => { load().catch((e) => setError((e as Error).message)); }, [load]);
-
-  async function save() {
-    if (mode === 'production' && state?.mode !== 'production' &&
-      !window.confirm('Включить боевой Wolt Drive? После этого кнопка вызова создаёт реальную платную доставку.')) return;
-    setBusy(true); setError(''); setNote('');
-    try {
-      const next = await api.patch<WoltDriveSettings>('/admin/settings/wolt-drive', {
-        mode,
-        ...(merchantKey.trim() ? { merchantKey: merchantKey.trim() } : {}),
-        merchantId: merchantId.trim(),
-        venueId: venueId.trim(),
-        city: city.trim(),
-        postCode: postCode.trim(),
-      });
-      setState(next); setMerchantKey(''); setNote('Настройки Wolt Drive сохранены');
-    } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
-  }
-
-  // Wolt присылает статусы курьера на наш публичный адрес. Сохранённые
-  // поля нужны на сервере: регистрация идёт по Merchant ID и ключу из базы.
-  async function connectWebhook() {
-    setBusy(true); setError(''); setNote('');
-    try {
-      const next = await api.post<WoltDriveSettings>('/admin/settings/wolt-drive/webhook', {
-        callbackUrl: `${BASE}/wolt-drive/webhooks`,
-      });
-      setState(next); setNote('Статусы Wolt подключены');
-    } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
-  }
-
-  if (!state) return error ? <p className="text-sm text-red-600">{error}</p> : null;
-  const enabledValid = mode === 'disabled' ||
-    ((state.merchantKeyConfigured || merchantKey.trim().length > 0) && venueId.trim() && city.trim());
-
-  return <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
-    <div className="flex flex-wrap items-start justify-between gap-2">
-      <div><h2 className="font-semibold">Wolt Drive · резервный курьер</h2><p className="mt-1 max-w-2xl text-sm text-neutral-500">Вызов идёт только из экрана «Касса»: сначала цена и ETA, затем отдельное подтверждение.</p></div>
-      <span className={`rounded-lg px-2 py-1 text-xs font-medium ${state.ready ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-neutral-100 text-neutral-500 dark:bg-neutral-800'}`}>{state.ready ? (state.mode === 'test' ? 'тестовый режим' : 'боевой режим') : 'выключен'}</span>
-    </div>
-    {state.ready && !state.webhookConfigured && <p className="mt-3 rounded-xl bg-sky-50 px-3 py-2 text-sm text-sky-800 dark:bg-sky-950 dark:text-sky-200">Статусы курьера ещё не подключены: касса не увидит, что курьер назначен, забрал и доставил. Нажмите «Подключить статусы».</p>}
-    {state.webhookConfigured && <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">Webhook статусов подключён: {state.webhookCallbackUrl}</p>}
-    <div className="mt-4 grid gap-3 sm:grid-cols-2">
-      <label className="text-sm">Режим
-        <select value={mode} onChange={(e) => setMode(e.target.value as WoltDriveSettings['mode'])} className="mt-1 w-full rounded-xl border border-black/10 bg-transparent px-3 py-2 dark:border-white/15">
-          <option value="disabled">Выключен</option><option value="test">Тест Wolt</option><option value="production">Боевой Wolt</option>
-        </select>
-      </label>
-      <label className="text-sm">Merchant Key {state.merchantKeyConfigured && <span className="text-xs text-emerald-600">задан {state.merchantKeyHint}</span>}
-        <input type="password" value={merchantKey} onChange={(e) => setMerchantKey(e.target.value)} placeholder={state.merchantKeyConfigured ? 'оставьте пустым, чтобы не менять' : 'Bearer token от Wolt'} className="mt-1 w-full rounded-xl border border-black/10 bg-transparent px-3 py-2 font-mono dark:border-white/15" />
-      </label>
-      <label className="text-sm">Venue ID
-        <input value={venueId} onChange={(e) => setVenueId(e.target.value)} maxLength={200} className="mt-1 w-full rounded-xl border border-black/10 bg-transparent px-3 py-2 font-mono dark:border-white/15" />
-      </label>
-      <label className="text-sm">Merchant ID <span className="text-xs text-neutral-400">понадобится для webhook</span>
-        <input value={merchantId} onChange={(e) => setMerchantId(e.target.value)} maxLength={200} className="mt-1 w-full rounded-xl border border-black/10 bg-transparent px-3 py-2 font-mono dark:border-white/15" />
-      </label>
-      <label className="text-sm">Город
-        <input value={city} onChange={(e) => setCity(e.target.value)} maxLength={120} placeholder="Ekibastuz" className="mt-1 w-full rounded-xl border border-black/10 bg-transparent px-3 py-2 dark:border-white/15" />
-      </label>
-      <label className="text-sm">Почтовый индекс <span className="text-xs text-neutral-400">необязательно</span>
-        <input value={postCode} onChange={(e) => setPostCode(e.target.value)} maxLength={30} className="mt-1 w-full rounded-xl border border-black/10 bg-transparent px-3 py-2 dark:border-white/15" />
-      </label>
-    </div>
-    <p className="mt-3 rounded-xl bg-neutral-50 px-3 py-2 text-sm text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">Лимит цены Wolt задаётся автоматически: заказ меньше 6 000 ₸ — 1 200 ₸; от 6 000 до 7 999 ₸ — 1 500 ₸; от 8 000 ₸ — 2 000 ₸.</p>
-    {mode === 'production' && <p className="mt-3 text-sm text-red-600">Боевой режим включайте только после тестов и выдачи production-ключа Wolt.</p>}
-    <div className="mt-4 flex items-center gap-3"><button onClick={save} disabled={busy || !enabledValid} className="rounded-xl bg-black px-4 py-2 text-sm font-medium text-white disabled:opacity-40 dark:bg-white dark:text-black">{busy ? 'Сохраняем…' : 'Сохранить Wolt Drive'}</button>{state.ready && !state.webhookConfigured && <button onClick={connectWebhook} disabled={busy || !state.merchantId} title={state.merchantId ? undefined : 'Сначала сохраните Merchant ID'} className="rounded-xl border border-black/10 px-4 py-2 text-sm font-medium disabled:opacity-40 dark:border-white/15">Подключить статусы</button>}{note && <span className="text-sm text-emerald-600">{note}</span>}</div>
-    {error && <p className="mt-3 text-sm text-red-600">{error}</p>}
-  </section>;
 }

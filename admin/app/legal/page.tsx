@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { api, formatTenge } from '@/lib/api';
+import { api } from '@/lib/api';
 
 type DocType = 'OFFER' | 'PRIVACY' | 'REQUISITES';
 
@@ -26,22 +26,7 @@ interface LegalResponse {
   history: Record<DocType, HistoryItem[]>;
 }
 
-interface CancelReason {
-  id: string;
-  label: string;
-  sortOrder: number;
-  isActive: boolean;
-  availableToCustomer: boolean;
-}
 
-interface CancellationReport {
-  from: string;
-  to: string;
-  total: number;
-  lostAmount: number;
-  byReason: { label: string; count: number; amount: number }[];
-  byWho: Record<string, number>;
-}
 
 const DOC_LABELS: Record<DocType, { title: string; hint: string }> = {
   OFFER: {
@@ -58,28 +43,13 @@ const DOC_LABELS: Record<DocType, { title: string; hint: string }> = {
   },
 };
 
-const WHO_LABELS: Record<string, string> = {
-  CUSTOMER: 'клиент',
-  ADMIN: 'оператор',
-  POSTER: 'касса',
-  UNKNOWN: 'не указано',
-};
 
 export default function LegalPage() {
   const [legal, setLegal] = useState<LegalResponse | null>(null);
-  const [reasons, setReasons] = useState<CancelReason[] | null>(null);
-  const [report, setReport] = useState<CancellationReport | null>(null);
   const [toast, setToast] = useState('');
 
   const load = useCallback(async () => {
-    const [l, r, rep] = await Promise.all([
-      api.get<LegalResponse>('/admin/legal'),
-      api.get<CancelReason[]>('/admin/cancel-reasons'),
-      api.get<CancellationReport>('/admin/reports/cancellations'),
-    ]);
-    setLegal(l);
-    setReasons(r);
-    setReport(rep);
+    setLegal(await api.get<LegalResponse>('/admin/legal'));
   }, []);
 
   useEffect(() => {
@@ -91,15 +61,15 @@ export default function LegalPage() {
     setTimeout(() => setToast(''), 2500);
   };
 
-  if (!legal || !reasons) return <p className="text-neutral-500">Загрузка…</p>;
+  if (!legal) return <p className="text-neutral-500">Загрузка…</p>;
 
   return (
     <div className="space-y-4">
       <div>
-        <h1 className="text-2xl font-bold">Документы и отмены</h1>
+        <h1 className="text-2xl font-bold">Документы</h1>
         <p className="text-sm text-neutral-500">
-          Оферта и политика нужны для публикации в сторах. Причины отмены — для
-          отчёта.
+          Оферта и политика нужны для публикации в сторах. Причины и отчёт по
+          отменам — в «Отчёты → Отмены».
         </p>
       </div>
 
@@ -116,15 +86,6 @@ export default function LegalPage() {
         />
       ))}
 
-      <ReasonsCard
-        reasons={reasons}
-        onChanged={async (msg) => {
-          await load();
-          flash(msg);
-        }}
-      />
-
-      {report && <ReportCard report={report} />}
 
       {toast && (
         <div className="fixed bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-xl bg-black px-4 py-2 text-sm text-white shadow-lg dark:bg-white dark:text-black">
@@ -239,151 +200,6 @@ function DocumentCard({
             </div>
           ))}
         </div>
-      )}
-    </section>
-  );
-}
-
-function ReasonsCard({
-  reasons,
-  onChanged,
-}: {
-  reasons: CancelReason[];
-  onChanged: (message: string) => void;
-}) {
-  const [label, setLabel] = useState('');
-  const [forCustomer, setForCustomer] = useState(false);
-
-  const add = async () => {
-    if (label.trim().length < 2) return;
-    try {
-      await api.post('/admin/cancel-reasons', {
-        label: label.trim(),
-        availableToCustomer: forCustomer,
-      });
-      setLabel('');
-      setForCustomer(false);
-      onChanged('Причина добавлена');
-    } catch (e) {
-      onChanged((e as Error).message);
-    }
-  };
-
-  const patch = async (id: string, data: Partial<CancelReason>, msg: string) => {
-    await api.patch(`/admin/cancel-reasons/${id}`, data);
-    onChanged(msg);
-  };
-
-  return (
-    <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
-      <h2 className="font-semibold">Причины отмены</h2>
-      <p className="mb-3 text-sm text-neutral-500">
-        «Доступна клиенту» — причина появится в приложении. Служебные вроде «нет
-        курьеров» клиенту показывать не стоит.
-      </p>
-
-      <ul className="space-y-1.5">
-        {reasons.map((r) => (
-          <li
-            key={r.id}
-            className="flex flex-wrap items-center gap-3 rounded-xl bg-black/[.03] px-3 py-2 dark:bg-white/5"
-          >
-            <span
-              className={`min-w-0 flex-1 ${r.isActive ? '' : 'text-neutral-400 line-through'}`}
-            >
-              {r.label}
-            </span>
-            <label className="flex shrink-0 items-center gap-1.5 text-xs text-neutral-500">
-              <input
-                type="checkbox"
-                checked={r.availableToCustomer}
-                onChange={(e) =>
-                  patch(
-                    r.id,
-                    { availableToCustomer: e.target.checked },
-                    'Сохранено',
-                  )
-                }
-              />
-              доступна клиенту
-            </label>
-            <button
-              onClick={() =>
-                patch(
-                  r.id,
-                  { isActive: !r.isActive },
-                  r.isActive ? 'Причина выключена' : 'Причина включена',
-                )
-              }
-              className="shrink-0 text-xs text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
-            >
-              {r.isActive ? 'выключить' : 'включить'}
-            </button>
-          </li>
-        ))}
-      </ul>
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <input
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-          placeholder="Новая причина"
-          className="min-w-[200px] flex-1 rounded-xl border border-black/10 bg-transparent px-3 py-2 text-sm dark:border-white/15"
-        />
-        <label className="flex items-center gap-1.5 text-xs text-neutral-500">
-          <input
-            type="checkbox"
-            checked={forCustomer}
-            onChange={(e) => setForCustomer(e.target.checked)}
-          />
-          доступна клиенту
-        </label>
-        <button
-          onClick={add}
-          className="rounded-xl bg-black px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-black"
-        >
-          Добавить
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function ReportCard({ report }: { report: CancellationReport }) {
-  return (
-    <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
-      <h2 className="font-semibold">Отмены за 30 дней</h2>
-      <p className="mb-3 text-sm text-neutral-500">
-        {report.total} отмен на {formatTenge(report.lostAmount)} — это выручка,
-        которая не дошла.
-      </p>
-
-      {report.total === 0 ? (
-        <p className="text-sm text-neutral-400">Отмен за период не было</p>
-      ) : (
-        <>
-          <ul className="space-y-1.5">
-            {report.byReason.map((r) => (
-              <li key={r.label} className="flex items-center gap-3 text-sm">
-                <span className="min-w-0 flex-1 truncate">{r.label}</span>
-                <span className="shrink-0 font-medium">{r.count}</span>
-                <span className="w-28 shrink-0 text-right text-neutral-500">
-                  {formatTenge(r.amount)}
-                </span>
-              </li>
-            ))}
-          </ul>
-          <div className="mt-3 flex flex-wrap gap-2 border-t border-black/5 pt-3 text-sm dark:border-white/10">
-            {Object.entries(report.byWho).map(([who, count]) => (
-              <span
-                key={who}
-                className="rounded-lg bg-black/5 px-2.5 py-1 dark:bg-white/10"
-              >
-                {WHO_LABELS[who] ?? who}: <b>{count}</b>
-              </span>
-            ))}
-          </div>
-        </>
       )}
     </section>
   );

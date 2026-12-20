@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { AdminProfile, api } from '@/lib/api';
+import { CashiersSection } from './cashiers';
 
 export default function StaffPage() {
   const [staff, setStaff] = useState<AdminProfile[]>([]);
@@ -23,7 +24,7 @@ export default function StaffPage() {
 
   return (
     <div className="space-y-4">
-      <div><h1 className="text-2xl font-bold">Сотрудники</h1><p className="text-sm text-neutral-500">У каждого свой логин. Отключение сразу закрывает все его сессии, но сохраняет историю действий.</p></div>
+      <div><h1 className="text-2xl font-bold">Люди и доступы</h1><p className="text-sm text-neutral-500">Вход в админку — у каждого свой логин. Отключение сразу закрывает все его сессии, но сохраняет историю действий.</p></div>
       {error && <p className="text-sm text-red-600">{error}</p>}
       <form onSubmit={create} className="grid gap-3 rounded-2xl bg-white p-5 shadow-sm md:grid-cols-2 dark:bg-neutral-900">
         <h2 className="font-semibold md:col-span-2">Новый сотрудник</h2>
@@ -42,6 +43,7 @@ export default function StaffPage() {
         <ul className="space-y-2">{staff.map((user) => <StaffRow key={user.id} user={user} reload={load} />)}</ul>
         {staff.length === 0 && <p className="text-sm text-neutral-500">Именных учётных записей пока нет. Владелец ещё может входить как <code>owner</code> со старым токеном.</p>}
       </section>
+      <CashiersSection />
     </div>
   );
 }

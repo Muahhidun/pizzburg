@@ -33,15 +33,24 @@ const groups: {
   tint: string;
   links: { href: string; label: string }[];
 }[] = [
+  // Перестроено 20.12.2026 (Дом): схожее — в одном месте. Всё про курьеров —
+  // одна страница с вкладками; выключатели владельца больше не в «Кассе».
   {
-    title: 'Работа',
+    title: 'Сегодня',
     tint: 'text-emerald-600 dark:text-emerald-400',
     links: [
       { href: '/dashboard', label: 'Сводка' },
-      // Владелец видит то же, что кассир: заказы, управление, график,
-      // курьеры (Дом, 29.11.2026)
-      { href: '/kassa', label: 'Касса: смена и график' },
       { href: '/orders', label: 'Заказы' },
+      // Экран кассира ровно таким, каким его видит кассир
+      { href: '/kassa', label: 'Касса (экран кассира)' },
+    ],
+  },
+  {
+    title: 'Доставка',
+    tint: 'text-orange-600 dark:text-orange-400',
+    links: [
+      { href: '/couriers', label: 'Курьеры' },
+      { href: '/addresses', label: 'Адреса города' },
     ],
   },
   {
@@ -54,30 +63,22 @@ const groups: {
     ],
   },
   {
-    title: 'Маркетинг',
+    title: 'Клиенты и маркетинг',
     tint: 'text-violet-600 dark:text-violet-400',
     links: [
+      { href: '/customers', label: 'Клиенты' },
+      { href: '/feedback', label: 'Обратная связь' },
       { href: '/promotions', label: 'Акции' },
       { href: '/loyalty', label: 'Кэшбэк' },
       { href: '/messages', label: 'Сообщения' },
     ],
   },
   {
-    title: 'Клиенты',
-    tint: 'text-sky-600 dark:text-sky-400',
-    links: [
-      { href: '/customers', label: 'Клиенты' },
-      { href: '/addresses', label: 'Адреса' },
-    ],
-  },
-  {
     title: 'Отчёты',
     tint: 'text-rose-600 dark:text-rose-400',
     links: [
-      { href: '/deliveries', label: 'Доставки' },
-      { href: '/forecast', label: 'Прогноз курьеров' },
-      { href: '/feedback', label: 'Обратная связь' },
       { href: '/cancellations', label: 'Отмены' },
+      { href: '/audit', label: 'Журнал действий' },
     ],
   },
   {
@@ -85,11 +86,9 @@ const groups: {
     tint: 'text-teal-600 dark:text-teal-400',
     links: [
       { href: '/operations', label: 'Режим работы' },
-      { href: '/staff', label: 'Сотрудники' },
-      { href: '/cashiers', label: 'Кассиры в Telegram' },
-      { href: '/audit', label: 'Журнал действий' },
+      { href: '/settings', label: 'Доставка, точки, Telegram' },
+      { href: '/staff', label: 'Люди и доступы' },
       { href: '/legal', label: 'Документы' },
-      { href: '/settings', label: 'Настройки' },
     ],
   },
 ];
@@ -141,9 +140,9 @@ export function Nav() {
           {open ? '✕' : '☰'}
         </button>
         <Link
-          href="/cashier"
+          href="/kassa"
           className={`rounded-lg px-3 py-1.5 text-sm font-medium ${
-            pathname.startsWith('/cashier')
+            pathname.startsWith('/kassa')
               ? 'bg-black text-white dark:bg-white dark:text-black'
               : 'border border-black/10 dark:border-white/15'
           }`}

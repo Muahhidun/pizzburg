@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
@@ -18,6 +18,9 @@ import { TgUpdate } from '../telegram/telegram.types';
  * обязательна всем, без неё скан QR не выдаёт заказ).
  */
 export const LIVE_EVENT = 'LIVE_LOCATION';
+
+/** Выключатели в «Курьеры → Правила» */
+export const COURIER_RULES = ['liveAll', 'traceAuto', 'customerNotices'] as const;
 
 type TgLocation = {
   latitude: number;
@@ -158,6 +161,32 @@ export class CourierLiveService implements OnModuleInit {
   async liveAllConfig(tenantId: string) {
     const tenant = await this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { settings: true } });
     return { liveAll: liveAll(tenant.settings) };
+  }
+
+  /**
+   * Правила курьеров одним списком — для «Курьеры → Правила» (Дом, 20.12.2026:
+   * выключатели были в экране кассира или только в базе)
+   */
+  async rules(tenantId: string) {
+    const tenant = await this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { settings: true } });
+    const c = ((tenant.settings ?? {}) as Record<string, any>).couriers ?? {};
+    return {
+      liveAll: c.liveAll === true,
+      traceAuto: c.traceAuto !== false,
+      customerNotices: c.customerNotices !== false,
+    };
+  }
+
+  async setRule(tenantId: string, key: string, on: boolean) {
+    if (!(COURIER_RULES as readonly string[]).includes(key)) throw new BadRequestException('Нет такого правила');
+    const tenant = await this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { settings: true } });
+    const settings = (tenant.settings ?? {}) as Record<string, any>;
+    const couriers = { ...(settings.couriers ?? {}), [key]: on };
+    await this.prisma.tenant.update({
+      where: { id: tenantId },
+      data: { settings: { ...settings, couriers } as Prisma.InputJsonValue },
+    });
+    return this.rules(tenantId);
   }
 
   /** Трансляция обязательна всем — включить или выключить (только владелец) */

@@ -76,14 +76,21 @@ const dm = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }) : '—';
 
 /** Гарантия за смену (Дом, 16.12.2026): выключена по умолчанию */
-type GuaranteeCfg = { mode: 'OFF' | 'CORE' | 'ALL'; rate: number; maxMissed: number; couriers: string[] };
+export type GuaranteeCfg = { mode: 'OFF' | 'CORE' | 'ALL'; rate: number; maxMissed: number; couriers: string[] };
 const GuaranteeCtx = createContext<{ cfg: GuaranteeCfg | null; reload: () => void }>({ cfg: null, reload: () => {} });
 
-export function CouriersTab() {
+/**
+ * Кнопки владельца в карточках (пауза, архив, основной, гарантия) — только в
+ * «Курьеры → Сейчас». В «Кассе» владелец видит то же, что кассир (Дом,
+ * 20.12.2026: выключатели владельца в экране кассира не находились).
+ */
+const OwnerToolsCtx = createContext(false);
+
+export function CouriersTab({ ownerTools = false }: { ownerTools?: boolean }) {
   const [data, setData] = useState<Roster | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
-  const isOwner = useIsOwner();
+  const isOwner = useOwnerRole() && ownerTools;
   const [guarantee, setGuarantee] = useState<GuaranteeCfg | null>(null);
   const loadGuarantee = useCallback(() => {
     api.get<GuaranteeCfg>('/admin/couriers/guarantee').then(setGuarantee).catch(() => {});
@@ -123,11 +130,10 @@ export function CouriersTab() {
   const s = data.summary;
 
   return (
+    <OwnerToolsCtx.Provider value={ownerTools}>
     <GuaranteeCtx.Provider value={{ cfg: guarantee, reload: loadGuarantee }}>
       <div className="space-y-5">
         {error && <p className="text-sm text-red-600">{error}</p>}
-        {guarantee && <GuaranteePanel cfg={guarantee} onSaved={setGuarantee} />}
-        {isOwner && <LiveAllPanel />}
 
         {data.applications.length > 0 && (
           <section>
@@ -250,6 +256,7 @@ export function CouriersTab() {
         <ArchiveSection onChanged={load} />
       </div>
     </GuaranteeCtx.Provider>
+    </OwnerToolsCtx.Provider>
   );
 }
 
@@ -263,7 +270,7 @@ const GUARANTEE_MODES: { mode: GuaranteeCfg['mode']; label: string }[] = [
  * Гарантия за смену: кому включена и ставка. Отдельным курьерам —
  * кнопкой в карточке курьера
  */
-function GuaranteePanel({ cfg, onSaved }: { cfg: GuaranteeCfg; onSaved: (c: GuaranteeCfg) => void }) {
+export function GuaranteePanel({ cfg, onSaved }: { cfg: GuaranteeCfg; onSaved: (c: GuaranteeCfg) => void }) {
   const [rate, setRate] = useState(String(cfg.rate));
   const [busy, setBusy] = useState(false);
   useEffect(() => setRate(String(cfg.rate)), [cfg.rate]);
@@ -314,56 +321,6 @@ function GuaranteePanel({ cfg, onSaved }: { cfg: GuaranteeCfg; onSaved: (c: Guar
         очереди не считается; не забрал заказ больше {cfg.maxMissed} раз за день — гарантии нет. Доплата добавляется к
         расчёту в конце смены.
         {cfg.couriers.length > 0 && ` Отдельно включена курьерам: ${cfg.couriers.length}.`}
-      </p>
-    </section>
-  );
-}
-
-/**
- * Трансляция геопозиции обязательна всем (Дом, 19.12.2026): без неё скан QR
- * не выдаёт заказ, «Доставлен» проверяется по треку и ставится сам.
- */
-function LiveAllPanel() {
-  const [on, setOn] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    api.get<{ liveAll: boolean }>('/admin/couriers/live-all').then((r) => setOn(r.liveAll)).catch(() => {});
-  }, []);
-  if (on === null) return null;
-  const toggle = async () => {
-    const next = !on;
-    if (
-      next &&
-      !confirm(
-        'Включить всем? Без трансляции в Telegram курьер не получит заказ на раздаче. Перед этим всем курьерам нужно поставить Telegram доступ к геопозиции «Всегда».',
-      )
-    )
-      return;
-    setBusy(true);
-    try {
-      setOn((await api.post<{ liveAll: boolean }>('/admin/couriers/live-all', { on: next })).liveAll);
-    } catch (e) {
-      alert(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <section className="rounded-2xl bg-white p-3 text-sm dark:bg-neutral-900">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold">📍 Трансляция геопозиции</span>
-        <button
-          disabled={busy}
-          onClick={toggle}
-          className={`rounded-lg px-2.5 py-1 ${on ? 'bg-emerald-600 text-white' : 'border border-black/10 dark:border-white/15'}`}
-        >
-          {on ? 'Обязательна всем' : 'Только проба'}
-        </button>
-      </div>
-      <p className="mt-1 text-xs text-neutral-500">
-        {on
-          ? 'Без трансляции курьер не получит заказ на раздаче. «Доставлен» проверяется по треку и ставится сам, когда курьер уехал от клиента или вернулся на раздачу.'
-          : 'Трансляция нужна только курьерам из пробы. Остальные отмечают «Доставлен» по GPS телефона.'}
       </p>
     </section>
   );
@@ -670,7 +627,13 @@ function nextCycleDays(c: Cycle, count = 4): string[] {
  * с утра вышли пятеро вместо двух. Роль спрашиваем один раз на страницу.
  */
 let ownerCheck: Promise<boolean> | null = null;
+/** Кнопки владельца в карточке: владелец и открыт «Курьеры → Сейчас» */
 function useIsOwner() {
+  const tools = useContext(OwnerToolsCtx);
+  return useOwnerRole() && tools;
+}
+
+function useOwnerRole() {
   const [owner, setOwner] = useState(false);
   useEffect(() => {
     ownerCheck ??= api
