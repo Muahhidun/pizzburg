@@ -39,12 +39,19 @@ export type LiveCallCfg = {
   repeatMin: number;
   /** Через сколько минут сказать «никто не откликнулся» */
   quietMin: number;
+  /**
+   * Позже этого времени (минуты от полуночи, местное) не спрашиваем
+   * (Дом, 20.12.2026): пока курьер откликнется и доедет — минимум полчаса,
+   * а поработать ему надо хотя бы полтора часа до закрытия.
+   */
+  lastAskMin: number;
 };
 
 export const LIVE_CALL_DEFAULTS: LiveCallCfg = {
   readyMin: 15,
   repeatMin: 45,
   quietMin: 15,
+  lastAskMin: 19 * 60 + 30,
 };
 
 export function liveCallCfg(settings: unknown): LiveCallCfg & { on: boolean } {
@@ -55,7 +62,21 @@ export function liveCallCfg(settings: unknown): LiveCallCfg & { on: boolean } {
     readyMin: num(raw.readyMin, LIVE_CALL_DEFAULTS.readyMin),
     repeatMin: num(raw.repeatMin, LIVE_CALL_DEFAULTS.repeatMin),
     quietMin: num(raw.quietMin, LIVE_CALL_DEFAULTS.quietMin),
+    lastAskMin: num(raw.lastAskMin, LIVE_CALL_DEFAULTS.lastAskMin),
   };
+}
+
+/** Минуты от местной полуночи */
+export function localMinutes(now: Date, timezone: string): number {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(now);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  return get('hour') * 60 + get('minute');
+}
+
+/** Поздно звать: после `lastAskMin` курьер не успеет поработать до закрытия */
+export function tooLateToCall(now: Date, timezone: string, cfg: LiveCallCfg): boolean {
+  return localMinutes(now, timezone) >= cfg.lastAskMin;
 }
 
 /** Готовый заказ: `ageMin` — сколько минут стоит в «Готово» */
@@ -212,6 +233,7 @@ export class CourierLiveCallService implements OnModuleInit {
       try {
         const cfg = liveCallCfg(tenant.settings);
         if (!cfg.on) continue;
+        if (tooLateToCall(now, await this.schedule.timezoneOf(tenantId), cfg)) continue;
         // Спрашиваем не чаще раза в `repeatMin`, что бы ни ответили
         const recent = await this.prisma.deliveryTaskEvent.findFirst({
           where: { tenantId, type: LIVE_ASK_EVENT, at: { gt: new Date(now.getTime() - cfg.repeatMin * 60_000) } },

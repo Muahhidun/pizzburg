@@ -7,6 +7,7 @@ import {
   LIVE_CALL_DEFAULTS,
   liveCallCfg,
   neededFor,
+  tooLateToCall,
 } from '../src/couriers/courier-live-call';
 import { CourierScheduleService, LIVE_WHO } from '../src/couriers/courier-schedule.service';
 import { localYmd } from '../src/couriers/delivery-forecast.service';
@@ -339,4 +340,18 @@ test('ручной вызов на сегодня не уходит тем, кт
   const tomorrow = localYmd(new Date(Date.now() + 86_400_000), 'Asia/Almaty');
   await svc.call('t', tomorrow, 10, 16, 2, 'Альбина');
   assert.deepEqual(sent, ['tg-working', 'tg-free']);
+});
+
+test('после 19:30 по местному времени о вызове не спрашиваем (20:55 — закрытие скоро, 20.12)', async () => {
+  const cfg = liveCallCfg({});
+  assert.equal(tooLateToCall(new Date('2026-12-20T14:29:00Z'), 'Asia/Almaty', cfg), false, '19:29');
+  assert.equal(tooLateToCall(new Date('2026-12-20T14:30:00Z'), 'Asia/Almaty', cfg), true, '19:30');
+  assert.equal(tooLateToCall(new Date('2026-12-20T15:55:00Z'), 'Asia/Almaty', cfg), true, '20:55');
+  assert.equal(tooLateToCall(new Date('2026-12-20T15:55:00Z'), 'Asia/Almaty', liveCallCfg({ couriers: { liveCall: { lastAskMin: 21 * 60 } } })), false, 'своё время из настроек');
+
+  const late = world();
+  assert.equal(await late.svc.check(new Date('2026-12-13T15:55:00Z')), 0, '20:55 — вопроса нет');
+  assert.equal(late.sent.length, 0);
+  const ok = world();
+  assert.equal(await ok.svc.check(new Date('2026-12-13T14:25:00Z')), 1, '19:25 — ещё спрашиваем');
 });
