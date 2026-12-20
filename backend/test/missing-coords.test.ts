@@ -70,3 +70,11 @@ test('номер дома, вписанный в улицу, уходит в д�
   assert.equal(t('мкр 6', '12'), 'мкр 6 | 12');
   assert.equal(t('23 Мкр', '12 дом'), '23 Мкр | 12 дом');
 });
+
+test('заглушка «Адрес — в приложении курьера» — не дом (20.12.2026)', () => {
+  const items = groupMissing(
+    [{ street: 'Адрес — в приложении курьера', house: '', number: '1', at: new Date(), handoff: null }],
+    [V],
+  );
+  assert.equal(items.length, 0);
+});

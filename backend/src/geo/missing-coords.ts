@@ -147,6 +147,8 @@ export type MissingAddress = {
 export function groupMissing(tasks: MissingTask[], venues: Point[]): MissingAddress[] {
   const groups = new Map<string, MissingTask[]>();
   for (const t of tasks) {
+    // Заглушка, которую мы сами шлём в Poster вместо адреса — это не дом
+    if (/^адрес\s*—\s*в приложении/i.test(t.street.trim())) continue;
     const key = houseKey(t.street, t.house);
     groups.set(key, [...(groups.get(key) ?? []), t]);
   }

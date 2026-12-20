@@ -214,7 +214,7 @@ test('весь город ищется быстрее, чем человек п�
 });
 
 // ─── Опечатки (Дом, 12.12.2026) ──────────────────────────────────────
-import { editDistance, findLoose as findLooseT, searchAddresses as searchAddressesT, searchStreets as searchStreetsT, typoMatches, nearestHouses } from '../src/geo/address-search';
+import { houseNumberOnly, editDistance, findLoose as findLooseT, searchAddresses as searchAddressesT, searchStreets as searchStreetsT, typoMatches, nearestHouses } from '../src/geo/address-search';
 
 const typoBook = [
   { street: 'улица Беркимбаева', house: '12', lat: 51.7, lng: 75.3 },
@@ -365,4 +365,39 @@ test('тот же номер дома, записанный как попало'
   assert.ok(!sameHouseNumber('2', '2 А'));
   assert.ok(!sameHouseNumber('2', '2а'));
   assert.ok(!sameHouseNumber('163', '56'));
+});
+
+test('адреса заказов «как попало»: магазин, приписка, опечатка (20.12.2026)', () => {
+  const E: AddressEntry[] = [
+    { street: 'улица Мұхтар Әуезов', house: '24', lat: 1, lng: 1 },
+    { street: 'улица Энергетиков', house: '106', lat: 2, lng: 2 },
+    { street: 'улица Казбека Нуралина', house: '186', lat: 3, lng: 3 },
+    { street: 'улица Маншук Маметовой', house: '59', lat: 4, lng: 4 },
+    { street: 'улица Беркимбаева', house: '22', lat: 5, lng: 5 },
+    { street: 'Береке проезд', house: '22', lat: 6, lng: 6 },
+    { street: 'улица Бауыржана Момышулы', house: '30', lat: 7, lng: 7 },
+    { street: 'улица Машхур Жусупа', house: '40', lat: 8, lng: 8 },
+    { street: '13-й Южный переулок', house: '40', lat: 9, lng: 9 },
+  ];
+  assert.equal(findLoose(E, 'Шарм Шоп', 'ауезова 24')?.street, 'улица Мұхтар Әуезов');
+  assert.equal(findLoose(E, 'энергетиктер', 'энергетиков 106')?.house, '106');
+  assert.equal(findLoose(E, 'улица Казбека Нуралина', '186 сто 4 колеса')?.house, '186');
+  assert.equal(findLoose(E, 'улица Маншук Маметовой', '59 пожарная часть')?.house, '59');
+  assert.equal(findLoose(E, 'Беркембаева', '22')?.street, 'улица Беркимбаева');
+  assert.equal(findLoose(E, 'Бауржан Момушулы', '30')?.street, 'улица Бауыржана Момышулы');
+  // Литера — другой дом: «40 г» не «40»
+  assert.equal(findLoose(E, 'улица Машхур Жусупа', '40 г'), null);
+  // «18 южный» — не 13-й Южный
+  assert.equal(findLoose(E, '18 южный', '40'), null);
+  assert.deepEqual(searchAddresses(E, '18 южный 40'), []);
+});
+
+test('номер дома без приписки', () => {
+  assert.equal(houseNumberOnly('186 сто 4 колеса'), '186');
+  assert.equal(houseNumberOnly('12 дом'), '12');
+  assert.equal(houseNumberOnly('дом 76'), '76');
+  assert.equal(houseNumberOnly('76'), null);
+  assert.equal(houseNumberOnly('40 г'), null);
+  assert.equal(houseNumberOnly('7-2'), null);
+  assert.equal(houseNumberOnly('25/1'), null);
 });

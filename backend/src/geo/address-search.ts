@@ -234,6 +234,7 @@ export function searchStreets(
   let direct = exact.length ? exact : streetsBy(entries, query, limit, true);
   const short = withoutFirstName(query);
   if (direct.length === 0 && short) direct = streetsBy(entries, short, limit, false);
+  if (direct.length === 0 && short) direct = streetsBy(entries, short, limit, true);
   // Старое название — сначала улица под новым
   const renamed = renamedQueries(query)
     .flatMap((q) => streetsBy(entries, q, limit, false))
@@ -375,6 +376,7 @@ export function searchAddresses(
   let direct = exact.length ? exact : addressesBy(entries, query, limit, true);
   const short = withoutFirstName(query);
   if (direct.length === 0 && short) direct = addressesBy(entries, short, limit, false);
+  if (direct.length === 0 && short) direct = addressesBy(entries, short, limit, true);
   const renamed = renamedQueries(query)
     .flatMap((q) => addressesBy(entries, q, limit, false))
     .filter((e) => !inVillage(e.street));
@@ -419,6 +421,9 @@ export function withoutFirstName(query: string): string | null {
   if (words.length < 2) return null;
   const last = words[words.length - 1];
   if (last.length < 4 || isNumberToken(last)) return null;
+  // Отбрасываем только имя: «18 южный» — это не «Южный» (20.12.2026:
+  // подсказка давала «13-й Южный переулок» вместо 18-го)
+  if (words.slice(0, -1).some((w) => isNumberToken(w) || w.length < 3)) return null;
   return house ? `${last} ${house}` : last;
 }
 
@@ -479,6 +484,39 @@ export function findLoose(
   street: string,
   house: string,
 ): AddressEntry | null {
+  const found = findLooseOnce(entries, street, house);
+  if (found) return found;
+  // «Шарм Шоп» + «ауезова 24», «энергетиктер» + «энергетиков 106»: улица
+  // вписана в поле дома, а в поле улицы — магазин или другое написание
+  const inHouse = house.trim().match(STREET_IN_HOUSE);
+  if (inHouse && streetTokens(inHouse[1]).some((w) => w.length >= 3 && !isNumberToken(w))) {
+    const again = findLooseOnce(entries, inHouse[1], inHouse[2]);
+    if (again) return again;
+  }
+  // «186 сто 4 колеса», «59 пожарная часть», «12 дом», «дом 76» — номер
+  // и приписка. Литера и дробь — уже другой дом, их не отрезаем
+  const number = houseNumberOnly(house);
+  return number ? findLooseOnce(entries, street, number) : null;
+}
+
+/** «ауезова 24» в поле дома: слова и номер в конце */
+const STREET_IN_HOUSE = /^([^\d]*[a-zа-яёәғқңөұүһі][^\d]*?)[\s,]+(?:д\.?|дом)?\s*(\d+\s*[а-яёa-z]?(?:\s*[/-]\s*\d+)?)\s*$/i;
+
+/** Номер дома без приписки; null — приписки нет или это литера/дробь */
+export function houseNumberOnly(house: string): string | null {
+  const typed = house.toLowerCase().trim();
+  const raw = typed.replace(/^(?:дом|д\.)\s*/, '');
+  const m = raw.match(/^(\d+)\s*(.*)$/s);
+  if (!m) return null;
+  if (!m[2].trim()) return raw !== typed ? m[1] : null;
+  return sameHouseNumber(m[1], raw) ? m[1] : null;
+}
+
+function findLooseOnce(
+  entries: AddressEntry[],
+  street: string,
+  house: string,
+): AddressEntry | null {
   const exact = findExact(entries, street, house);
   if (exact) return exact;
   const h = normalize(house).replace(/\s+/g, '');
@@ -495,6 +533,10 @@ export function findLoose(
   if (renamed.length > 0 && new Set(renamed.map((e) => streetKey(e.street))).size === 1) return renamed[0];
   if (found.length === 0) return null;
   if (new Set(found.map((e) => streetKey(e.street))).size === 1) return found[0];
+  // «Беркембаева 22»: с опечаткой подходят и «Беркимбаева», и «Береке» —
+  // берём улицу, к которой написание заметно ближе (20.12.2026)
+  const closest = closestStreet(found, street);
+  if (closest) return closest;
   // Один дом в OSM бывает записан дважды: «проспект Дінмұхамед Қонаев» и
   // «Қонаев», «улица Бухар Жырау» и «Бухар Жырау». Разные названия, но
   // точки в одном здании — это тот же дом. Разные же дома с одним номером
@@ -527,6 +569,29 @@ export function sameHouseNumber(directory: string, typed: string): boolean {
   if (/^[/-]?\s*[0-9]/.test(rest)) return false;
   if (/^-?\s*\p{L}(?!\p{L})/u.test(rest)) return false;
   return true;
+}
+
+/**
+ * Улица, чьё название ближе всех к написанному: на 1–2 буквы, и все
+ * остальные — хотя бы на 2 дальше. Иначе не угадываем.
+ */
+function closestStreet(found: AddressEntry[], street: string): AddressEntry | null {
+  const words = parseQuery(street).words.filter((w) => !isNumberToken(w));
+  if (words.length === 0) return null;
+  const distance = (e: AddressEntry) => {
+    const tokens = streetTokens(e.street).map(fold);
+    return words.reduce((sum, w) => sum + Math.min(...tokens.map((t) => editDistance(fold(w), t, 6))), 0);
+  };
+  const byStreet = new Map<string, { entry: AddressEntry; d: number }>();
+  for (const e of found) {
+    const key = streetKey(e.street);
+    const d = distance(e);
+    const cur = byStreet.get(key);
+    if (!cur || d < cur.d) byStreet.set(key, { entry: e, d });
+  }
+  const ranked = [...byStreet.values()].sort((a, b) => a.d - b.d);
+  if (ranked.length < 2) return ranked[0]?.entry ?? null;
+  return ranked[0].d <= 2 && ranked[1].d - ranked[0].d >= 2 ? ranked[0].entry : null;
 }
 
 /** Две точки ближе — один и тот же дом, записанный дважды */
