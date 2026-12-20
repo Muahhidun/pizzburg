@@ -35,6 +35,7 @@ function world(opts: { pilot?: boolean; live?: boolean; trace?: [number, number]
   const events: any[] = [];
   const sent: any[] = [];
   const live = (opts.trace ?? []).map(([s, m]) => ({ at: sec(s), meta: { ...north(m), acc: 5, live: 0x7fffffff, start: 1 } }));
+  const liveEvent = { at: sec(0), meta: { live: opts.live === false ? null : 0x7fffffff, start: Math.floor(T0.getTime() / 1000) } };
   const prisma: any = {
     tenant: { findMany: async () => [{ id: 't', slug: 'pb', settings }] },
     deliveryTask: {
@@ -53,10 +54,11 @@ function world(opts: { pilot?: boolean; live?: boolean; trace?: [number, number]
     courierPayoutLine: { createMany: async () => ({}) },
     deliveryTaskEvent: {
       create: async ({ data }: any) => (events.push(data), data),
-      findMany: async () => live,
+      // Без периода — статус трансляции (последние события), с периодом — трек
+      findMany: async ({ where }: any) => (where?.at ? live : [liveEvent]),
       findFirst: async ({ where }: any) =>
         where.type === 'LIVE_LOCATION'
-          ? { at: sec(0), meta: { live: opts.live === false ? null : 0x7fffffff, start: Math.floor(T0.getTime() / 1000) } }
+          ? liveEvent
           : events.find((e) => e.type === where.type && e.taskId === where.taskId) ?? null,
     },
     $transaction: async (fn: any) => fn(prisma),

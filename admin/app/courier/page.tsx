@@ -88,7 +88,7 @@ interface Me {
   } | null;
   pickupTimeoutMin: number;
   /** Проба трансляции геопозиции — только у курьеров из списка */
-  live?: { on: boolean; lastAt: string | null; startedAt: string | null } | null;
+  live?: { on: boolean; lastAt: string | null; startedAt: string | null; until?: string | null } | null;
   pauseMin: number;
   tasks: Task[];
   queue?: Queue;
@@ -971,8 +971,19 @@ export default function CourierPage() {
       )}
 
       {me.live && (
-        <Card tone={me.live.on ? undefined : 'warn'}>
-          {me.live.on ? (
+        <Card tone={me.live.on && !me.live.until ? undefined : 'warn'}>
+          {me.live.on && me.live.until ? (
+            <>
+              <div className="font-semibold">📡 Трансляция выключится сама в {hhmm(me.live.until)}</div>
+              <div className="mt-1 text-sm">
+                Нужна на всю смену. В чате с ботом нажмите «Остановить трансляцию», потом снова 📎 → Геопозиция →
+                «Транслировать геопозицию» и выберите самый нижний пункт <b>«Пока не выключу»</b>.
+              </div>
+              <button className="btn-secondary mt-2 w-full" onClick={() => tg()?.close()}>
+                Перейти в чат с ботом
+              </button>
+            </>
+          ) : me.live.on ? (
             <div className="text-sm">
               📡 Трансляция геопозиции идёт
               {me.live.lastAt &&
@@ -982,8 +993,8 @@ export default function CourierPage() {
             <>
               <div className="font-semibold">📡 Включите трансляцию геопозиции</div>
               <div className="mt-1 text-sm">
-                В чате с ботом: 📎 → Геопозиция → «Транслировать геопозицию» → «Пока не выключу». Это проба: держите
-                включённой всю смену.
+                В чате с ботом: 📎 → Геопозиция → «Транслировать геопозицию» (не синяя «Отправить выбранную») → в
+                списке времени самый нижний пункт <b>«Пока не выключу»</b>. Держите включённой всю смену.
               </div>
               <button className="btn-secondary mt-2 w-full" onClick={() => tg()?.close()}>
                 Перейти в чат с ботом

@@ -6,7 +6,7 @@ const NOW = new Date('2026-12-07T12:00:00Z');
 const sec = (d: Date) => Math.floor(d.getTime() / 1000);
 
 test('статус трансляции: живая точка в сроке — идёт, разовая или истёкшая — нет', () => {
-  assert.deepEqual(liveStatus(null, NOW), { on: false, lastAt: null, startedAt: null });
+  assert.deepEqual(liveStatus(null, NOW), { on: false, lastAt: null, startedAt: null, until: null });
   const start = sec(new Date(NOW.getTime() - 60 * 60_000));
   const forever = liveStatus({ at: NOW, meta: { live: 0x7fffffff, start } }, NOW);
   assert.equal(forever.on, true);
@@ -32,6 +32,7 @@ function world(pilot: string[], opts: { shift?: boolean; prevShiftId?: string | 
     courierShift: { findFirst: async () => (opts.shift === false ? null : { id: 's1' }) },
     deliveryTaskEvent: {
       create: async ({ data }: any) => events.push(data),
+      findMany: async () => events.map((e) => ({ at: new Date(), meta: e.meta })).reverse(),
       findFirst: async () =>
         events.length ? { shiftId: events[events.length - 1].shiftId ?? null } : opts.prevShiftId !== undefined ? { shiftId: opts.prevShiftId } : null,
     },
@@ -114,4 +115,23 @@ test('трансляция на время — советуем «Пока не 
   const w = world(['c1']);
   await w.svc.onTelegram('t', { message: loc(3600) } as any);
   assert.match(w.sent[0].text, /выключится сама через 60 мин/);
+});
+
+test('разовая точка поверх трансляции её не гасит; срок виден (20.12.2026)', () => {
+  const start = sec(new Date(NOW.getTime() - 5 * 60_000));
+  const oneOff = { at: NOW, meta: { live: null, start: sec(NOW), edited: false } };
+  const forever = { at: new Date(NOW.getTime() - 5 * 60_000), meta: { live: 0x7fffffff, start, edited: false } };
+  const s1 = liveStatus([oneOff, forever], NOW);
+  assert.equal(s1.on, true);
+  assert.equal(s1.until, null);
+  // 15 минут: идёт, но выключится сама — время видно
+  const short = { at: forever.at, meta: { live: 900, start, edited: false } };
+  const s2 = liveStatus([oneOff, short], NOW);
+  assert.equal(s2.on, true);
+  assert.equal(s2.until, new Date((start + 900) * 1000).toISOString());
+  // Выключил вручную — правка без live_period гасит
+  const stop = { at: NOW, meta: { live: null, start, edited: true } };
+  assert.equal(liveStatus([stop, forever], NOW).on, false);
+  // Только разовые точки — не идёт
+  assert.equal(liveStatus([oneOff], NOW).on, false);
 });

@@ -36,7 +36,13 @@ type LocMessage = {
   location?: TgLocation;
 };
 
-export type LiveStatus = { on: boolean; lastAt: string | null; startedAt: string | null };
+/** `until` — когда трансляция выключится сама; null — «пока не выключу» или не идёт */
+export type LiveStatus = { on: boolean; lastAt: string | null; startedAt: string | null; until?: string | null };
+
+type LiveEvent = { at: Date; meta: unknown };
+
+/** Сколько последних событий смотреть: разовые точки поверх трансляции пропускаем */
+export const LIVE_LOOKBACK = 20;
 
 @Injectable()
 export class CourierLiveService implements OnModuleInit {
@@ -71,6 +77,10 @@ export class CourierLiveService implements OnModuleInit {
     const live = loc.live_period ?? null;
     // Телеграм присылает правку без live_period, когда курьер выключил трансляцию
     const stopped = edited && !live;
+    // Разовая точка, а трансляция уже идёт — так и скажем (20.12.2026:
+    // курьер жала синюю «Отправить выбранную» поверх трансляции)
+    const runningBefore = !edited && !live ? await this.status(courier.id) : null;
+    const reply = () => startText(live, runningBefore);
     const session = { live, start: msg.date, msg: msg.message_id, edited };
 
     if (!shift) {
@@ -94,7 +104,7 @@ export class CourierLiveService implements OnModuleInit {
         },
       });
       if (justEnded) await this.say(tenantId, msg.chat.id, SHIFT_OVER_TEXT);
-      else if (!edited) await this.say(tenantId, msg.chat.id, startText(live));
+      else if (!edited) await this.say(tenantId, msg.chat.id, reply());
       return true;
     }
 
@@ -115,7 +125,7 @@ export class CourierLiveService implements OnModuleInit {
       },
     });
     if (stopped) await this.say(tenantId, msg.chat.id, STOPPED_TEXT);
-    else if (!edited) await this.say(tenantId, msg.chat.id, startText(live));
+    else if (!edited) await this.say(tenantId, msg.chat.id, reply());
     return true;
   }
 
@@ -126,12 +136,13 @@ export class CourierLiveService implements OnModuleInit {
 
   /** Идёт ли трансляция: последняя точка — живая и её срок не вышел */
   async status(courierId: string, now = new Date()): Promise<LiveStatus> {
-    const last = await this.prisma.deliveryTaskEvent.findFirst({
+    const recent = await this.prisma.deliveryTaskEvent.findMany({
       where: { courierId, type: LIVE_EVENT },
       orderBy: { at: 'desc' },
+      take: LIVE_LOOKBACK,
       select: { at: true, meta: true },
     });
-    return liveStatus(last, now);
+    return liveStatus(recent, now);
   }
 
   /** Точки курьера за период — для разбора пробы */
@@ -181,7 +192,8 @@ export class CourierLiveService implements OnModuleInit {
 /** «Пока не выключу» */
 export const LIVE_FOREVER = 0x7fffffff;
 
-export const LIVE_HOWTO = '📎 → Геопозиция → «Транслировать геопозицию» → «Пока не выключу»';
+export const LIVE_HOWTO =
+  '📎 → Геопозиция → «Транслировать геопозицию» (не синяя «Отправить выбранную») → в списке времени самый нижний пункт «Пока не выключу»';
 
 export const STOPPED_TEXT =
   '⚠️ Трансляция геопозиции выключилась, а смена ещё идёт. Включите её снова: ' +
@@ -190,15 +202,29 @@ export const STOPPED_TEXT =
 
 export const SHIFT_OVER_TEXT = '🏁 Смена закрыта — трансляцию геопозиции можно выключить. Спасибо!';
 
-export function startText(live: number | null): string {
-  if (!live) return `Это разовая точка. Нужна трансляция: ${LIVE_HOWTO}.`;
+export function startText(live: number | null, running: LiveStatus | null = null): string {
+  if (!live) {
+    if (running?.on && !running.until) return 'Это разовая точка — она не нужна: трансляция уже идёт. Ничего больше нажимать не надо.';
+    if (running?.on) {
+      return (
+        `Это разовая точка. Трансляция идёт, но выключится сама в ${hhmm(running.until!)}. ` +
+        `Нажмите «Остановить трансляцию» и включите заново: ${LIVE_HOWTO}.`
+      );
+    }
+    return `Это разовая точка, а нужна трансляция: ${LIVE_HOWTO}.`;
+  }
   if (live < LIVE_FOREVER) {
     return (
       `📡 Трансляция идёт, но выключится сама через ${Math.round(live / 60)} мин. ` +
-      `Лучше включить заново: ${LIVE_HOWTO}.`
+      `Нажмите «Остановить трансляцию» и включите заново: ${LIVE_HOWTO}.`
     );
   }
   return '📡 Трансляция геопозиции идёт. Спасибо! «Я на месте» и «Доставлен» будут отмечаться сами — выключите её, когда закроете смену.';
+}
+
+/** Время по Экибастузу (UTC+5) */
+function hhmm(iso: string): string {
+  return new Date(new Date(iso).getTime() + 5 * 3600_000).toISOString().slice(11, 16);
 }
 
 /** Трансляция обязательна всем курьерам (выключатель в «Курьерах») */
@@ -217,18 +243,30 @@ export function livePilot(settings: unknown): string[] {
 }
 
 /**
- * Трансляция идёт, если последняя точка пришла из живой трансляции и её
- * срок (`start + live_period`) не вышел. `live_period` 0x7FFFFFFF — «пока не
+ * Трансляция идёт, если последняя точка из живой трансляции и её срок
+ * (`start + live_period`) не вышел. `live_period` 0x7FFFFFFF — «пока не
  * выключу». Выключил вручную — последняя правка приходит без `live_period`.
+ * Разовые точки (новое сообщение без `live_period`) статус не меняют: курьер
+ * мог отправить её поверх идущей трансляции (20.12.2026). Принимает события
+ * от новых к старым.
  */
-export function liveStatus(last: { at: Date; meta: unknown } | null, now: Date): LiveStatus {
-  if (!last) return { on: false, lastAt: null, startedAt: null };
-  const m = (last.meta ?? {}) as { live?: number | null; start?: number };
-  const startedAt = m.start ? new Date(m.start * 1000) : null;
+export function liveStatus(events: LiveEvent[] | LiveEvent | null, now: Date): LiveStatus {
+  const list = Array.isArray(events) ? events : events ? [events] : [];
+  if (list.length === 0) return { on: false, lastAt: null, startedAt: null, until: null };
+  const lastAt = list[0].at.toISOString();
+  const oneOff = (e: LiveEvent) => {
+    const m = (e.meta ?? {}) as { live?: number | null; edited?: boolean };
+    return !m.live && m.edited === false;
+  };
+  const decisive = list.find((e) => !oneOff(e));
+  const m = (decisive?.meta ?? {}) as { live?: number | null; start?: number };
+  const startedAt = decisive && m.start ? new Date(m.start * 1000) : null;
   const until = m.live && startedAt ? startedAt.getTime() + m.live * 1000 : 0;
+  const on = !!m.live && until > now.getTime();
   return {
-    on: !!m.live && until > now.getTime(),
-    lastAt: last.at.toISOString(),
+    on,
+    lastAt,
     startedAt: startedAt?.toISOString() ?? null,
+    until: on && m.live! < LIVE_FOREVER ? new Date(until).toISOString() : null,
   };
 }

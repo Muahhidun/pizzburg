@@ -22,7 +22,7 @@ import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-comple
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
 import { shortName } from './names';
 import { distanceKm } from './batching';
-import { LIVE_EVENT, LIVE_HOWTO, liveAll, liveCourier, livePilot, liveStatus } from './courier-live.service';
+import { LIVE_EVENT, LIVE_HOWTO, LIVE_LOOKBACK, liveAll, liveCourier, livePilot, liveStatus } from './courier-live.service';
 import { findVisit, handoffAt, TRACE, tracePoints, Visit } from './courier-trace';
 import { externalOf, externalPaymentLine, orderOf, telNumber } from './task-order';
 
@@ -286,9 +286,10 @@ export class CourierAppService implements OnModuleInit {
       // Трансляция геопозиции — всем (liveAll) или курьерам из пробы
       live: liveCourier(actor.tenantSettings, courier.id)
         ? liveStatus(
-            await this.prisma.deliveryTaskEvent.findFirst({
+            await this.prisma.deliveryTaskEvent.findMany({
               where: { courierId: courier.id, type: LIVE_EVENT },
               orderBy: { at: 'desc' },
+              take: LIVE_LOOKBACK,
               select: { at: true, meta: true },
             }),
             new Date(),
@@ -1203,12 +1204,13 @@ export class CourierAppService implements OnModuleInit {
   }
 
   private async liveOn(courierId: string, now: Date) {
-    const last = await this.prisma.deliveryTaskEvent.findFirst({
+    const recent = await this.prisma.deliveryTaskEvent.findMany({
       where: { courierId, type: LIVE_EVENT },
       orderBy: { at: 'desc' },
+      take: LIVE_LOOKBACK,
       select: { at: true, meta: true },
     });
-    return liveStatus(last, now).on;
+    return liveStatus(recent, now).on;
   }
 
   private async toAdmins(tenantId: string, text: string) {
