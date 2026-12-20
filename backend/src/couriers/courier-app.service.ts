@@ -22,7 +22,7 @@ import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-comple
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
 import { shortName } from './names';
 import { distanceKm } from './batching';
-import { LIVE_EVENT, LIVE_HOWTO, LIVE_LOOKBACK, liveAll, liveCourier, livePilot, liveStatus } from './courier-live.service';
+import { LIVE_EVENT, LIVE_LOOKBACK, LIVE_STEPS, liveAll, liveCourier, livePilot, liveStatus } from './courier-live.service';
 import { findVisit, handoffAt, TRACE, tracePoints, Visit } from './courier-trace';
 import { externalOf, externalPaymentLine, orderOf, telNumber } from './task-order';
 
@@ -1546,9 +1546,9 @@ type TraceTask = {
 };
 
 export const LIVE_REQUIRED_TEXT =
-  'Включите трансляцию геопозиции в чате с ботом: ' +
-  LIVE_HOWTO +
-  '. Без неё встать в очередь нельзя. Потом отсканируйте QR ещё раз.';
+  'Без трансляции геопозиции встать в очередь нельзя. Включите её в чате с ботом:\n' +
+  LIVE_STEPS +
+  '\nПотом отсканируйте QR ещё раз.';
 
 export function traceDeliveredText(number: string | number, arrivedAt: Date, at: Date): string {
   return (

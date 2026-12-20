@@ -975,10 +975,8 @@ export default function CourierPage() {
           {me.live.on && me.live.until ? (
             <>
               <div className="font-semibold">📡 Трансляция выключится сама в {hhmm(me.live.until)}</div>
-              <div className="mt-1 text-sm">
-                Нужна на всю смену. В чате с ботом нажмите «Остановить трансляцию», потом снова 📎 → Геопозиция →
-                «Транслировать геопозицию» и выберите самый нижний пункт <b>«Пока не выключу»</b>.
-              </div>
+              <div className="mt-1 text-sm">Выбрано не «Пока не выключу», а нужна на всю смену. Включите заново:</div>
+              <LiveSteps restart />
               <button className="btn-secondary mt-2 w-full" onClick={() => tg()?.close()}>
                 Перейти в чат с ботом
               </button>
@@ -992,10 +990,8 @@ export default function CourierPage() {
           ) : (
             <>
               <div className="font-semibold">📡 Включите трансляцию геопозиции</div>
-              <div className="mt-1 text-sm">
-                В чате с ботом: 📎 → Геопозиция → «Транслировать геопозицию» (не синяя «Отправить выбранную») → в
-                списке времени самый нижний пункт <b>«Пока не выключу»</b>. Держите включённой всю смену.
-              </div>
+              <div className="mt-1 text-sm">Нужна на всю смену. Как включить:</div>
+              <LiveSteps />
               <button className="btn-secondary mt-2 w-full" onClick={() => tg()?.close()}>
                 Перейти в чат с ботом
               </button>
@@ -1029,7 +1025,7 @@ export default function CourierPage() {
       )}
 
       {error && (
-        <button onClick={() => setError(null)} className="mt-4 w-full rounded-xl bg-red-600 p-3 text-white">
+        <button onClick={() => setError(null)} className="mt-4 w-full whitespace-pre-line rounded-xl bg-red-600 p-3 text-left text-white">
           {error}
         </button>
       )}
@@ -1067,6 +1063,28 @@ export default function CourierPage() {
         </div>
       )}
     </Shell>
+  );
+}
+
+/** Как включить трансляцию — по шагам, как в сообщении бота (20.12.2026) */
+function LiveSteps({ restart = false }: { restart?: boolean }) {
+  return (
+    <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm">
+      {restart && (
+        <li>
+          Остановите текущую: в чате с ботом 📎 → «Геопозиция» → красная <b>«Остановить трансляцию»</b>.
+        </li>
+      )}
+      <li>Откройте чат с ботом (кнопка ниже) и нажмите 📎 — скрепку внизу.</li>
+      <li>Выберите «Геопозиция».</li>
+      <li>
+        Нажмите <b>«Транслировать геопозицию»</b>. Синяя «Отправить выбранную геопозицию» — не та, это одна точка.
+      </li>
+      <li>
+        В списке времени выберите самый нижний пункт — <b>«Пока не выключу»</b> — и нажмите «Поделиться».
+      </li>
+      <li>Бот ответит «📡 Трансляция геопозиции идёт» — готово.</li>
+    </ol>
   );
 }
 
