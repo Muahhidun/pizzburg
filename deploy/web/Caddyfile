@@ -11,6 +11,11 @@
 	# на главную, и с 12.12.2026 Search Console пишет про них «Вариант
 	# страницы с тегом canonical». Редирект говорит Google прямо: страницы
 	# больше нет, она теперь главная.
+	# www.pizzburg.kz отдаёт ту же главную, что и pizzburg.kz, с canonical на
+	# pizzburg.kz. Google видит её как «Вариант страницы с тегом canonical».
+	# Постоянный редирект оставляет один адрес сайта.
+	@www host www.pizzburg.kz
+	redir @www https://pizzburg.kz{uri} 301
 	@legacy path /s /s/* /promotions /promotions/* /product /product/*
 	redir @legacy / 301
 	try_files {path} /index.html
