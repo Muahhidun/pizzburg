@@ -45,6 +45,17 @@ test('сообщение с разделом уходит в свою тему, 
   );
 });
 
+test('уже созданные темы переименовываются: у руководства свои названия, у кассы прежние', async () => {
+  const ids = { customers: 1, alerts: 2, money: 3, couriers: 4, menu: 5, reports: 6 };
+  const w = world({ '-100CASH': { ...ids, orders: 7 }, '-100OWNER': ids }, (method) =>
+    ({ ok: true, result: method === 'getChat' ? { is_forum: true } : {} }));
+  await w.service.setupTopics('t');
+  const names = (chat: string) => w.calls.filter((c) => c.method === 'editForumTopic' && c.body.chat_id === chat).map((c) => c.body.name);
+  assert.ok(!w.calls.some((c) => c.method === 'createForumTopic'), 'новых не создаём');
+  assert.deepEqual(names('-100OWNER').slice(0, 3), ['Плохие отзывы', 'Тревоги', 'Деньги, такси и довозы']);
+  assert.ok(names('-100CASH').includes('Обращения клиентов') && names('-100CASH').includes('Взаиморасчёты'));
+});
+
 test('silent — без звука, остальное со звуком', async () => {
   const w = world({});
   await w.service.notify('t', 'Заказ не принят', 'alerts');

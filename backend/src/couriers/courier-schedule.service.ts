@@ -1191,7 +1191,7 @@ export class CourierScheduleService implements OnModuleInit {
             tenantId,
             noShowText(e.courier.fullName, e.courier.phone, e.startHour, e.dayAnswer === 'YES') +
               (replaced ? `\n${replaced}` : ''),
-            'alerts',
+            'couriers',
           );
           // И самому курьеру: «вы едете?» (Дом, 12.12.2026)
           await this.telegram.call(tenantId, 'sendMessage', {
@@ -1596,7 +1596,7 @@ export class CourierScheduleService implements OnModuleInit {
           await edit(`🛵 <b>Ждём вас с ${e.startHour}:00!</b> Отметьтесь «Я на месте» у раздачи, как приедете.`);
           return;
         }
-        await this.telegram.notify(tenantId, `🛵 <b>${esc(shortName(courier.fullName))} едет</b> — ответил, что скоро будет.`, 'alerts');
+        await this.telegram.notify(tenantId, `🛵 <b>${esc(shortName(courier.fullName))} едет</b> — ответил, что скоро будет.`, 'couriers');
         await answer('Ждём вас!');
         await edit('🛵 <b>Ждём вас!</b> Отметьтесь «Я на месте» у раздачи, как приедете.');
         return;

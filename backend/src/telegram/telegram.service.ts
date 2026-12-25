@@ -49,12 +49,15 @@ export type TgTopic = 'orders' | 'customers' | 'alerts' | 'money' | 'couriers' |
  * Названия без эмодзи: значок темы ставим из набора Telegram
  * (getForumTopicIconStickers), иначе эмодзи стоит дважды — в значке
  * и в названии (Дом, 13.12.2026). `icons` — по порядку предпочтения.
+ * `adminName` — если у руководства в этой теме лежит другое, чем у кассы:
+ * из обращений туда идут только плохие отзывы, а к расчётам добавлены
+ * траты — такси, Wolt, довоз (Дом, 25.12.2026).
  */
-export const TOPICS: { key: TgTopic; name: string; icons: string[]; color: number; cashier: boolean; admin: boolean }[] = [
+export const TOPICS: { key: TgTopic; name: string; adminName?: string; icons: string[]; color: number; cashier: boolean; admin: boolean }[] = [
   { key: 'orders', name: 'Заказы', icons: ['🛒', '🛍', '📦', '📝'], color: 0x6fb9f0, cashier: true, admin: false },
-  { key: 'customers', name: 'Обращения клиентов', icons: ['🗣', '💬', '❓', '📣'], color: 0xcb86db, cashier: true, admin: true },
+  { key: 'customers', name: 'Обращения клиентов', adminName: 'Плохие отзывы', icons: ['🗣', '💬', '❓', '📣'], color: 0xcb86db, cashier: true, admin: true },
   { key: 'alerts', name: 'Тревоги', icons: ['❗', '‼', '🔥', '⚡'], color: 0xfb6f5f, cashier: true, admin: true },
-  { key: 'money', name: 'Взаиморасчёты', icons: ['💰', '💸', '🪙', '💵'], color: 0x8eee98, cashier: true, admin: true },
+  { key: 'money', name: 'Взаиморасчёты', adminName: 'Деньги, такси и довозы', icons: ['💰', '💸', '🪙', '💵'], color: 0x8eee98, cashier: true, admin: true },
   { key: 'couriers', name: 'Курьеры и график', icons: ['🚗', '🚚', '📆', '🗓'], color: 0xffd67e, cashier: true, admin: true },
   { key: 'menu', name: 'Стоп-лист и приём заказов', icons: ['📝', '🗂', '📋', '🛑'], color: 0xff93b2, cashier: true, admin: true },
   { key: 'reports', name: 'Отчёты и действия кассиров', icons: ['📈', '📊', '🧮', '📰'], color: 0x6fb9f0, cashier: false, admin: true },
@@ -381,29 +384,30 @@ export class TelegramService {
       const kept: string[] = [];
       let error: string | undefined;
       for (const t of TOPICS.filter((t) => both || c.pick(t))) {
+        const name = !both && c.chatId === s.chatId ? (t.adminName ?? t.name) : t.name;
         const icon = icons[t.key] ? { icon_custom_emoji_id: icons[t.key] } : {};
         if (mine[t.key]) {
           // Уже есть — приводим название и значок к нынешним
           const e = await this.request(s.botToken, 'editForumTopic', {
             chat_id: c.chatId,
             message_thread_id: mine[t.key],
-            name: t.name,
+            name,
             ...icon,
           });
           if (e.error && THREAD_GONE.test(e.error)) delete mine[t.key];
           else {
-            if (e.error && !/NOT_MODIFIED/i.test(e.error)) this.logger.warn(`Тема «${t.name}» не обновлена: ${e.error}`);
-            kept.push(t.name);
+            if (e.error && !/NOT_MODIFIED/i.test(e.error)) this.logger.warn(`Тема «${name}» не обновлена: ${e.error}`);
+            kept.push(name);
             continue;
           }
         }
-        const r = await this.request(s.botToken, 'createForumTopic', { chat_id: c.chatId, name: t.name, icon_color: t.color, ...icon });
+        const r = await this.request(s.botToken, 'createForumTopic', { chat_id: c.chatId, name, icon_color: t.color, ...icon });
         if (r.error || !r.result?.message_thread_id) {
           error = r.error ?? 'Телеграм не вернул id темы';
           break;
         }
         mine[t.key] = r.result.message_thread_id;
-        created.push(t.name);
+        created.push(name);
       }
       topics[c.chatId] = mine;
       report.push({

@@ -702,7 +702,7 @@ export class WoltDriveService {
           pickupAddress: pickupAddressOf(delivery.promisePickup),
           today: { wolt, deliveries },
         }),
-        'reports',
+        'money',
       );
     } catch (error) {
       this.logger.warn(`Сообщение о вызове Wolt не ушло: ${error instanceof Error ? error.message : error}`);
@@ -781,7 +781,7 @@ export class WoltDriveService {
           pickupEtaMinutes: d.pickupEtaMinutes,
           dropoffEtaMinutes: d.dropoffEtaMinutes,
         }),
-        'reports',
+        'money',
       );
     } catch (error) {
       this.logger.warn(`Итог доставки Wolt не ушёл: ${error instanceof Error ? error.message : error}`);

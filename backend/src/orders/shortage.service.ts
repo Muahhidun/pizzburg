@@ -305,7 +305,7 @@ export class ShortageService {
       order.tenantId,
       `❗️ <b>Кассир отметил позицию отсутствующей</b>\n` +
         `Заказ №${order.number}: «${names}».` +
-        (actorName ? `\nСотрудник: ${actorName}` : ''), 'alerts',
+        (actorName ? `\nСотрудник: ${actorName}` : ''), 'menu',
     );
 
     return this.state(order.id);

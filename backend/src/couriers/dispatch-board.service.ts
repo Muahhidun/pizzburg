@@ -959,7 +959,7 @@ export class DispatchBoardService implements OnModuleInit {
     await this.event(device.tenantId, task.id, 'EXTRA_TRIP_CREATED', `DEVICE:${device.id}`, { reason });
     const text = `↩️ <b>Довоз к №${number}</b>: ${esc(reason.trim())}`;
     // Руководству — для разбора, кто ошибся
-    await this.telegram.notify(device.tenantId, text, 'alerts');
+    await this.telegram.notify(device.tenantId, text, 'money');
     // Кассирам — карточкой, как заказ (Дом, 06.12.2026): ошибочный довоз
     // отменяют кнопкой, а не ждут, пока он уйдёт курьеру
     await this.telegram.notifyCashier(

@@ -128,7 +128,7 @@ export class TaxiActionsService {
       tenantId,
       `🚕 <b>№${order.number} отправлен на такси</b> · ${esc(who)}\n` +
         `${where ? `${esc(where)}\n` : ''}Оплата: ${pay}`,
-      'reports',
+      'money',
     );
     return paidOnline(order)
       ? 'Отправлен на такси. Напишите цену поездки ответом боту'
@@ -151,7 +151,7 @@ export class TaxiActionsService {
     await this.telegram.notify(
       order.tenantId,
       `↩️ №${order.number}: такси отменили (${esc(who)}), заказ снова у наших курьеров`,
-      'reports',
+      'money',
     );
     return `№${order.number} снова в очереди наших курьеров`;
   }
@@ -185,7 +185,7 @@ export class TaxiActionsService {
       before === null
         ? `🚕 №${trip.order.number}: такси ${tenge(price)} · ${esc(who)}`
         : `🚕 №${trip.order.number}: цена такси исправлена ${tenge(before)} → ${tenge(price)} · ${esc(who)}`,
-      'reports',
+      'money',
     );
     return true;
   }

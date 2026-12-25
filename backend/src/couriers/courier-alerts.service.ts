@@ -486,7 +486,7 @@ export class CourierAlertsService {
         data: { tenantId: first.tenantId, taskId: first.id, type: 'BATCH_REPORT', actor: 'SYSTEM' },
       });
       await Promise.all([
-        this.telegram.notify(first.tenantId, text, 'alerts'),
+        this.telegram.notify(first.tenantId, text, 'couriers'),
         this.telegram.notifyCashier(first.tenantId, text, undefined, { topic: 'alerts' }),
       ]);
     } catch (e) {
