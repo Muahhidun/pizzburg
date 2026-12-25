@@ -273,10 +273,13 @@ export class CourierLiveCallService implements OnModuleInit {
     const event = await this.prisma.deliveryTaskEvent.create({
       data: { tenantId, type: LIVE_ASK_EVENT, actor: 'SYSTEM', at: now },
     });
+    // У кассиров тот же вопрос с кнопками и со звуком — решают обычно они
+    const cashier = await this.telegram.cashierTargetChat(tenantId);
     const { error, result } = await this.telegram.call(tenantId, 'sendMessage', {
       chat_id: chatId,
       topic: 'alerts',
       parse_mode: 'HTML',
+      ...(cashier && String(cashier) !== String(chatId) ? { disable_notification: true } : {}),
       text,
       reply_markup: askKeyboard(event.id, needed),
     });
@@ -341,7 +344,13 @@ export class CourierLiveCallService implements OnModuleInit {
       `${esc(call.createdBy)} уже вызвал(а) курьеров в ${at} на ${hoursLabel(call.startHour, call.endHour)}. ` +
       (names.length ? `Откликнулись: ${esc(names.join(', '))}. ` : 'Пока никто не откликнулся. ') +
       'Второй вызов не шлю — если задержки останутся, спрошу снова позже.';
-    const { result } = await this.telegram.call(tenantId, 'sendMessage', { chat_id: chatId, topic: 'alerts', parse_mode: 'HTML', text });
+    const { result } = await this.telegram.call(tenantId, 'sendMessage', {
+      chat_id: chatId,
+      topic: 'alerts',
+      parse_mode: 'HTML',
+      disable_notification: true,
+      text,
+    });
     const meta: LiveAskMeta = {
       chatId: String(chatId),
       messageId: result?.message_id ?? 0,

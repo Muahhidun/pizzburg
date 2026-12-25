@@ -817,6 +817,8 @@ export class CourierAppService implements OnModuleInit {
         chat_id: chat,
         topic: 'alerts',
         parse_mode: 'HTML',
+        // Разбор после смены, а не срочное дело — без звука
+        disable_notification: true,
         text: unverifiedText({
           number: orderOf(task).number,
           courier: actor.courier.fullName,

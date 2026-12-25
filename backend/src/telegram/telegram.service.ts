@@ -81,6 +81,12 @@ export function pickTopicIcons(stickers: { emoji?: string; custom_emoji_id?: str
 /** Тема удалена или закрыта — отправить в «General», чем потерять */
 const THREAD_GONE = /thread not found|TOPIC_DELETED|TOPIC_CLOSED|topic.*(closed|deleted)/i;
 
+/**
+ * Разделы, которые в группе руководства всегда без звука: отчёты читают,
+ * когда удобно, действия они не требуют (DECISIONS §12.11).
+ */
+const QUIET_TOPICS: TgTopic[] = ['reports'];
+
 const API = 'https://api.telegram.org';
 
 @Injectable()
@@ -219,15 +225,23 @@ export class TelegramService {
   /**
    * Сообщение руководству. Ошибку не поднимаем: стоп-лист должен
    * поставиться, даже если телеграм лежит.
+   *
+   * `silent` — без звука. Со звуком только то, где руководству надо
+   * вмешаться сейчас; факты и ход дела приходят молча (DECISIONS §12.11).
    */
   async notify(
     tenantId: string,
     text: string,
     topic?: TgTopic,
+    opts: { silent?: boolean } = {},
   ): Promise<{ sent: boolean; chatId?: string; messageId?: number }> {
     const s = await this.settings(tenantId);
     if (!s.enabled || !s.botToken || !s.chatId) return { sent: false };
-    const { error, messageId } = await this.deliver(s, await this.linkOrders(tenantId, text), topic ? { topic } : undefined);
+    const silent = opts.silent ?? (!!topic && QUIET_TOPICS.includes(topic));
+    const { error, messageId } = await this.deliver(s, await this.linkOrders(tenantId, text), {
+      ...(topic ? { topic } : {}),
+      ...(silent ? { disable_notification: true } : {}),
+    });
     if (error) {
       this.logger.warn(`Телеграм не принял сообщение: ${error}`);
       return { sent: false };

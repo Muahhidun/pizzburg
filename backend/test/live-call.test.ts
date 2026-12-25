@@ -121,6 +121,11 @@ test('задержки — в группу «Вызвать курьера? Да
   // Кассирам — тот же вопрос в «Тревоги», с теми же кнопками
   assert.deepEqual([w.sent[1].chat_id, w.sent[1].topic, w.sent[1].text], ['-200', 'alerts', w.sent[0].text]);
   assert.deepEqual(w.sent[1].reply_markup, w.sent[0].reply_markup);
+  // Звук — у кассиров; руководству молча, пока у кассы своя группа
+  assert.deepEqual([w.sent[0].disable_notification, w.sent[1].disable_notification], [true, undefined]);
+  const single = world({ cashier: null });
+  await single.svc.check(single.now);
+  assert.equal(single.sent[0].disable_notification, undefined);
 
   assert.equal(await w.svc.check(new Date(w.now.getTime() + 30 * 60_000)), 0, 'через 30 мин не спрашиваем');
   assert.equal(await w.svc.check(new Date(w.now.getTime() + 46 * 60_000)), 1, 'задержки остались — спрашиваем снова');

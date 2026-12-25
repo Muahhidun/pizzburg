@@ -154,7 +154,8 @@ test('«Готов» не по очереди: старый заказ на 15+ 
     tenant: { findUnique: async () => ({ settings: {} }) },
     deliveryTaskEvent: {
       create: async ({ data }: any) => events.push(data),
-      findFirst: async ({ where }: any) => events.find((e) => e.type === where.type) ?? null,
+      findFirst: async ({ where }: any) => events.find((e) => e.type === where.type && e.taskId === where.taskId) ?? null,
+      findMany: async ({ where }: any) => events.filter((e) => e.type === where.type),
     },
   };
   const telegram: any = { notify: async (_t: string, text: string) => (sent.push(text), { sent: true }) };
@@ -165,6 +166,12 @@ test('«Готов» не по очереди: старый заказ на 15+ 
   assert.match(sent[0], /№880 \(раньше на 22 мин\)/);
   assert.doesNotMatch(sent[0], /№899/);
   assert.ok(events.some((e) => e.type === 'READY_OUT_OF_ORDER'));
+
+  // Следующий «Готов» при том же застрявшем №880 — второй раз не пишем
+  Object.assign(mine, { id: 'k10', status: 'NEW', readyAt: null });
+  await service.markReady({ id: 'd1', tenantId: 't1', venueId: 'v1', name: '' } as any, 'k10');
+  assert.equal(events.filter((e) => e.type === 'READY_OUT_OF_ORDER').length, 2, 'в истории обоих заказов отметка есть');
+  assert.equal(sent.length, 1);
 });
 
 test('«Готов» не по очереди: предзаказы не сравниваем — их готовят ко времени (Дом, 13.12.2026)', async () => {

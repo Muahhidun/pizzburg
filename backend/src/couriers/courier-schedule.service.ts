@@ -836,7 +836,7 @@ export class CourierScheduleService implements OnModuleInit {
       );
     }
     const accepted = liveAcceptText(courier?.fullName ?? 'Курьер', start, end, full ? 0 : call.needed - taken - 1);
-    await this.telegram.notify(call.tenantId, accepted, 'alerts');
+    await this.telegram.notify(call.tenantId, accepted, 'alerts', { silent: true });
     // Касса видела вопрос о вызове — пусть знает, что курьер едет (Дом, 14.12.2026)
     if (await this.cashierChatOwn(call.tenantId)) {
       await this.telegram.notifyCashier(call.tenantId, accepted, undefined, { topic: 'alerts', fallbackToOwner: false });
@@ -1596,7 +1596,7 @@ export class CourierScheduleService implements OnModuleInit {
           await edit(`🛵 <b>Ждём вас с ${e.startHour}:00!</b> Отметьтесь «Я на месте» у раздачи, как приедете.`);
           return;
         }
-        await this.telegram.notify(tenantId, `🛵 <b>${esc(shortName(courier.fullName))} едет</b> — ответил, что скоро будет.`, 'alerts');
+        await this.telegram.notify(tenantId, `🛵 <b>${esc(shortName(courier.fullName))} едет</b> — ответил, что скоро будет.`, 'alerts', { silent: true });
         await answer('Ждём вас!');
         await edit('🛵 <b>Ждём вас!</b> Отметьтесь «Я на месте» у раздачи, как приедете.');
         return;
@@ -1818,7 +1818,7 @@ export class CourierScheduleService implements OnModuleInit {
         );
         await this.remindCashiers('tomorrow', now, tenantId);
       } else if (team.length) {
-        await this.telegram.notify(tenantId, `📅 <b>График на ${dayLabel(date)} собран</b>\n${list}`, 'couriers');
+        await this.telegram.notify(tenantId, `📅 <b>График на ${dayLabel(date)} собран</b>\n${list}`, 'couriers', { silent: true });
       }
     }
     return { date, confirmed, spans };

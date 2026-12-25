@@ -45,6 +45,16 @@ test('сообщение с разделом уходит в свою тему, 
   );
 });
 
+test('руководству со звуком — только срочное: отчёты и помеченное silent приходят молча', async () => {
+  const w = world({});
+  await w.service.notify('t', 'Заказ не принят', 'alerts');
+  await w.service.notify('t', 'Позиция закончилась', 'alerts', { silent: true });
+  await w.service.notify('t', 'Итог дня', 'reports');
+  await w.service.notify('t', 'Важный отчёт', 'reports', { silent: false });
+  await w.service.notify('t', 'Без раздела');
+  assert.deepEqual(w.calls.map((c) => c.body.disable_notification ?? false), [false, true, true, false, false]);
+});
+
 test('тему удалили — сообщение не теряется, уходит в общий чат', async () => {
   const w = world({ '-100CASH': { alerts: 9 } }, (_m, body) =>
     body.message_thread_id ? { ok: false, description: 'Bad Request: message thread not found' } : { ok: true, result: { message_id: 2 } },

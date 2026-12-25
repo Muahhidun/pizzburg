@@ -1471,7 +1471,7 @@ export class CourierCashService implements OnModuleInit {
             .join('\n') +
           '\n\nПримите наличные и рассчитайтесь: «Касса» → «Курьеры».';
         await this.telegram.notifyCashier(t.id, text, undefined, { topic: 'money', links: false });
-        await this.telegram.notify(t.id, text, 'money');
+        await this.telegram.notify(t.id, text, 'money', { silent: true });
       }
     } catch (e) {
       this.logger.error(`Утренняя проверка долгов: ${e instanceof Error ? e.message : String(e)}`);
@@ -1865,7 +1865,7 @@ export class CourierCashService implements OnModuleInit {
             ].filter(Boolean).join(', '),
           )
           .join('\n');
-      await this.telegram.notify(tenantId, text, 'money');
+      await this.telegram.notify(tenantId, text, 'money', { silent: !report.some((r) => r.disputed) });
     }
     if (stillOpen.size) this.logger.warn(`Конец дня: смен с заказом на руках ${stillOpen.size} — не закрыты`);
     return report;

@@ -226,6 +226,7 @@ export class DispatchBoardService implements OnModuleInit {
               ? `\n<a href="${base}/addresses">Открыть «Адреса»</a>`
               : ''),
         'alerts',
+        { silent: true },
       );
     }
   }
@@ -555,10 +556,19 @@ export class DispatchBoardService implements OnModuleInit {
       select: { id: true },
     });
     if (already) return;
+    // Один застрявший заказ — одно сообщение. Иначе о нём писали с каждым
+    // следующим «Готов»: по расчёту за 24.12.2026 — до 10 сообщений про 3 заказа
+    const told = await this.prisma.deliveryTaskEvent.findMany({
+      where: { tenantId: device.tenantId, type: 'READY_OUT_OF_ORDER', at: { gt: new Date(Date.now() - BOARD_HORIZON_MS) } },
+      select: { meta: true },
+    });
+    const toldIds = new Set(told.flatMap((e) => ((e.meta as { older?: { id: string }[] } | null)?.older ?? []).map((x) => x.id)));
+    const fresh = older.filter((x) => !toldIds.has(x.t.id));
     await this.event(device.tenantId, taskId, 'READY_OUT_OF_ORDER', `DEVICE:${device.id}`, {
       older: older.map((x) => ({ id: x.t.id, ahead: x.ahead })),
     });
-    const list = older
+    if (fresh.length === 0) return;
+    const list = fresh
       .slice(0, 3)
       .map((x) => `№${orderOf(x.t).number} (раньше на ${x.ahead} мин)`)
       .join(', ');
@@ -566,7 +576,7 @@ export class DispatchBoardService implements OnModuleInit {
       device.tenantId,
       `🔀 <b>№${orderOf(task).number} отмечен «Готов» не по очереди</b>\n` +
         `Ещё не готовы заказы, которые раньше по сроку: ${list}.\n` +
-        'Либо кухня готовит не по порядку, либо раздача придерживает заказ.', 'alerts',
+        'Либо кухня готовит не по порядку, либо раздача придерживает заказ.', 'alerts', { silent: true },
     );
   }
 
@@ -1059,7 +1069,7 @@ export class DispatchBoardService implements OnModuleInit {
     await this.event(device.tenantId, task.id, 'EXTRA_TRIP_CREATED', `DEVICE:${device.id}`, { reason });
     const text = `↩️ <b>Довоз к №${number}</b>: ${esc(reason.trim())}`;
     // Руководству — для разбора, кто ошибся
-    await this.telegram.notify(device.tenantId, text, 'alerts');
+    await this.telegram.notify(device.tenantId, text, 'alerts', { silent: true });
     // Кассирам — карточкой, как заказ (Дом, 06.12.2026): ошибочный довоз
     // отменяют кнопкой, а не ждут, пока он уйдёт курьеру
     await this.telegram.notifyCashier(

@@ -326,6 +326,7 @@ export class CourierActivityService implements OnModuleInit {
         chat_id: chat,
         topic: 'couriers',
         parse_mode: 'HTML',
+        disable_notification: true,
         text: `🗄 <b>${esc(c.fullName)}</b> — в архиве: ${esc(why)}.`,
         reply_markup: { inline_keyboard: [[{ text: '↩️ Вернуть', callback_data: `${CB.restore}${courierId}` }]] },
       });
@@ -340,6 +341,7 @@ export class CourierActivityService implements OnModuleInit {
       chat_id: chat,
       topic: 'couriers',
       parse_mode: 'HTML',
+      disable_notification: true,
       text: `${text}\nМожно убрать в архив — вернуть оттуда можно в «Кассе» → «Курьеры».`,
       reply_markup: {
         inline_keyboard: [
@@ -440,7 +442,7 @@ export class CourierActivityService implements OnModuleInit {
         timeZone: timezone,
       });
       await edit(`Договорились: до ${back} звать не будем. Сможете раньше — просто запишитесь на смену в приложении.`);
-      await this.telegram.notify(tenantId, `⏸ <b>${esc(courier.fullName)}</b> сам ответил: сейчас не может, пауза до ${back}. Вызовы ему не идут.`, 'couriers');
+      await this.telegram.notify(tenantId, `⏸ <b>${esc(courier.fullName)}</b> сам ответил: сейчас не может, пауза до ${back}. Вызовы ему не идут.`, 'couriers', { silent: true });
       return answer();
     }
     if (data === CB.no) {
@@ -544,7 +546,7 @@ export class CourierActivityService implements OnModuleInit {
       tenantId,
       until
         ? `⏸ <b>${name}</b> поставил себя на паузу по ${dmy(until)} включительно — не зовём.`
-        : `▶️ <b>${name}</b> снял паузу — снова может выходить.`, 'couriers',
+        : `▶️ <b>${name}</b> снял паузу — снова может выходить.`, 'couriers', { silent: true },
     );
     return r;
   }

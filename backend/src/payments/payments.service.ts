@@ -501,7 +501,7 @@ export class PaymentsService {
         if (requestedBy === "ADMIN") {
           const text =
             `✅ Деньги вернули: ${amount} ₸ по заказу №${order.number} зачислены клиенту на Kaspi.`;
-          await this.telegram?.notify(order.tenantId, text, 'money');
+          await this.telegram?.notify(order.tenantId, text, 'money', { silent: true });
           if (idempotencyKey?.startsWith("order-cancel:")) {
             await this.telegram?.notifyCashier(order.tenantId, text, undefined, { topic: 'money' });
           }
@@ -528,7 +528,8 @@ export class PaymentsService {
         outcome === "STOPPED"
           ? `❗️ Возврат по заказу №${order.number} на ${amount} ₸ не прошёл, автоматические повторы остановлены. Админка → Заказы → заказ №${order.number} → «Повторить». Ошибка: ${error ?? "—"}`
           : `⚠️ Возврат по заказу №${order.number} на ${amount} ₸ не прошёл с первого раза. Повторяем автоматически, напишем, если не получится. Ошибка: ${error ?? "—"}`;
-      await this.telegram?.notify(order.tenantId, text, 'money');
+      // Звук — только когда повторы кончились и нужен человек
+      await this.telegram?.notify(order.tenantId, text, 'money', { silent: outcome !== "STOPPED" });
     } catch (e) {
       this.logger.warn(`Уведомление о возврате ${orderId} не отправлено: ${this.errorMessage(e)}`);
     }

@@ -291,9 +291,15 @@ test('тревоги: кассе сразу, админам через 5 мин�
   assert.equal(admin.length, 0);
   await service.check(ago(-5));
   await service.check(ago(-6));
+  // Нет курьера — руководству через 5 минут, «долго в пути» — через 15
+  assert.equal(admin.length, 1);
+  assert.match(admin[0], /№42, №43/);
+  await service.check(ago(-14));
+  assert.equal(admin.length, 1);
+  await service.check(ago(-15));
+  await service.check(ago(-16));
   assert.equal(admin.length, 2);
-  assert.match(admin[0], /№44 в пути/);
-  assert.match(admin[1], /№42, №43/);
+  assert.match(admin[1], /№44 в пути/);
   assert.doesNotMatch(admin.join('\n'), /№41/);
   assert.deepEqual(events.get('d:ALERT_ON_WAY').meta.messages.map((m: any) => m.chatId), ['cash', 'admin']);
 });

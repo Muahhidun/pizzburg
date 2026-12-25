@@ -39,7 +39,17 @@ export interface AlertTask {
 
 /** Предзаказ считаем «оформленным» за час до нужного времени */
 const PREORDER_LEAD_MS = 60 * 60_000;
-const ADMIN_ALERT_DELAY_MS = 5 * 60_000;
+/**
+ * Когда тревога доходит до руководства. Кассирам — сразу, а сюда — только
+ * то, что они за это время не решили. «Долго в пути» и «не готов» за
+ * 5 минут обычно не решаются никак, и руководство читало их все; через
+ * 15 остаются настоящие задержки. Нет курьера — 5 минут: нужен человек.
+ */
+const ADMIN_ALERT_DELAY_MS: Record<TaskAlert, number> = {
+  NO_COURIER: 5 * 60_000,
+  NOT_READY: 15 * 60_000,
+  ON_WAY: 15 * 60_000,
+};
 
 export function orderClockStart(order: { createdAt: Date; scheduledAt: Date | null }): Date {
   if (!order.scheduledAt) return order.createdAt;
@@ -226,7 +236,7 @@ export class CourierAlertsService {
           if (
             meta?.adminPending &&
             !meta.resolvedAt &&
-            now.getTime() - already.at.getTime() >= ADMIN_ALERT_DELAY_MS &&
+            now.getTime() - already.at.getTime() >= ADMIN_ALERT_DELAY_MS[alert] &&
             await this.updateAlertMeta(already.id, meta, { ...meta, adminPending: false })
           ) {
             if (alert === 'NO_COURIER') {
@@ -404,14 +414,18 @@ export class CourierAlertsService {
           ],
         );
         // Клиент долго не выходит — решают кассиры (Дом, 28.11.2026):
-        // им в группу, и админам — для сведения
+        // им в группу. Админам — только если до кассиров не дошло
         if (waited != null && waited >= 2 * cfg.askWaitingMin) {
           const who = raw.courier.fullName ? ` ${esc(shortName(raw.courier.fullName))}` : '';
           const text =
             `⏳ <b>№${n}: клиент не выходит уже ${waited} мин</b>\n` +
             `Курьер${who} на месте с ${hm(arrived!)}. Свяжитесь с курьером и подскажите, что делать.`;
-          await this.telegram.notifyCashier(raw.tenantId, await this.telegram.linkOrders(raw.tenantId, text), undefined, { topic: 'alerts', links: false });
-          await this.telegram.notify(raw.tenantId, text, 'alerts');
+          const told = await this.telegram.notifyCashier(raw.tenantId, await this.telegram.linkOrders(raw.tenantId, text), undefined, {
+            topic: 'alerts',
+            links: false,
+            fallbackToOwner: false,
+          });
+          if (!told.sent) await this.telegram.notify(raw.tenantId, text, 'alerts');
         }
       }
       sent++;
@@ -458,7 +472,7 @@ export class CourierAlertsService {
         data: { tenantId: first.tenantId, taskId: first.id, type: 'BATCH_REPORT', actor: 'SYSTEM' },
       });
       await Promise.all([
-        this.telegram.notify(first.tenantId, text, 'alerts'),
+        this.telegram.notify(first.tenantId, text, 'alerts', { silent: true }),
         this.telegram.notifyCashier(first.tenantId, text, undefined, { topic: 'alerts' }),
       ]);
     } catch (e) {
