@@ -21,8 +21,10 @@ function setup(order: Record<string, unknown>, claim = 1, resolved: unknown[] = 
   const edits: any[] = [];
   const prisma = {
     order: {
-      // Первый запрос — напоминания (status NEW), второй — итоги
-      findMany: async (args: any) => (args.where.status === 'NEW' ? [order] : resolved),
+      // Запросы: напоминания (status NEW), заказы без отправки
+      // (dispatchAfter null — здесь таких нет), итоги
+      findMany: async (args: any) =>
+        args.where.dispatchAfter === null ? [] : args.where.status === 'NEW' ? [order] : resolved,
       updateMany: async (args: unknown) => {
         claims.push(args);
         return { count: claim };

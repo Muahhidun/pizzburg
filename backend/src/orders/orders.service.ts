@@ -12,7 +12,7 @@ import { PromotionsService } from '../promotions/promotions.service';
 import { CreateOrderDto } from './orders.dto';
 import { normalizeKzPhone } from '../common/phone';
 import { LoyaltyService } from '../loyalty/loyalty.service';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, Prisma } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AvailabilityService } from '../availability/availability.service';
 import { actionsButton, dispatchFailedKeyboard } from './order-keyboards';
@@ -46,6 +46,17 @@ const DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
  * печатается. Десять секунд эту гонку закрывают.
  */
 const DISPATCH_BUFFER_MS = 10 * 1000;
+
+/** На сколько заказ «занят» отправкой; упавшую отправку повторим после */
+export const DISPATCH_LEASE_MS = 60_000;
+
+/**
+ * Сколько ждём запись заказа в базу. По умолчанию у Prisma 5 с, и №2394
+ * (25.12.2026) в них не уложился: запись заняла 5,5 с, клиент увидел ошибку.
+ */
+const ORDER_TX = { maxWait: 10_000, timeout: 20_000 };
+/** Сколько раз пробуем записать заказ, если номер успел занять другой */
+const NUMBER_ATTEMPTS = 5;
 
 /**
  * Отпечаток заказа для сравнения «тот же самый».
@@ -431,8 +442,19 @@ export class OrdersService {
     );
     if (prepayRefusal) throw new BadRequestException(prepayRefusal);
 
-    // Заказ + позиции + отправки в транзакции
-    const order = await this.prisma.$transaction(async (tx) => {
+    const cancelWindowMs =
+      availability.cancellation.customerWindowMinutes * 60_000;
+
+    // Заказ + позиции + отправки + срок отправки в кассу в транзакции.
+    //
+    // Срок — обязательно вместе с заказом. Раньше его дописывали следом, и
+    // №2394 (25.12.2026) остался без него: база записала заказ, но ответила
+    // позже лимита, сервер счёл это ошибкой и до срока не дошёл. Повторное
+    // нажатие клиента вернуло уже созданный заказ, и о нём не узнал никто —
+    // ни Poster, ни Телеграм.
+    const order = await this.withFreeNumber(() => this.prisma.$transaction(async (tx) => {
+      const cancelUntil =
+        cancelWindowMs > 0 ? new Date(Date.now() + cancelWindowMs) : null;
       const last = await tx.order.aggregate({
         where: { tenantId: tenant.id },
         _max: { number: true },
@@ -443,6 +465,14 @@ export class OrdersService {
           venueId: venue.id,
           customerId: customer.id,
           number: (last._max.number ?? 0) + 1,
+          cancelUntil,
+          // Без окна отмены отправляем сразу ниже; срок — страховка: если
+          // та отправка не состоится, заказ через минуту заберёт крон.
+          dispatchAfter: new Date(
+            cancelUntil
+              ? cancelUntil.getTime() + DISPATCH_BUFFER_MS
+              : Date.now() + DISPATCH_LEASE_MS,
+          ),
           type: dto.type,
           address: dto.address ? { ...dto.address } : undefined,
           scheduledAt: dto.scheduledAt ? new Date(dto.scheduledAt) : null,
@@ -519,18 +549,18 @@ export class OrdersService {
           data: { orderId: created.id, posterAccountId: accId },
         });
       }
+      // Фиксируем применения акций: на них держатся лимиты «первый заказ»
+      // и «раз на клиента». Ключ (акция, заказ) уникален, поэтому повтор
+      // не съедает лимит дважды.
+      await this.promotions.recordUses(
+        tenant.id,
+        created.id,
+        customer.id,
+        promo.appliedPromotions,
+        tx,
+      );
       return created;
-    });
-
-    // Фиксируем применения акций: на них держатся лимиты «первый заказ»
-    // и «раз на клиента». Ключ (акция, заказ) уникален, поэтому повтор
-    // не съедает лимит дважды.
-    await this.promotions.recordUses(
-      tenant.id,
-      order.id,
-      customer.id,
-      promo.appliedPromotions,
-    );
+    }, ORDER_TX));
 
     // Адрес запоминаем вне транзакции: справочник для следующего заказа —
     // удобство, и его сбой не должен отменять уже принятый заказ.
@@ -549,17 +579,7 @@ export class OrdersService {
     // искать и отклонять, и она о заказе просто не узнаёт. Срок кладём в
     // базу, отправляет крон — таймер в памяти умер бы вместе с
     // контейнером при деплое, и заказ не уехал бы никогда.
-    const cancelWindowMs =
-      availability.cancellation.customerWindowMinutes * 60_000;
     if (cancelWindowMs > 0) {
-      const cancelUntil = new Date(Date.now() + cancelWindowMs);
-      await this.prisma.order.update({
-        where: { id: order.id },
-        data: {
-          cancelUntil,
-          dispatchAfter: new Date(cancelUntil.getTime() + DISPATCH_BUFFER_MS),
-        },
-      });
       this.logger.log(
         order.paymentMethod === "KASPI_ONLINE"
           ? `Заказ №${order.number}: ждём оплату Kaspi, в кассу — только после неё`
@@ -568,6 +588,10 @@ export class OrdersService {
       );
     } else {
       await this.dispatchToPoster(order.id);
+      await this.prisma.order.update({
+        where: { id: order.id },
+        data: { dispatchAfter: null },
+      });
     }
 
     // «Похоже на перезаказ» проверяем не здесь, а при отправке на кухню:
@@ -770,6 +794,26 @@ export class OrdersService {
       byCustomer.set(order.customerId, list);
     }
     return byCustomer;
+  }
+
+  /**
+   * Номер заказа — «последний + 1», и два клиента, оформившие одновременно,
+   * получали один и тот же: второму база отказывала, и он видел ошибку
+   * (23 и 24.12.2026). Берём следующий номер и записываем заново.
+   */
+  private async withFreeNumber<T>(create: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await create();
+      } catch (e) {
+        const taken =
+          e instanceof Prisma.PrismaClientKnownRequestError &&
+          e.code === "P2002" &&
+          (e.meta?.target as string[] | undefined)?.includes("number");
+        if (!taken || attempt >= NUMBER_ATTEMPTS) throw e;
+        this.logger.warn(`Номер заказа занял другой клиент — берём следующий (попытка ${attempt + 1})`);
+      }
+    }
   }
 
   /**

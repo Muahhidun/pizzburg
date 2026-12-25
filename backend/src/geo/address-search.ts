@@ -64,20 +64,49 @@ const KZ_TO_RU: Record<string, string> = {
   ё: 'е',
 };
 
-/** Приводит строку к виду, в котором её можно сравнивать с запросом */
-export function normalize(value: string): string {
-  return value
+/**
+ * Память на разбор строк. Каждый поиск проходит весь справочник (~7 700
+ * домов) несколько раз, и разбор одних и тех же 300 названий занимал почти
+ * всё время: рейтинг курьеров (адреса доставок за 4 недели) останавливал
+ * сервер на 30–50 с (25.12.2026). Размер ограничен: сюда попадают и запросы
+ * клиентов.
+ */
+const MEMO_LIMIT = 50_000;
+function memo<T>(fn: (value: string) => T): (value: string) => T {
+  const seen = new Map<string, T>();
+  return (value) => {
+    let hit = seen.get(value);
+    if (hit === undefined) {
+      hit = fn(value);
+      if (seen.size >= MEMO_LIMIT) seen.clear();
+      seen.set(value, hit);
+    }
+    return hit;
+  };
+}
+
+const normalizeMemo = memo((value) =>
+  value
     .toLowerCase()
     .replace(/[әғқңөұүһіё]/g, (ch) => KZ_TO_RU[ch] ?? ch)
     .replace(/[^a-zа-я0-9]+/gi, ' ')
-    .trim();
+    .trim(),
+);
+
+/** Приводит строку к виду, в котором её можно сравнивать с запросом */
+export function normalize(value: string): string {
+  return normalizeMemo(value);
 }
 
-/** Значимые слова названия: без типа улицы и без пустых */
-export function streetTokens(street: string): string[] {
-  return normalize(street)
+const streetTokensMemo = memo((street): readonly string[] =>
+  normalize(street)
     .split(' ')
-    .filter((w) => w && !STREET_TYPES.has(w));
+    .filter((w) => w && !STREET_TYPES.has(w)),
+);
+
+/** Значимые слова названия: без типа улицы и без пустых */
+export function streetTokens(street: string): readonly string[] {
+  return streetTokensMemo(street);
 }
 
 /**
@@ -89,8 +118,9 @@ export function streetTokens(street: string): string[] {
  * а показываем самое распространённое написание.
  */
 export function streetKey(street: string): string {
-  return streetTokens(street).join(' ');
+  return streetKeyMemo(street);
 }
+const streetKeyMemo = memo((street) => streetTokens(street).join(' '));
 
 /**
  * Совпадает ли слово запроса со словом названия.
@@ -181,7 +211,7 @@ export function parseQuery(query: string): ParsedQuery {
   };
 }
 
-function streetMatches(words: string[], tokens: string[], fuzzy = false): boolean {
+function streetMatches(words: string[], tokens: readonly string[], fuzzy = false): boolean {
   return words.every((word) => tokens.some((t) => wordMatches(word, t, fuzzy)));
 }
 
@@ -191,7 +221,7 @@ function streetMatches(words: string[], tokens: string[], fuzzy = false): boolea
  * Совпадение с начала названия ценнее совпадения с середины: человек,
  * набравший «бух», ищет «Бухар Жырау», а не «улицу Мухтара Ауэзова».
  */
-function streetScore(words: string[], tokens: string[], fuzzy = false): number {
+function streetScore(words: string[], tokens: readonly string[], fuzzy = false): number {
   let score = 0;
   for (const word of words) {
     let index = tokens.findIndex((t) => wordMatches(word, t));
@@ -383,7 +413,7 @@ export function searchAddresses(
   return oneBuildingOnce([...renamed, ...direct]).slice(0, limit);
 }
 
-const compactHouse = (house: string) => normalize(house).replace(/\s+/g, '');
+const compactHouse = memo((house) => normalize(house).replace(/\s+/g, ''));
 
 /**
  * Один дом — одна строка подсказки (19.12.2026). «Московская, 67» и «улица
@@ -433,10 +463,11 @@ function addressesBy(entries: AddressEntry[], query: string, limit: number, fuzz
 
   return entries
     .map((entry) => {
+      // Сначала дом: это дёшево и отсекает почти весь справочник
+      const normalizedHouse = compactHouse(entry.house);
+      if (!normalizedHouse.startsWith(house)) return null;
       const tokens = streetTokens(entry.street);
       if (!streetMatches(words, tokens, fuzzy)) return null;
-      const normalizedHouse = normalize(entry.house).replace(/\s+/g, '');
-      if (!normalizedHouse.startsWith(house)) return null;
       return {
         entry,
         score:
@@ -460,14 +491,8 @@ export function findExact(
   house: string,
 ): AddressEntry | null {
   const s = streetKey(street);
-  const h = normalize(house).replace(/\s+/g, '');
-  return (
-    entries.find(
-      (e) =>
-        streetKey(e.street) === s &&
-        normalize(e.house).replace(/\s+/g, '') === h,
-    ) ?? null
-  );
+  const h = compactHouse(house);
+  return entries.find((e) => compactHouse(e.house) === h && streetKey(e.street) === s) ?? null;
 }
 
 /**
@@ -522,12 +547,12 @@ function findLooseOnce(
   const h = normalize(house).replace(/\s+/g, '');
   if (!h) return null;
   const found = searchAddresses(entries, `${street} ${house}`, 50).filter(
-    (e) => normalize(e.house).replace(/\s+/g, '') === h,
+    (e) => compactHouse(e.house) === h,
   );
   // «Ленина 5» — это «Машхур Жусупа, 5»: сначала дом под новым названием
   const renamed = renamedQueries(`${street} ${house}`).flatMap((q) =>
     addressesBy(entries, q, 50, false).filter(
-      (e) => !inVillage(e.street) && normalize(e.house).replace(/\s+/g, '') === h,
+      (e) => !inVillage(e.street) && compactHouse(e.house) === h,
     ),
   );
   if (renamed.length > 0 && new Set(renamed.map((e) => streetKey(e.street))).size === 1) return renamed[0];

@@ -3,11 +3,14 @@ import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { TelegramService } from '../telegram/telegram.service';
 import { AvailabilityService } from '../availability/availability.service';
+import { newOrderMessage } from './orders.service';
 
 /** Через сколько минут после отправки на планшет напоминаем кассе */
 export const ACCEPT_REMIND_CASHIER_MIN = 5;
 /** …и через сколько — руководству */
 export const ACCEPT_REMIND_OWNER_MIN = 10;
+/** Через сколько минут после оформления заказ без отправки — это сбой */
+export const NEVER_SENT_MIN = 3;
 
 /**
  * Напоминание о заказе, который долго не принимают на планшете.
@@ -129,7 +132,60 @@ export class AcceptReminderService {
       }
     }
 
+    await this.warnNeverSent(now);
     await this.resolve();
+  }
+
+  /**
+   * Заказ принят у клиента, а в кассу не отправлен и в очереди на отправку
+   * не стоит. Напоминания выше такой не видят: они считают минуты от
+   * отправки. №2394 (25.12.2026) пролежал так больше часа, и узнали о нём
+   * от клиента. Сами не отправляем: чек могли уже пробить руками.
+   */
+  private async warnNeverSent(now: Date) {
+    const lost = await this.prisma.order.findMany({
+      where: {
+        status: 'NEW',
+        acceptReminders: 0,
+        dispatchAfter: null,
+        createdAt: {
+          gt: new Date(now.getTime() - 24 * 60 * 60_000),
+          lte: new Date(now.getTime() - NEVER_SENT_MIN * 60_000),
+        },
+        dispatches: { some: { status: 'PENDING' }, none: { status: { in: ['SENT', 'FAILED'] } } },
+        // Неоплаченный Kaspi и не должен уходить в кассу
+        OR: [
+          { paymentMethod: { not: 'KASPI_ONLINE' } },
+          { paymentStatus: { in: ['PAID', 'PARTIALLY_REFUNDED'] } },
+        ],
+      },
+      include: { items: true, customer: true },
+    });
+    for (const o of lost) {
+      const claimed = await this.prisma.order.updateMany({
+        where: { id: o.id, acceptReminders: 0, status: 'NEW' },
+        data: { acceptReminders: 2 },
+      });
+      if (claimed.count === 0) continue;
+      this.logger.error(`Заказ №${o.number} не отправлен в кассу и не стоит в очереди`);
+      try {
+        await this.telegram.notifyCashier(
+          o.tenantId,
+          `🆘 <b>Заказ №${o.number} не ушёл в Poster</b>\n` +
+            'Сам он уже не отправится. Пробейте его вручную и нажмите «✍️ Пробили вручную».\n\n' +
+            newOrderMessage(o, o.items.filter((i) => !i.isUnavailable)),
+          [[{ text: '✍️ Пробили вручную — принять заказ', callback_data: `o:mn:${o.id}` }]],
+          { topic: 'orders', links: false },
+        );
+        await this.telegram.notify(
+          o.tenantId,
+          `🆘 <b>Заказ №${o.number} не ушёл в Poster</b>\nКассе написали — проверьте, что его пробили.`,
+          'alerts',
+        );
+      } catch (e) {
+        this.logger.warn(`Тревога о №${o.number} не отправлена: ${e}`);
+      }
+    }
   }
 
   /**

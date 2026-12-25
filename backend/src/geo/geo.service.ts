@@ -11,6 +11,9 @@ import {
   searchStreets,
 } from './address-search';
 
+/** Сколько найденных точек помним: с запасом на все адреса города */
+const POINTS_LIMIT = 20_000;
+
 export interface AddressSuggestion {
   /// Строка для показа в списке: «улица Абая, 38А»
   label: string;
@@ -41,6 +44,12 @@ export class GeoService {
   private cache: AddressEntry[] | null = null;
   private cacheTenant: string | null = null;
   private loading: Promise<AddressEntry[]> | null = null;
+  /**
+   * Найденные точки: одни и те же дома спрашивают доска, связки, рейтинг и
+   * список адресов. Привязаны к загруженному справочнику — правка адреса
+   * загружает новый, и старые ответы уходят вместе с прежним.
+   */
+  private points = new WeakMap<AddressEntry[], Map<string, { lat: number; lng: number } | null>>();
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -132,6 +141,22 @@ export class GeoService {
     if (!street.trim() || !house.trim()) return null;
     // «Ауэзова 47б» из чека Poster или адреса заведения — тоже находим
     const book = await this.book(tenantSlug);
+    let known = this.points.get(book);
+    if (!known) this.points.set(book, (known = new Map()));
+    const key = `${street}\n${house}`;
+    const hit = known.get(key);
+    if (hit !== undefined) return hit;
+    // Новый адрес — это доли миллисекунды или несколько, но их бывает
+    // тысяча подряд (рейтинг за 4 недели): между ними пропускаем заказы,
+    // кассу и курьеров, иначе сервер на это время замирает (25.12.2026)
+    await new Promise((r) => setImmediate(r));
+    const point = this.lookup(book, street, house);
+    if (known.size >= POINTS_LIMIT) known.clear();
+    known.set(key, point);
+    return point;
+  }
+
+  private lookup(book: AddressEntry[], street: string, house: string): { lat: number; lng: number } | null {
     let found = findLoose(book, street, house);
     // «улица Мухтара Ауэзова 32/3» + «32/3» — номер дома вписан в улицу
     if (!found) {

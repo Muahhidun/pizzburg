@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { Promotion, PromotionKind } from '@prisma/client';
+import { Prisma, Promotion, PromotionKind } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface CartItemInput {
@@ -418,9 +418,10 @@ export class PromotionsService {
     orderId: string,
     customerId: string | null,
     applied: { id: string; discount: number }[],
+    db: Prisma.TransactionClient = this.prisma,
   ) {
     if (applied.length === 0) return;
-    await this.prisma.promotionUse.createMany({
+    await db.promotionUse.createMany({
       data: applied.map((a) => ({
         tenantId,
         promotionId: a.id,

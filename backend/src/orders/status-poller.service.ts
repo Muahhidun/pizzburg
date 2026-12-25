@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { OrderStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { OrdersService } from './orders.service';
+import { DISPATCH_LEASE_MS, OrdersService } from './orders.service';
 import { ShortageService } from './shortage.service';
 import { TelegramService } from '../telegram/telegram.service';
 import { staleOrderKeyboard } from './order-keyboards';
@@ -15,8 +15,7 @@ const AUTO_CLOSE_HOURS = 3;
  * Смена агрегированного статуса проходит через OrdersService.setStatus,
  * где сохраняется статус, обрабатывается лояльность и отправляется FCM.
  */
-/** На сколько заказ «занят» отправкой; упавшую отправку повторим после */
-export const DISPATCH_LEASE_MS = 60_000;
+export { DISPATCH_LEASE_MS };
 
 @Injectable()
 export class StatusPollerService {
