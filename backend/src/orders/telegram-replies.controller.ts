@@ -212,6 +212,7 @@ export class TelegramRepliesController {
     private readonly prisma: PrismaService,
     private readonly replies: TelegramRepliesService,
     private readonly updates: TelegramUpdatesService,
+    private readonly telegram: TelegramService,
   ) {}
 
   @Post('webhook/:tenantSlug')
@@ -234,6 +235,12 @@ export class TelegramRepliesController {
     }
     unwrapTopicReply(update.message);
     try {
+      // Включили «Темы» — у группы новый id, запоминаем его сразу
+      const moved = update.message as { chat?: { id: number }; migrate_to_chat_id?: number } | undefined;
+      if (moved?.migrate_to_chat_id && moved.chat) {
+        await this.telegram.migrateChat(tenant.id, String(moved.chat.id), String(moved.migrate_to_chat_id));
+        return { ok: true };
+      }
       // Сперва другие модули (регистрация курьеров), потом ответы кассира
       if (await this.updates.dispatch(tenant.id, update as any)) return { ok: true };
       await this.replies.handle(tenant.id, update);

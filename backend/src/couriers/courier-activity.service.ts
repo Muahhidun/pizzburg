@@ -39,9 +39,6 @@ export function activityCfg(settings: unknown): ActivityCfg {
 
 const DAY = 86_400_000;
 
-/** 2026-12-27 → 27.12 */
-const dmy = (ymd: string) => `${ymd.slice(8, 10)}.${ymd.slice(5, 7)}`;
-
 export type IdleCandidate = {
   id: string;
   approvedAt: Date | null;
@@ -373,6 +370,7 @@ export class CourierActivityService implements OnModuleInit {
       chat_id: chat,
       topic: 'couriers',
       parse_mode: 'HTML',
+      disable_notification: true,
       text:
         `🔒 <b>${esc(c.fullName)}</b> в архиве, но открыл приложение курьера — видимо, хочет выйти на смену.` +
         (c.phone ? `\nТелефон: ${esc(c.phone)}` : ''),
@@ -442,7 +440,6 @@ export class CourierActivityService implements OnModuleInit {
         timeZone: timezone,
       });
       await edit(`Договорились: до ${back} звать не будем. Сможете раньше — просто запишитесь на смену в приложении.`);
-      await this.telegram.notify(tenantId, `⏸ <b>${esc(courier.fullName)}</b> сам ответил: сейчас не может, пауза до ${back}. Вызовы ему не идут.`, 'couriers', { silent: true });
       return answer();
     }
     if (data === CB.no) {
@@ -541,13 +538,6 @@ export class CourierActivityService implements OnModuleInit {
     if (days !== null) {
       await this.prisma.courier.update({ where: { id: courier.id }, data: { activityAnswer: 'PAUSE', activityAnsweredAt: now } });
     }
-    const name = esc(courier.fullName);
-    await this.telegram.notify(
-      tenantId,
-      until
-        ? `⏸ <b>${name}</b> поставил себя на паузу по ${dmy(until)} включительно — не зовём.`
-        : `▶️ <b>${name}</b> снял паузу — снова может выходить.`, 'couriers', { silent: true },
-    );
     return r;
   }
 

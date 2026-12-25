@@ -39,17 +39,30 @@ export interface AlertTask {
 
 /** Предзаказ считаем «оформленным» за час до нужного времени */
 const PREORDER_LEAD_MS = 60 * 60_000;
+const NO_COURIER_ADMIN_DELAY_MIN = 5;
+
 /**
- * Когда тревога доходит до руководства. Кассирам — сразу, а сюда — только
- * то, что они за это время не решили. «Долго в пути» и «не готов» за
- * 5 минут обычно не решаются никак, и руководство читало их все; через
- * 15 остаются настоящие задержки. Нет курьера — 5 минут: нужен человек.
+ * Через сколько минут после кассиров тревога доходит до руководства — если
+ * за это время не решилась. Кассирам — сразу, у руководства свои рамки
+ * (`admin…Min`): за первые минуты оно всё равно ничего не меняет.
  */
-const ADMIN_ALERT_DELAY_MS: Record<TaskAlert, number> = {
-  NO_COURIER: 5 * 60_000,
-  NOT_READY: 15 * 60_000,
-  ON_WAY: 15 * 60_000,
-};
+export function adminDelayMin(
+  alert: TaskAlert,
+  task: { batchSeq?: number | null; order: { scheduledAt: Date | null } },
+  cfg: CourierSettings,
+): number {
+  const gap =
+    alert === 'NO_COURIER'
+      ? NO_COURIER_ADMIN_DELAY_MIN
+      : alert === 'ON_WAY'
+        ? isFollowing(task)
+          ? cfg.adminOnWaySecondMin - cfg.alertOnWaySecondMin
+          : cfg.adminOnWayMin - cfg.alertOnWayMin
+        : task.order.scheduledAt
+          ? cfg.alertNotReadyPreorderMin - cfg.adminNotReadyPreorderMin
+          : cfg.adminNotReadyMin - cfg.alertNotReadyMin;
+  return Math.max(0, gap);
+}
 
 export function orderClockStart(order: { createdAt: Date; scheduledAt: Date | null }): Date {
   if (!order.scheduledAt) return order.createdAt;
@@ -236,7 +249,7 @@ export class CourierAlertsService {
           if (
             meta?.adminPending &&
             !meta.resolvedAt &&
-            now.getTime() - already.at.getTime() >= ADMIN_ALERT_DELAY_MS[alert] &&
+            now.getTime() - already.at.getTime() >= adminDelayMin(alert, t, cfg) * 60_000 &&
             await this.updateAlertMeta(already.id, meta, { ...meta, adminPending: false })
           ) {
             if (alert === 'NO_COURIER') {
@@ -445,6 +458,7 @@ export class CourierAlertsService {
         include: {
           order: { select: { number: true, createdAt: true, scheduledAt: true } },
           courier: { select: { fullName: true } },
+          tenant: { select: { settings: true } },
         },
       });
       const legs: BatchLeg[] = tasks.map((t) => {
@@ -460,7 +474,7 @@ export class CourierAlertsService {
           failedReason: t.failedReason,
         };
       });
-      const text = batchReportText(legs, tasks.find((t) => t.courier)?.courier?.fullName ?? null);
+      const text = batchReportText(legs, tasks.find((t) => t.courier)?.courier?.fullName ?? null, courierSettings(tasks[0]?.tenant?.settings).batchReportMin);
       if (!text) return;
       const first = [...tasks].sort((a, b) => (a.batchSeq ?? 0) - (b.batchSeq ?? 0))[0];
       const already = await this.prisma.deliveryTaskEvent.findFirst({
@@ -472,7 +486,7 @@ export class CourierAlertsService {
         data: { tenantId: first.tenantId, taskId: first.id, type: 'BATCH_REPORT', actor: 'SYSTEM' },
       });
       await Promise.all([
-        this.telegram.notify(first.tenantId, text, 'alerts', { silent: true }),
+        this.telegram.notify(first.tenantId, text, 'alerts'),
         this.telegram.notifyCashier(first.tenantId, text, undefined, { topic: 'alerts' }),
       ]);
     } catch (e) {
@@ -712,9 +726,13 @@ export type BatchLeg = {
 
 /**
  * Отчёт после закрытия связки: хотя бы один этап занял 0 минут либо
- * вся поездка — больше 30 минут. Сравниваем те же минуты, что в сообщении.
+ * вся поездка — дольше `batchReportMin`. Сравниваем те же минуты, что в сообщении.
  */
-export function batchReportText(legs: BatchLeg[], courierName: string | null): string | null {
+export function batchReportText(
+  legs: BatchLeg[],
+  courierName: string | null,
+  maxTripMin = COURIER_DEFAULTS.batchReportMin,
+): string | null {
   if (legs.length < 2) return null;
   if (legs.some((l) => ['NEW', 'READY', 'ASSIGNED', 'PICKED_UP'].includes(l.status))) return null;
   const sorted = [...legs].sort(
@@ -748,7 +766,7 @@ export function batchReportText(legs: BatchLeg[], courierName: string | null): s
     .filter((d): d is Date => !!d)
     .sort((a, b) => b.getTime() - a.getTime())[0];
   const tripMinutes = picked && lastDone ? minutes(picked, lastDone) : null;
-  if (!hasZeroLeg && (tripMinutes === null || tripMinutes <= 30)) return null;
+  if (!hasZeroLeg && (tripMinutes === null || tripMinutes <= maxTripMin)) return null;
   const who = courierName ? ` · ${esc(shortName(courierName))}` : '';
   return (
     `🚗 <b>Связка ${sorted.map((l) => `№${l.number}`).join(' + ')}</b>${who}\n` +

@@ -7,7 +7,8 @@ import { esc, TelegramService } from '../telegram/telegram.service';
 import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
 import { TgCallbackQuery, TgMessage, TgUpdate, tgUserLabel } from '../telegram/telegram.types';
 import { AssignmentService } from './assignment.service';
-import { courierSettings } from './courier-settings';
+import { COURIER_DEFAULTS, courierSettings } from './courier-settings';
+import { gradeText } from './delivery-grade';
 import { CourierGuaranteeService } from './courier-guarantee';
 import { shortName } from './names';
 import { cashStates } from './courier-history';
@@ -1471,7 +1472,7 @@ export class CourierCashService implements OnModuleInit {
             .join('\n') +
           '\n\nПримите наличные и рассчитайтесь: «Касса» → «Курьеры».';
         await this.telegram.notifyCashier(t.id, text, undefined, { topic: 'money', links: false });
-        await this.telegram.notify(t.id, text, 'money', { silent: true });
+        await this.telegram.notify(t.id, text, 'money');
       }
     } catch (e) {
       this.logger.error(`Утренняя проверка долгов: ${e instanceof Error ? e.message : String(e)}`);
@@ -1653,7 +1654,7 @@ export class CourierCashService implements OnModuleInit {
     ]);
     if (unpaid || unresolved || pendingCash) return;
 
-    const report = await this.dailyReport(tenantId, since, end, shiftIds, date);
+    const report = await this.dailyReport(tenantId, since, end, shiftIds, date, cfg.deliveryTargetMin);
     if (!report) return;
     for (const chatId of remaining) {
       await this.prisma.$transaction(async (tx) => {
@@ -1865,7 +1866,7 @@ export class CourierCashService implements OnModuleInit {
             ].filter(Boolean).join(', '),
           )
           .join('\n');
-      await this.telegram.notify(tenantId, text, 'money', { silent: !report.some((r) => r.disputed) });
+      await this.telegram.notify(tenantId, text, 'money');
     }
     if (stillOpen.size) this.logger.warn(`Конец дня: смен с заказом на руках ${stillOpen.size} — не закрыты`);
     return report;
@@ -1906,7 +1907,14 @@ export class CourierCashService implements OnModuleInit {
     });
   }
 
-  async dailyReport(tenantId: string, since: Date, end: Date, shiftIds: string[], date: string) {
+  async dailyReport(
+    tenantId: string,
+    since: Date,
+    end: Date,
+    shiftIds: string[],
+    date: string,
+    targetMin = COURIER_DEFAULTS.deliveryTargetMin,
+  ) {
     const during = { gte: since, lt: end };
     const [couriers, tasks, payouts, settlements, taxis] = await Promise.all([
       this.prisma.courier.findMany({
@@ -1922,9 +1930,9 @@ export class CourierCashService implements OnModuleInit {
           status: { in: ['DELIVERED', 'FAILED'] },
         },
         select: {
-          kind: true, status: true, courierId: true, pickedUpAt: true, deliveredAt: true,
+          kind: true, status: true, courierId: true, readyAt: true, pickedUpAt: true, deliveredAt: true,
           pickupMethod: true, handoffMethod: true,
-          order: { select: { createdAt: true, scheduledAt: true } },
+          order: { select: { number: true, createdAt: true, scheduledAt: true } },
         },
       }),
       this.prisma.courierPayoutLine.findMany({
@@ -1972,12 +1980,10 @@ export class CourierCashService implements OnModuleInit {
     // Без «по скольким заказам» (Дом, 18.12.2026): только как прошёл день.
     // Предзаказы не считаем — у них своё время. Где «Доставлен» нажала
     // раздача, а не курьер, момента вручения нет — такие тоже не считаем.
-    const timing = (label: string, times: number[], unit: [string, string], overHour = false) => {
+    const timing = (label: string, times: number[], unit: [string, string]) => {
       if (times.length === 0) return '';
-      const late = overHour ? times.filter((t) => t > 60 * 60_000).length : 0;
       return `\n${label}: в среднем ${minutes(times.reduce((a, b) => a + b, 0) / times.length)} мин, ` +
-        `${unit[0]} ${minutes(Math.min(...times))} мин, ${unit[1]} ${minutes(Math.max(...times))} мин` +
-        (late ? ` · дольше часа — ${late} ${plural(late, 'заказ', 'заказа', 'заказов')}` : '');
+        `${unit[0]} ${minutes(Math.min(...times))} мин, ${unit[1]} ${minutes(Math.max(...times))} мин`;
     };
     const timedDeliveries = withTiming.filter((t) => t.kind === 'DELIVERY');
     const roadTiming = timing('🚗 В дороге (от «Забрал» до «Доставлен»)',
@@ -1985,10 +1991,20 @@ export class CourierCashService implements OnModuleInit {
       ['самая быстрая', 'самая долгая']);
     // Для всего заказа неважно, кто нажал «Забрал», важен момент вручения
     const handedByCourier = delivered.filter((t) => t.handoffMethod !== 'DISPATCH' && t.deliveredAt);
+    const whole = handedByCourier.filter((t) => t.order && !t.order.scheduledAt && t.order.createdAt <= t.deliveredAt!);
     const orderTiming = timing('⏱ Весь заказ (от оформления до вручения)',
-      handedByCourier.filter((t) => t.order && !t.order.scheduledAt && t.order.createdAt <= t.deliveredAt!)
-        .map((t) => t.deliveredAt!.getTime() - t.order!.createdAt.getTime()),
-      ['самый быстрый', 'самый долгий'], true);
+      whole.map((t) => t.deliveredAt!.getTime() - t.order!.createdAt.getTime()),
+      ['самый быстрый', 'самый долгий']);
+    const grade = gradeText(
+      whole.map((t) => ({
+        number: t.order!.number,
+        createdAt: t.order!.createdAt,
+        readyAt: t.readyAt,
+        pickedUpAt: t.pickedUpAt,
+        deliveredAt: t.deliveredAt!,
+      })),
+      targetMin,
+    );
     const earned = payouts.reduce((sum, p) => sum + p.amount, 0);
     const due = payouts.filter((p) => !p.settledAt).reduce((sum, p) => sum + p.amount, 0);
     const paid = settlements.reduce((sum, s) => sum + s.venuePays, 0);
@@ -2002,7 +2018,7 @@ export class CourierCashService implements OnModuleInit {
       `${guaranteed ? ` · из них доплата по гарантии ${tenge(guaranteed)}` : ''}` +
       `${due ? ` · осталось выплатить ${tenge(due)}` : ''}${offset ? ` · зачтено ${tenge(offset)}` : ''}` +
       deliverySpendText(earned, delivered.length + extras.length, taxis) +
-      `${roadTiming}${orderTiming}`;
+      `${roadTiming}${orderTiming}${grade}`;
   }
 
   // ─── Вспомогательное ───────────────────────────────────────────
@@ -2037,12 +2053,4 @@ export function cardCheckText(courierName: string, number: string, total: number
     `💳 <b>${esc(shortName(courierName))}: №${esc(number)} — оплата картой${total != null ? ` ${tenge(total)}` : ''}</b>\n` +
     'Курьер вернулся. Проверьте на терминале, что оплата прошла.'
   );
-}
-
-function plural(n: number, one: string, few: string, many: string) {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return one;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
-  return many;
 }

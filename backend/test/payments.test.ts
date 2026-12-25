@@ -449,5 +449,6 @@ test("возврат кассира: клиенту пуш, в группу — 
   );
   await service.processRefund("rf1");
   assert.match(pushes[0], /1200 ₸ вернулись на Kaspi/);
-  assert.match(telegram[0], /Деньги вернули: 1200 ₸ по заказу №42/);
+  // Руководству прошедший возврат — в вечерней сводке, отдельно не пишем
+  assert.deepEqual(telegram, []);
 });

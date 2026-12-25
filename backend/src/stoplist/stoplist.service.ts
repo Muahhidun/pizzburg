@@ -125,7 +125,7 @@ export class StopListService {
         `⛔️ <b>Стоп-лист</b>\n«${label}» снята с продажи до ` +
           `${await this.localLabel(tenantId, until)}` +
           (note ? `\nПричина: ${note}` : '') +
-          (actorName ? `\nСотрудник: ${actorName}` : ''), 'menu', { silent: true },
+          (actorName ? `\nСотрудник: ${actorName}` : ''), 'menu',
       );
       return { name: label, until };
     }
@@ -156,7 +156,7 @@ export class StopListService {
         `⛔️ <b>Стоп-лист: целая категория</b>\n«${category.name}» снята с продажи до ` +
           `${await this.localLabel(tenantId, until)}` +
           (note ? `\nПричина: ${note}` : '') +
-          (actorName ? `\nСотрудник: ${actorName}` : ''), 'menu', { silent: true },
+          (actorName ? `\nСотрудник: ${actorName}` : ''), 'menu',
       );
       return { name: category.name, until };
     }

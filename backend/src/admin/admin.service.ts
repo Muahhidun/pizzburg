@@ -156,6 +156,12 @@ export class AdminService {
     private readonly wdrink?: WdrinkClient,
   ) {}
 
+  /** Заведение и его часовой пояс — для сообщений по расписанию */
+  async tenantClock() {
+    const t = await this.tenant();
+    return { id: t.id, timezone: this.availability.localTime(t.settings).timezone };
+  }
+
   private async tenant(slug = 'pizzburg') {
     const t = await this.prisma.tenant.findUnique({ where: { slug } });
     if (!t) throw new NotFoundException('Unknown tenant');

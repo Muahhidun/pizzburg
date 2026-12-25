@@ -8,6 +8,8 @@ import { localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { addDaysYmd } from './forecast';
 import { distanceKm, Point } from './batching';
 import { shortName } from './names';
+import { courierSettings } from './courier-settings';
+import { slowCouriers, slowText, Trip } from './slow-trips';
 import { buildNorm, indexText, rankSpeed, SpeedRow, SpeedTrip } from './speed-rating';
 import { orderOf } from './task-order';
 
@@ -149,6 +151,107 @@ export class CourierRatingService {
     return { minTrips: MIN_TRIPS, minDays: MIN_DAYS, current: view(current), last: view(last) };
   }
 
+  /**
+   * Кто часто возит долго и кто закрывал заказы без проверки места — для
+   * недельного сообщения руководству (Дом, 25.12.2026). Одиночные, связки
+   * целиком и дорога назад; ожидание клиента после «Я на месте» вычитаем.
+   */
+  async slowReport(tenantId: string, offset = 0, now = new Date()): Promise<string> {
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true, settings: true } });
+    const timezone = ((tenant?.settings as any)?.timezone as string) ?? DEFAULT_TIMEZONE;
+    const slug = tenant?.slug ?? '';
+    const cfg = courierSettings(tenant?.settings);
+    const week = this.week(now, timezone, offset);
+    const norm = buildNorm(
+      await this.trips(tenantId, slug, new Date(week.to.getTime() - NORM_DAYS * 86_400_000), week.to, timezone),
+    );
+    const [tasks, events] = await Promise.all([
+      this.prisma.deliveryTask.findMany({
+        where: {
+          tenantId,
+          kind: 'DELIVERY',
+          status: 'DELIVERED',
+          courierId: { not: null },
+          pickedUpAt: { not: null },
+          deliveredAt: { gte: week.from, lt: week.to },
+        },
+        select: {
+          id: true, courierId: true, shiftId: true, venueId: true, batchId: true, pickedUpAt: true, deliveredAt: true,
+          pickupMethod: true, handoffMethod: true, flags: true, external: true,
+          order: { select: { number: true, address: true } },
+          venue: { select: { address: true, lat: true, lng: true } },
+        },
+        orderBy: { deliveredAt: 'asc' },
+      }),
+      this.prisma.deliveryTaskEvent.findMany({
+        where: { tenantId, type: { in: ['ARRIVED', 'CHECK_IN'] }, at: { gte: week.from, lt: week.to } },
+        select: { type: true, taskId: true, shiftId: true, at: true },
+        orderBy: { at: 'asc' },
+      }),
+    ]);
+    const min = (a: Date, b: Date) => (b.getTime() - a.getTime()) / 60_000;
+    const arrived = new Map<string, Date>();
+    for (const e of events) if (e.type === 'ARRIVED' && e.taskId && !arrived.has(e.taskId)) arrived.set(e.taskId, e.at);
+    const waited = (t: (typeof tasks)[number]) => {
+      const at = arrived.get(t.id);
+      return at ? Math.max(0, min(at, t.deliveredAt!)) : 0;
+    };
+    // Отметки раздачи и «Не получается отметить» — время не курьера
+    const honest = (t: (typeof tasks)[number]) =>
+      ['SCAN', 'MANUAL'].includes(String(t.pickupMethod)) && t.handoffMethod !== 'DISPATCH' && !t.flags.includes('UNVERIFIED_HANDOFF');
+
+    const venues = new Map<string, Point | null>();
+    const groups = new Map<string, typeof tasks>();
+    for (const t of tasks) {
+      if (!venues.has(t.venueId)) venues.set(t.venueId, await this.assignment.venuePoint(slug, t.venue));
+      const key = t.batchId ?? t.id;
+      groups.set(key, [...(groups.get(key) ?? []), t]);
+    }
+    const trips: Trip[] = [];
+    for (const legs of groups.values()) {
+      const last = legs[legs.length - 1];
+      const venue = venues.get(last.venueId);
+      if (!venue || legs.length > 2 || !legs.every(honest)) continue;
+      const points = await Promise.all(legs.map((t) => this.assignment.pointOf(slug, orderOf(t).address)));
+      if (points.some((p) => !p)) continue;
+      const pickedUp = new Date(Math.min(...legs.map((t) => t.pickedUpAt!.getTime())));
+      const minutes = min(pickedUp, last.deliveredAt!) - legs.reduce((s, t) => s + waited(t), 0);
+      const expected =
+        norm(distanceKm(venue, points[0]!)) +
+        // Второй адрес: переезд и остановка — те же оценки, что при сборе связки
+        (points[1] ? distanceKm(points[0]!, points[1]) * cfg.driveMinPerKm + cfg.stopMin : 0);
+      // Сутки «в пути» — забытая отметка, а не поездка
+      if (minutes < 2 || minutes > 120) continue;
+      trips.push({ courierId: last.courierId!, kind: legs.length === 2 ? 'PAIR' : 'ONE', minutes, expected });
+
+      const back = events.find((e) => e.type === 'CHECK_IN' && e.shiftId === last.shiftId && e.at > last.deliveredAt!);
+      const nextPickup = tasks.find((t) => t.shiftId === last.shiftId && t.pickedUpAt! > last.deliveredAt!);
+      if (!last.shiftId || !back || (nextPickup && nextPickup.pickedUpAt! < back.at)) continue;
+      const home = min(last.deliveredAt!, back.at);
+      if (home <= 120) {
+        trips.push({ courierId: last.courierId!, kind: 'RETURN', minutes: home, expected: norm(distanceKm(venue, points[points.length - 1]!)) });
+      }
+    }
+
+    const unverified = new Map<string, number>();
+    for (const t of tasks) {
+      if (t.flags.includes('UNVERIFIED_HANDOFF')) unverified.set(t.courierId!, (unverified.get(t.courierId!) ?? 0) + 1);
+    }
+    const couriers = await this.prisma.courier.findMany({
+      where: { id: { in: [...new Set(tasks.map((t) => t.courierId!))] } },
+      select: { id: true, fullName: true },
+    });
+    const names = new Map(couriers.map((c) => [c.id, shortName(c.fullName)]));
+    const name = (id: string) => names.get(id) ?? 'Курьер';
+    return (
+      slowText(slowCouriers(trips), name) +
+      (unverified.size
+        ? '\n\n📍 <b>«Доставлен» без проверки места</b>\n' +
+          [...unverified].sort((a, b) => b[1] - a[1]).map(([id, n]) => `• ${esc(name(id))} — ${n}`).join('\n')
+        : '')
+    );
+  }
+
   /** Понедельник 10:00 по Экибастузу — итог прошлой недели */
   @Cron('0 0 5 * * 1', { timeZone: 'UTC' })
   async weeklyResults(now = new Date()) {
@@ -156,6 +259,11 @@ export class CourierRatingService {
     for (const { tenantId } of tenants) {
       try {
         const r = await this.rating(tenantId, -1, now);
+        if (r.rows.length) {
+          await this.slowReport(tenantId, -1, now)
+            .then((text) => this.telegram.notify(tenantId, `📋 <b>Курьеры за неделю · ${r.week.label}</b>\n\n${text}`, 'reports'))
+            .catch((e) => this.logger.warn(`Отчёт «кто возит долго» не ушёл: ${e instanceof Error ? e.message : e}`));
+        }
         const ranked = r.rows.filter((x) => x.place !== null);
         if (ranked.length === 0) continue;
         const top = ranked

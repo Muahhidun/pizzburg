@@ -81,12 +81,6 @@ export function pickTopicIcons(stickers: { emoji?: string; custom_emoji_id?: str
 /** Тема удалена или закрыта — отправить в «General», чем потерять */
 const THREAD_GONE = /thread not found|TOPIC_DELETED|TOPIC_CLOSED|topic.*(closed|deleted)/i;
 
-/**
- * Разделы, которые в группе руководства всегда без звука: отчёты читают,
- * когда удобно, действия они не требуют (DECISIONS §12.11).
- */
-const QUIET_TOPICS: TgTopic[] = ['reports'];
-
 const API = 'https://api.telegram.org';
 
 @Injectable()
@@ -95,13 +89,14 @@ export class TelegramService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  private async settings(tenantId: string): Promise<TelegramSettings> {
+  private async settings(tenantId: string): Promise<TelegramSettings & { tenantId: string }> {
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { settings: true },
     });
     const raw = ((tenant?.settings as Record<string, any>) ?? {}).telegram ?? {};
     return {
+      tenantId,
       enabled: raw.enabled === true,
       botToken: String(raw.botToken ?? ''),
       chatId: String(raw.chatId ?? ''),
@@ -226,8 +221,8 @@ export class TelegramService {
    * Сообщение руководству. Ошибку не поднимаем: стоп-лист должен
    * поставиться, даже если телеграм лежит.
    *
-   * `silent` — без звука. Со звуком только то, где руководству надо
-   * вмешаться сейчас; факты и ход дела приходят молча (DECISIONS §12.11).
+   * `silent` — без звука: полезно знать, но делать ничего не надо
+   * (DECISIONS §12.11).
    */
   async notify(
     tenantId: string,
@@ -237,10 +232,9 @@ export class TelegramService {
   ): Promise<{ sent: boolean; chatId?: string; messageId?: number }> {
     const s = await this.settings(tenantId);
     if (!s.enabled || !s.botToken || !s.chatId) return { sent: false };
-    const silent = opts.silent ?? (!!topic && QUIET_TOPICS.includes(topic));
     const { error, messageId } = await this.deliver(s, await this.linkOrders(tenantId, text), {
       ...(topic ? { topic } : {}),
-      ...(silent ? { disable_notification: true } : {}),
+      ...(opts.silent ? { disable_notification: true } : {}),
     });
     if (error) {
       this.logger.warn(`Телеграм не принял сообщение: ${error}`);
@@ -309,11 +303,19 @@ export class TelegramService {
    * `topic` в запросе → `message_thread_id` темы этого чата. Тема пропала
    * (удалили, закрыли) — повторяем без неё: сообщение уйдёт в «General».
    */
-  private async routed(s: TelegramSettings, method: string, payload: Record<string, unknown>) {
+  private async routed(
+    s: TelegramSettings & { tenantId: string },
+    method: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ error: string | null; result?: any }> {
     const { topic, ...rest } = payload as Record<string, unknown> & { topic?: TgTopic };
     const thread = topic ? s.topics[String(rest.chat_id)]?.[topic] : undefined;
-    if (!thread) return this.request(s.botToken, method, rest);
-    const first = await this.request(s.botToken, method, { ...rest, message_thread_id: thread });
+    const first = await this.request(s.botToken, method, thread ? { ...rest, message_thread_id: thread } : rest);
+    if (first.migratedTo) {
+      await this.migrateChat(s.tenantId, String(rest.chat_id), first.migratedTo);
+      return this.request(s.botToken, method, { ...rest, chat_id: first.migratedTo });
+    }
+    if (!thread) return first;
     if (first.error && THREAD_GONE.test(first.error)) {
       this.logger.warn(`Тема «${topic}» в чате ${rest.chat_id} недоступна (${first.error}) — шлём в General`);
       return this.request(s.botToken, method, rest);
@@ -322,13 +324,36 @@ export class TelegramService {
   }
 
   /**
+   * Группа стала супергруппой (включили «Темы») — Телеграм меняет ей id.
+   * Без замены в настройках бот писал бы в старую, и группа молча
+   * перестала бы получать сообщения. Зовут вебхук и ошибка отправки.
+   */
+  async migrateChat(tenantId: string, from: string, to: string) {
+    const s = await this.settings(tenantId);
+    if (!from || !to || from === to || (s.chatId !== from && s.cashierChatId !== from)) return false;
+    const { [from]: _old, ...topics } = s.topics;
+    await this.saveSettings(tenantId, {
+      topics,
+      ...(s.chatId === from ? { chatId: to } : {}),
+      ...(s.cashierChatId === from ? { cashierChatId: to } : {}),
+    });
+    this.logger.log(`Группа Телеграма стала супергруппой: ${from} → ${to}`);
+    return true;
+  }
+
+  /**
    * Создать темы в группах (Дом, 13.12.2026). В группе должны быть включены
    * «Темы», бот — админ с правом «Управление темами». Уже созданные не
    * трогаем; `force` — создать заново (если темы удалили руками).
    */
   async setupTopics(tenantId: string, force = false) {
-    const s = await this.settings(tenantId);
+    let s = await this.settings(tenantId);
     if (!s.botToken) throw new BadRequestException('Не задан токен бота');
+    // Включение «Тем» могло сменить id группы, а мы об этом ещё не узнали
+    for (const id of new Set([s.cashierChatId, s.chatId].filter(Boolean))) {
+      const { migratedTo } = await this.request(s.botToken, 'getChat', { chat_id: id });
+      if (migratedTo && (await this.migrateChat(tenantId, id, migratedTo))) s = await this.settings(tenantId);
+    }
     const chats = [
       { chatId: s.cashierChatId, label: 'Группа кассы', pick: (t: (typeof TOPICS)[number]) => t.cashier },
       { chatId: s.chatId, label: 'Группа руководства', pick: (t: (typeof TOPICS)[number]) => t.admin },
@@ -495,7 +520,7 @@ export class TelegramService {
   }
 
   private async deliver(
-    s: TelegramSettings,
+    s: TelegramSettings & { tenantId: string },
     text: string,
     extra?: Record<string, unknown>,
   ): Promise<{ error: string | null; messageId?: number }> {
@@ -521,7 +546,7 @@ export class TelegramService {
     token: string,
     method: string,
     payload: Record<string, unknown>,
-  ): Promise<{ error: string | null; result?: any }> {
+  ): Promise<{ error: string | null; result?: any; migratedTo?: string }> {
     let last = '';
     let retryAfterSec: number | undefined;
     for (let attempt = 0; attempt < this.retryDelaysMs.length + 1; attempt++) {
@@ -536,11 +561,13 @@ export class TelegramService {
           ok: boolean;
           description?: string;
           result?: unknown;
-          parameters?: { retry_after?: number };
+          parameters?: { retry_after?: number; migrate_to_chat_id?: number };
         };
         if (json.ok) return { error: null, result: json.result };
         last = json.description ?? `HTTP ${res.status}`;
         retryAfterSec = json.parameters?.retry_after;
+        const migrated = json.parameters?.migrate_to_chat_id;
+        if (migrated) return { error: last, migratedTo: String(migrated) };
         if (res.status !== 429 && res.status < 500) return { error: last };
       } catch (e) {
         last = e instanceof Error ? e.message : String(e);

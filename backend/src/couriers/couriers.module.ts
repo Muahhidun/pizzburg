@@ -1,6 +1,5 @@
 import { CourierActivityService } from './courier-activity.service';
 import { CourierGuaranteeService } from './courier-guarantee';
-import { DepartmentDelayService } from './department-delay';
 import { Module } from '@nestjs/common';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PosterModule } from '../poster/poster.module';
@@ -55,7 +54,6 @@ import { CourierRatingService } from './courier-rating.service';
     CourierRegistrationService,
     DispatchBoardService,
     DispatchDeviceGuard,
-    DepartmentDelayService,
     CourierGuaranteeService,
   ],
   exports: [

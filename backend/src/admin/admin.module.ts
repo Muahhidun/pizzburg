@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
+import { MissingCoordsReminderService } from './missing-coords-reminder.service';
 import { AdminGuard } from './admin.guard';
 import { PosterModule } from '../poster/poster.module';
 import { StorageModule } from '../storage/storage.module';
@@ -45,6 +46,6 @@ import {
     AdminCouriersController,
     AdminScheduleController,
   ],
-  providers: [AdminService, AdminGuard, AdminAuthService, AdminAuditService],
+  providers: [AdminService, AdminGuard, AdminAuthService, AdminAuditService, MissingCoordsReminderService],
 })
 export class AdminModule {}

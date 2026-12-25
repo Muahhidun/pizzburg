@@ -77,7 +77,7 @@ test('счёт в минусе: заказы после сдачи всё рав
   assert.deepEqual(stillOnHand([o('a', 4000, true, 'CONFIRMED'), o('b', 3000, true, 'PENDING')], -4000).map((x) => x.taskId), ['b']);
 });
 
-test('пауза самим курьером: на смене нельзя, иначе — пауза и строка админам', async () => {
+test('пауза самим курьером: на смене нельзя, иначе — пауза; админам не пишем', async () => {
   const { CourierActivityService } = await import('../src/couriers/courier-activity.service');
   const notes: string[] = [];
   const paused: any[] = [];
@@ -95,8 +95,7 @@ test('пауза самим курьером: на смене нельзя, ин
   open = 0;
   await svc.selfPause('t', courier, 30, now);
   assert.equal(paused[0][2], '2027-01-11');
-  assert.match(notes[0], /поставил себя на паузу по 11\.01 включительно/);
   await svc.selfPause('t', courier, null, now);
   assert.equal(paused[1][2], null);
-  assert.match(notes[1], /снял паузу/);
+  assert.deepEqual(notes, []);
 });

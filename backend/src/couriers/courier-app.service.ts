@@ -679,8 +679,8 @@ export class CourierAppService implements OnModuleInit {
    * только у адреса клиента: геолокация в пределах `arrivedRadiusM` или уже
    * проверенное «Я на месте». У адреса без координат проверить нечем —
    * засчитываем. Если GPS не работает или клиент встретил не у дома —
-   * `unverified`: заказ закрывается, админам уходит уведомление, поездка
-   * не идёт в рейтинг скорости.
+   * `unverified`: заказ закрывается, поездка не идёт в рейтинг скорости, а
+   * сколько таких у курьера — в недельном отчёте админам.
    */
   async delivered(
     actor: CourierActorValue,
@@ -792,46 +792,12 @@ export class CourierAppService implements OnModuleInit {
     await this.afterTrip(actor, task.shiftId, now);
     await this.event(actor, taskId, 'DELIVERED', {
       ...(lat != null ? { lat, lng } : {}),
-      ...(unverified ? { unverified: true, distanceM } : {}),
+      ...(unverified ? { unverified: true, distanceM, atVenue } : {}),
     });
-    if (unverified) await this.reportUnverified(actor, task, now, distanceM, lat != null, atVenue);
     await this.warnBatchOrder(actor, task, now, cfg.batchOrderWarnMin);
     await this.notices?.closed(taskId);
     await this.alerts?.batchDone(task.batchId);
     return this.me(actor);
-  }
-
-  /** «Не получается отметить» — админам, чтобы разобрались */
-  private async reportUnverified(
-    actor: CourierActorValue,
-    task: { id: string; pickedUpAt: Date | null; order?: { number: number } | null; external?: unknown },
-    now: Date,
-    distanceM: number | null,
-    hadGeo: boolean,
-    atVenue: boolean,
-  ) {
-    try {
-      const chat = await this.telegram.adminChatId(actor.tenantId);
-      if (!chat) return;
-      const { error } = await this.telegram.call(actor.tenantId, 'sendMessage', {
-        chat_id: chat,
-        topic: 'alerts',
-        parse_mode: 'HTML',
-        // Разбор после смены, а не срочное дело — без звука
-        disable_notification: true,
-        text: unverifiedText({
-          number: orderOf(task).number,
-          courier: actor.courier.fullName,
-          minutes: task.pickedUpAt ? Math.round((now.getTime() - task.pickedUpAt.getTime()) / 60_000) : null,
-          distanceM,
-          hadGeo,
-          atVenue,
-        }),
-      });
-      if (error) this.logger.warn(`Уведомление о «Доставлен» без проверки не ушло: ${error}`);
-    } catch (e) {
-      this.logger.warn(`«Доставлен» без проверки: ${e instanceof Error ? e.message : String(e)}`);
-    }
   }
 
   /**
@@ -1592,29 +1558,6 @@ export function deliverWaitMin(pickedUpAt: Date | null, now: Date, afterMin: num
   if (!pickedUpAt || afterMin <= 0) return 0;
   const left = afterMin * 60_000 - (now.getTime() - pickedUpAt.getTime());
   return left > 0 ? Math.ceil(left / 60_000) : 0;
-}
-
-export function unverifiedText(p: {
-  number: string | number;
-  courier: string;
-  minutes: number | null;
-  distanceM: number | null;
-  hadGeo: boolean;
-  atVenue?: boolean;
-}): string {
-  const where = !p.hadGeo
-    ? 'геолокации нет'
-    : p.atVenue
-      ? 'отметил уже у раздачи — похоже, забыл отметить у клиента'
-      : p.distanceM == null
-        ? 'у адреса нет точки на карте'
-        : `был в ${p.distanceM} м от адреса`;
-  return (
-    `⚠️ <b>№${p.number}: «Доставлен» без проверки места</b>\n` +
-    `Курьер ${esc(p.courier)} нажал «Не получается отметить»` +
-    (p.minutes != null ? ` через ${p.minutes} мин после «Забрал»` : '') +
-    `, ${where}.\nПроверьте, получил ли клиент заказ.`
-  );
 }
 
 /** Сколько минут между «Доставлен» первого и второго, если это подозрительно быстро */

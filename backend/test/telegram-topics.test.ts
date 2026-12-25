@@ -45,14 +45,28 @@ test('сообщение с разделом уходит в свою тему, 
   );
 });
 
-test('руководству со звуком — только срочное: отчёты и помеченное silent приходят молча', async () => {
+test('silent — без звука, остальное со звуком', async () => {
   const w = world({});
   await w.service.notify('t', 'Заказ не принят', 'alerts');
-  await w.service.notify('t', 'Позиция закончилась', 'alerts', { silent: true });
+  await w.service.notify('t', 'График собран', 'couriers', { silent: true });
   await w.service.notify('t', 'Итог дня', 'reports');
-  await w.service.notify('t', 'Важный отчёт', 'reports', { silent: false });
-  await w.service.notify('t', 'Без раздела');
-  assert.deepEqual(w.calls.map((c) => c.body.disable_notification ?? false), [false, true, true, false, false]);
+  assert.deepEqual(w.calls.map((c) => c.body.disable_notification ?? false), [false, true, false]);
+});
+
+test('включили «Темы» — у группы новый id: сообщение доходит, настройки меняются', async () => {
+  const w = world({ '-100CASH': { alerts: 9 } }, (_m, body) =>
+    body.chat_id === '-100OWNER'
+      ? { ok: false, description: 'Bad Request: group chat was upgraded to a supergroup chat', parameters: { migrate_to_chat_id: -200777 } }
+      : { ok: true, result: { message_id: 5 } },
+  );
+  assert.equal((await w.service.notify('t', 'Заказ не принят', 'alerts')).sent, true);
+  assert.deepEqual(w.calls.map((c) => c.body.chat_id), ['-100OWNER', '-200777']);
+  assert.equal(w.settings.telegram.chatId, '-200777');
+  assert.equal(w.settings.telegram.cashierChatId, '-100CASH');
+  assert.deepEqual(w.settings.telegram.topics, { '-100CASH': { alerts: 9 } });
+  await w.service.notify('t', 'Ещё одно', 'alerts');
+  assert.equal(w.calls.at(-1)!.body.chat_id, '-200777');
+  assert.equal(await w.service.migrateChat('t', '-1чужая', '-2'), false);
 });
 
 test('тему удалили — сообщение не теряется, уходит в общий чат', async () => {

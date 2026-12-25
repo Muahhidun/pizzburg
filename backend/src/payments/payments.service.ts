@@ -493,18 +493,13 @@ export class PaymentsService {
                 },
           { type: "order_refund", outcome },
         );
-        // Руководству — о возвратах, которые сделали в админке. Отмена
-        // клиентом в свою минуту ничего не стоила и попадёт в вечернюю
-        // сводку. Возврат при отмене (его делает кассир в окне отмены)
-        // видит и касса: она его и оформляла. Отдельный возврат делает
+        // Руководству прошедший возврат — в вечерней сводке. Кассе — если
+        // она сама оформляла его в окне отмены. Отдельный возврат делает
         // только владелец — касса о нём не знает и знать не должна.
-        if (requestedBy === "ADMIN") {
+        if (requestedBy === "ADMIN" && idempotencyKey?.startsWith("order-cancel:")) {
           const text =
             `✅ Деньги вернули: ${amount} ₸ по заказу №${order.number} зачислены клиенту на Kaspi.`;
-          await this.telegram?.notify(order.tenantId, text, 'money', { silent: true });
-          if (idempotencyKey?.startsWith("order-cancel:")) {
-            await this.telegram?.notifyCashier(order.tenantId, text, undefined, { topic: 'money' });
-          }
+          await this.telegram?.notifyCashier(order.tenantId, text, undefined, { topic: 'money' });
         }
         return;
       }
@@ -524,12 +519,14 @@ export class PaymentsService {
           { type: "order_refund", outcome },
         );
       }
+      // Первая неудача повторяется сама — пишем, только если нужен человек
+      if (outcome !== "STOPPED") {
+        this.logger.warn(`Возврат по заказу №${order.number} не прошёл, повторяем: ${error ?? "—"}`);
+        return;
+      }
       const text =
-        outcome === "STOPPED"
-          ? `❗️ Возврат по заказу №${order.number} на ${amount} ₸ не прошёл, автоматические повторы остановлены. Админка → Заказы → заказ №${order.number} → «Повторить». Ошибка: ${error ?? "—"}`
-          : `⚠️ Возврат по заказу №${order.number} на ${amount} ₸ не прошёл с первого раза. Повторяем автоматически, напишем, если не получится. Ошибка: ${error ?? "—"}`;
-      // Звук — только когда повторы кончились и нужен человек
-      await this.telegram?.notify(order.tenantId, text, 'money', { silent: outcome !== "STOPPED" });
+        `❗️ Возврат по заказу №${order.number} на ${amount} ₸ не прошёл, автоматические повторы остановлены. Админка → Заказы → заказ №${order.number} → «Повторить». Ошибка: ${error ?? "—"}`;
+      await this.telegram?.notify(order.tenantId, text, 'money');
     } catch (e) {
       this.logger.warn(`Уведомление о возврате ${orderId} не отправлено: ${this.errorMessage(e)}`);
     }

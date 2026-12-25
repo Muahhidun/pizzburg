@@ -16,23 +16,23 @@ const leg = (over: Partial<BatchLeg>): BatchLeg => ({
   ...over,
 });
 
-test('связка на 31 минуту: сообщение содержит оба заказа и всю поездку', () => {
+test('связка на 46 минут: сообщение содержит оба заказа и всю поездку', () => {
   const text = batchReportText(
     [
       leg({}),
-      leg({ number: 308, batchSeq: 2, orderAt: T('17:45'), deliveredAt: T('18:33') }),
+      leg({ number: 308, batchSeq: 2, orderAt: T('17:45'), deliveredAt: T('18:48') }),
     ],
     'Әбенов Марлен',
   )!;
   assert.match(text, /Связка №305 \+ №308/);
   assert.match(text, /Забрал в 18:02/);
   assert.match(text, /№305 — отдан в 18:14: 12 мин в пути, с оформления 34 мин/);
-  assert.match(text, /№308 — отдан в 18:33: 19 мин после первого, с оформления 48 мин/);
-  assert.match(text, /Вся поездка: 31 мин/);
+  assert.match(text, /№308 — отдан в 18:48: 34 мин после первого, с оформления 63 мин/);
+  assert.match(text, /Вся поездка: 46 мин/);
 });
 
-test('связки на 21 и 30 минут без нулевых этапов не дают отчёта', () => {
-  for (const deliveredAt of [T('18:23'), T('18:32')]) {
+test('связки на 21 и 45 минут без нулевых этапов не дают отчёта', () => {
+  for (const deliveredAt of [T('18:23'), T('18:47')]) {
     assert.equal(batchReportText([
       leg({ orderAt: T('17:08') }),
       leg({ number: 308, batchSeq: 2, scheduledAt: T('18:40'), deliveredAt }),
@@ -60,14 +60,14 @@ test('связка ещё в пути — сообщения нет', () => {
 
 test('в отчёте о долгой связке указываем причину недоставки', () => {
   const text = batchReportText(
-    [leg({ deliveredAt: T('18:33') }), leg({ number: 308, batchSeq: 2, status: 'FAILED', deliveredAt: null, failedReason: 'не открыли' })],
+    [leg({ deliveredAt: T('18:48') }), leg({ number: 308, batchSeq: 2, status: 'FAILED', deliveredAt: null, failedReason: 'не открыли' })],
     null,
   )!;
   assert.match(text, /№308 — не доставлен: не открыли/);
 });
 
 test('итог связки уходит в обе группы только при отклонении и один раз', async () => {
-  const pair = [leg({}), leg({ number: 308, batchSeq: 2, deliveredAt: T('18:32') })];
+  const pair = [leg({}), leg({ number: 308, batchSeq: 2, deliveredAt: T('18:47') })];
   let recorded = false;
   const sent: string[] = [];
   const service = new CourierAlertsService({
@@ -89,7 +89,7 @@ test('итог связки уходит в обе группы только п�
   await service.batchDone('pair');
   assert.deepEqual(sent, []);
   assert.equal(recorded, false);
-  pair[1].deliveredAt = T('18:33');
+  pair[1].deliveredAt = T('18:48');
   await service.batchDone('pair');
   await service.batchDone('pair');
   assert.deepEqual(sent, ['админы', 'кассиры']);

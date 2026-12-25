@@ -1,5 +1,4 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
-import { tidyAddress } from '../geo/missing-coords';
 import { esc, TelegramService } from '../telegram/telegram.service';
 import { Cron } from '@nestjs/schedule';
 import { DeliveryTaskStatus, Prisma } from '@prisma/client';
@@ -15,12 +14,10 @@ import { DispatchDeviceValue, hashDeviceToken } from './dispatch-device.guard';
 import { createQrToken } from './dispatch-qr';
 import { shortName } from './names';
 import { localDayStartUtc, localYmd } from './delivery-forecast.service';
-import { deadlineAt, externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
+import { externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
 import { completeDelivery } from './delivery-completion';
 import { TAXI_FLAG, WOLT_FLAG, woltTookTask } from './wolt-handoff';
 import { isTaxi, taxiTookTask } from './taxi-handoff';
-import { GeoService } from '../geo/geo.service';
-import { adminBaseUrl } from '../telegram/telegram.service';
 
 /** Отдан курьеру Wolt (flags есть у каждой плитки; у старых подмен в тестах — нет) */
 const isWolt = (t: { flags?: string[] | null }) => (t.flags ?? []).includes(WOLT_FLAG);
@@ -60,8 +57,6 @@ type Modifier = { name?: string };
 /** Сколько заказов одновременно может быть у курьера */
 const MAX_ORDERS_PER_COURIER = 2;
 const CB_EXTRA_CANCEL = 'xtrip:cancel:';
-/** «Готов» не по очереди: старый заказ раньше по сроку на столько минут */
-const READY_OUT_OF_ORDER_MIN = 15;
 /** Сколько после «Забрал» первого курьер ещё у раздачи и может взять второй */
 const SAME_TRIP_MS = 10 * 60_000;
 
@@ -79,7 +74,6 @@ export class DispatchBoardService implements OnModuleInit {
     private readonly alerts?: CourierAlertsService,
     private readonly notices?: CustomerNoticesService,
     private readonly updates?: TelegramUpdatesService,
-    private readonly geo?: GeoService,
   ) {}
 
   onModuleInit() {
@@ -161,8 +155,6 @@ export class DispatchBoardService implements OnModuleInit {
       });
     }
 
-    if (created > 0) await this.warnNoPoint(ids).catch((e) => this.logger.warn(`Адрес без точки: ${e}`));
-
     const cancelled = await this.prisma.deliveryTask.findMany({
       where: {
         venueId,
@@ -197,38 +189,6 @@ export class DispatchBoardService implements OnModuleInit {
       if (done) await this.notices?.closed(t.id);
     }
     return { created, cancelled: cancelled.length };
-  }
-
-  /**
-   * Заказ пришёл на адрес без точки на карте — админам сразу (Дом,
-   * 19.12.2026): «Доставлен» по такому адресу засчитывается без проверки,
-   * а связки собираются вслепую. Пока курьер в пути, точку успевают поставить.
-   */
-  private async warnNoPoint(orderIds: string[]) {
-    const orders = await this.prisma.order.findMany({
-      where: { id: { in: orderIds }, type: 'DELIVERY' },
-      select: { number: true, tenantId: true, address: true, tenant: { select: { slug: true } } },
-    });
-    for (const o of orders) {
-      const a = (o.address ?? null) as { street?: string; house?: string; lat?: unknown; lng?: unknown } | null;
-      if (!a || (typeof a.lat === 'number' && typeof a.lng === 'number')) continue;
-      const point = await this.geo?.coordsOf(o.tenant.slug, a.street ?? '', a.house ?? '').catch(() => null);
-      if (point) continue;
-      const t = tidyAddress(a.street ?? '', a.house ?? '');
-      const where = [t.street, t.house].filter(Boolean).join(', ') || 'адрес без улицы';
-      const base = adminBaseUrl();
-      await this.telegram.notify(
-        o.tenantId,
-        `📍 №${o.number}: у адреса «${escHtml(where)}» нет точки на карте — поставьте точку` +
-          (base && t.house
-            ? `\n<a href="${base}/addresses?fix=${encodeURIComponent(t.street)}&amp;house=${encodeURIComponent(t.house)}&amp;order=${o.number}">Поставить точку на карте</a>`
-            : base
-              ? `\n<a href="${base}/addresses">Открыть «Адреса»</a>`
-              : ''),
-        'alerts',
-        { silent: true },
-      );
-    }
   }
 
   // ─── Доска ─────────────────────────────────────────────────────
@@ -505,79 +465,9 @@ export class DispatchBoardService implements OnModuleInit {
       await this.event(device.tenantId, taskId, 'READY', `DEVICE:${device.id}`);
       if (task.kind === 'PICKUP') await this.pickupReady(task.orderId, true);
       if (task.kind === 'DELIVERY' && task.orderId) void this.notices?.ready(taskId);
-      if (task.kind === 'DELIVERY') await this.checkReadyOrder(device, taskId).catch((e) =>
-        this.logger.warn(`Проверка порядка «Готов»: ${e instanceof Error ? e.message : e}`),
-      );
       await this.assignment.assignVenue(device.venueId);
     }
     return { status: 'READY' as const };
-  }
-
-  /**
-   * «Готов» не по очереди (Дом, 06.12.2026): более новый заказ отмечен
-   * готовым, а заказ, который по сроку раньше на 15 минут и больше, ещё в
-   * «Новом». Админам — чтобы видеть, кухня готовит не по порядку или
-   * раздача придерживает заказ под «своего» курьера. Один раз на заказ.
-   */
-  private async checkReadyOrder(device: DispatchDeviceValue, taskId: string) {
-    const ORDER_TIMES = { select: { number: true, createdAt: true, scheduledAt: true } } as const;
-    const [task, tenant] = await Promise.all([
-      this.prisma.deliveryTask.findUnique({ where: { id: taskId }, include: { order: ORDER_TIMES } }),
-      this.prisma.tenant.findUnique({ where: { id: device.tenantId }, select: { settings: true } }),
-    ]);
-    if (!task) return;
-    // Предзаказы не сравниваем (Дом, 13.12.2026): кухня готовит их ко
-    // времени клиента, а не по очереди. Опоздание предзаказа ловит своя
-    // тревога «не готов за 20 минут до времени»
-    if (orderOf(task).scheduledAt) return;
-    const target = courierSettings(tenant?.settings).deliveryTargetMin;
-    const mine = deadlineAt(task, target);
-    const older = (
-      await this.prisma.deliveryTask.findMany({
-        // Только те, что на доске (последние 12 часов): старые зависшие
-        // плитки 13-дневной давности давали «раньше на 18892 мин»
-        where: {
-          venueId: device.venueId,
-          kind: 'DELIVERY',
-          status: 'NEW',
-          id: { not: taskId },
-          createdAt: { gt: new Date(Date.now() - BOARD_HORIZON_MS) },
-        },
-        include: { order: ORDER_TIMES },
-      })
-    )
-      .filter((t) => !orderOf(t).scheduledAt)
-      .map((t) => ({ t, ahead: Math.round((mine - deadlineAt(t, target)) / 60_000) }))
-      .filter((x) => x.ahead >= READY_OUT_OF_ORDER_MIN)
-      .sort((a, b) => b.ahead - a.ahead);
-    if (older.length === 0) return;
-    const already = await this.prisma.deliveryTaskEvent.findFirst({
-      where: { taskId, type: 'READY_OUT_OF_ORDER' },
-      select: { id: true },
-    });
-    if (already) return;
-    // Один застрявший заказ — одно сообщение. Иначе о нём писали с каждым
-    // следующим «Готов»: по расчёту за 24.12.2026 — до 10 сообщений про 3 заказа
-    const told = await this.prisma.deliveryTaskEvent.findMany({
-      where: { tenantId: device.tenantId, type: 'READY_OUT_OF_ORDER', at: { gt: new Date(Date.now() - BOARD_HORIZON_MS) } },
-      select: { meta: true },
-    });
-    const toldIds = new Set(told.flatMap((e) => ((e.meta as { older?: { id: string }[] } | null)?.older ?? []).map((x) => x.id)));
-    const fresh = older.filter((x) => !toldIds.has(x.t.id));
-    await this.event(device.tenantId, taskId, 'READY_OUT_OF_ORDER', `DEVICE:${device.id}`, {
-      older: older.map((x) => ({ id: x.t.id, ahead: x.ahead })),
-    });
-    if (fresh.length === 0) return;
-    const list = fresh
-      .slice(0, 3)
-      .map((x) => `№${orderOf(x.t).number} (раньше на ${x.ahead} мин)`)
-      .join(', ');
-    await this.telegram.notify(
-      device.tenantId,
-      `🔀 <b>№${orderOf(task).number} отмечен «Готов» не по очереди</b>\n` +
-        `Ещё не готовы заказы, которые раньше по сроку: ${list}.\n` +
-        'Либо кухня готовит не по порядку, либо раздача придерживает заказ.', 'alerts', { silent: true },
-    );
   }
 
   /**
@@ -1069,7 +959,7 @@ export class DispatchBoardService implements OnModuleInit {
     await this.event(device.tenantId, task.id, 'EXTRA_TRIP_CREATED', `DEVICE:${device.id}`, { reason });
     const text = `↩️ <b>Довоз к №${number}</b>: ${esc(reason.trim())}`;
     // Руководству — для разбора, кто ошибся
-    await this.telegram.notify(device.tenantId, text, 'alerts', { silent: true });
+    await this.telegram.notify(device.tenantId, text, 'alerts');
     // Кассирам — карточкой, как заказ (Дом, 06.12.2026): ошибочный довоз
     // отменяют кнопкой, а не ждут, пока он уйдёт курьеру
     await this.telegram.notifyCashier(
@@ -1323,5 +1213,3 @@ const tengeText = (n: number) => `${n.toLocaleString('ru-RU')} ₸`;
 export const TAXI_DELIVERED_AFTER_MS = 30 * 60_000;
 
 export { shortName } from './names';
-
-const escHtml = (v: string) => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');

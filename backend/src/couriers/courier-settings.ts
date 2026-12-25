@@ -35,6 +35,15 @@ export interface CourierSettings {
   alertOnWayMin: number;
   /// Второй заказ связки: минут после «Доставлен» по первому
   alertOnWaySecondMin: number;
+  /// Те же тревоги руководству — позже, если кассиры не решили (Дом,
+  /// 25.12.2026): курьер ждёт, а заказ не готов; «в пути» один заказ; второй
+  /// связки после первого; предзаказ — минут до времени клиента
+  adminNotReadyMin: number;
+  adminNotReadyPreorderMin: number;
+  adminOnWayMin: number;
+  adminOnWaySecondMin: number;
+  /// Отчёт о связке — если вся поездка дольше стольких минут
+  batchReportMin: number;
   /// Связка по 2 заказа: максимальный лишний путь, км по прямой (0 — связок нет совсем)
   batchMaxDetourKm: number;
   /// Связка в любую сторону: второй заказ даётся, даже если адреса в разные
@@ -100,6 +109,11 @@ export const COURIER_DEFAULTS: CourierSettings = {
   // Дом, 28.11.2026: второй в связке — 15 минут с момента, как отдан
   // первый (до этого его не везут: адрес курьеру ещё не показан)
   alertOnWaySecondMin: 15,
+  adminNotReadyMin: 40,
+  adminNotReadyPreorderMin: 10,
+  adminOnWayMin: 35,
+  adminOnWaySecondMin: 25,
+  batchReportMin: 45,
   batchMaxDetourKm: 1.5,
   // Дом, 25.11.2026: за день ни одной связки — включили «в любую сторону».
   // 28.11.2026: связок не было из-за ошибки (точка раздачи не находилась,
@@ -158,6 +172,11 @@ export function courierSettings(tenantSettings: unknown): CourierSettings {
     alertNotReadyPreorderMin: num(raw.alertNotReadyPreorderMin, COURIER_DEFAULTS.alertNotReadyPreorderMin),
     alertOnWayMin: num(raw.alertOnWayMin, COURIER_DEFAULTS.alertOnWayMin),
     alertOnWaySecondMin: num(raw.alertOnWaySecondMin, COURIER_DEFAULTS.alertOnWaySecondMin),
+    adminNotReadyMin: num(raw.adminNotReadyMin, COURIER_DEFAULTS.adminNotReadyMin),
+    adminNotReadyPreorderMin: num(raw.adminNotReadyPreorderMin, COURIER_DEFAULTS.adminNotReadyPreorderMin),
+    adminOnWayMin: num(raw.adminOnWayMin, COURIER_DEFAULTS.adminOnWayMin),
+    adminOnWaySecondMin: num(raw.adminOnWaySecondMin, COURIER_DEFAULTS.adminOnWaySecondMin),
+    batchReportMin: num(raw.batchReportMin, COURIER_DEFAULTS.batchReportMin),
     batchMaxDetourKm: num(raw.batchMaxDetourKm, COURIER_DEFAULTS.batchMaxDetourKm),
     batchAnyDirection:
       typeof raw.batchAnyDirection === 'boolean' ? raw.batchAnyDirection : COURIER_DEFAULTS.batchAnyDirection,
