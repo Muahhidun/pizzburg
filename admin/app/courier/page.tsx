@@ -1153,10 +1153,8 @@ function ShiftHistory({
       <div className="mt-1 text-sm opacity-80">{facts.join(' · ')}</div>
       {totals.owed > 0 && (
         <div className="mt-2 rounded-xl p-3 text-sm" style={soft}>
-          <div>
-            Наличные: заказы {tenge(totals.orders)}
-            {totals.change > 0 && ` + сдача из кассы ${tenge(totals.change)}`}
-          </div>
+          {/* Одной суммой, без «заказ + сдача» (Дом, 27.12.2026): разбивка путала */}
+          <div>Наличные за смену: {tenge(totals.owed)}</div>
           <div>Сдано кассиру: {tenge(totals.handedIn)}</div>
           <div className="font-semibold">На руках: {tenge(Math.max(totals.onHand, 0))}</div>
         </div>
@@ -1213,9 +1211,7 @@ function ShiftHistory({
                   </div>
                   {r.cash && r.cash.owed > 0 && (
                     <div className="mt-1">
-                      {r.cash.change > 0
-                        ? `Сдать ${tenge(r.cash.owed)}: заказ ${tenge(r.cash.order)} + сдача ${tenge(r.cash.change)}`
-                        : `Сдать ${tenge(r.cash.owed)}`}
+                      Сдать {tenge(r.cash.owed)}
                       {' · '}
                       <span className={cashLeft ? 'font-semibold' : 'text-emerald-600'}>
                         {CASH_STATE[r.cash.state]}
