@@ -100,9 +100,9 @@ export function handoverLines(rows: HandoverOrder[], amount: number): string {
     const part = states[i] === 'PARTLY' ? amount - covered : r.owed;
     covered += part;
     const label = r.external ? `чек №${r.number}` : `№${r.number}`;
-    const detail =
-      r.change > 0 ? ` (заказ ${tenge(r.owed - r.change)} + сдача ${tenge(r.change)})` : '';
-    lines.push(`• ${label} — ${tenge(part)}${states[i] === 'PARTLY' ? ' из ' + tenge(r.owed) : ''}${detail}`);
+    // Только сумма к сдаче, без «заказ + сдача» и «из» (Дом, 26.12.2026:
+    // разбивка в скобках путала кассиров)
+    lines.push(`• ${label} — ${tenge(part)}`);
   });
   if (lines.length === 0) return '';
   // По времени: от раннего к позднему, как кассир их и отдавал
@@ -152,6 +152,8 @@ type CashOrder = {
   paidOtherwise: { status: string; paidBy: string | null } | null;
   /** Получен после последней сдачи кассиру — деньги точно ещё на курьере */
   fresh?: boolean;
+  /** Сдача из кассы к этому заказу: её курьер возвращает и при оплате картой */
+  float?: number;
 };
 
 /**
@@ -168,7 +170,12 @@ export function stillOnHand(orders: CashOrder[], available: number): CashOrder[]
   // Заказы после последней сдачи на курьере при любом счёте (Дом, 13.12.2026:
   // счёт ушёл в минус после сдачи, и кнопка «Картой» пропала у новых заказов)
   const open = (o: CashOrder) => !['PENDING', 'CONFIRMED'].includes(o.paidOtherwise?.status ?? '');
-  let left = available - orders.filter((o) => o.fresh && open(o)).reduce((s, o) => s + o.amount, 0);
+  // Сдача из кассы у новых заказов — тоже их деньги, даже если сам заказ
+  // оплачен картой: иначе на неё «помещался» старый, уже сданный заказ
+  // (26.12.2026: сдача к №2591 дала отметить «картой» сданный №2583)
+  let left =
+    available -
+    orders.filter((o) => o.fresh).reduce((s, o) => s + (open(o) ? o.amount : 0) + (o.float ?? 0), 0);
   const out: CashOrder[] = [];
   for (const o of orders) {
     const status = o.paidOtherwise?.status;
@@ -177,7 +184,7 @@ export function stillOnHand(orders: CashOrder[], available: number): CashOrder[]
     else if (o.fresh) out.push(o);
     else if (o.amount <= left) {
       out.push(o);
-      left -= o.amount;
+      left -= o.amount + (o.float ?? 0);
     }
   }
   return out;
@@ -353,10 +360,14 @@ export class CourierCashService implements OnModuleInit {
       include: { task: { include: { order: { select: { number: true } } } } },
     });
     if (collected.length === 0) return [];
-    const [changes, available, handedAt] = await Promise.all([
+    const taskIds = collected.map((c) => c.taskId!);
+    const [changes, floats, available, handedAt] = await Promise.all([
       this.prisma.courierCashEntry.findMany({
-        where: { courierId, type: 'ADJUSTMENT', taskId: { in: collected.map((c) => c.taskId!) } },
+        where: { courierId, type: 'ADJUSTMENT', taskId: { in: taskIds } },
         orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.courierCashEntry.findMany({
+        where: { courierId, type: 'CHANGE_FLOAT', status: 'CONFIRMED', taskId: { in: taskIds } },
       }),
       this.onHand(courierId),
       this.lastHandedAt(courierId),
@@ -370,6 +381,7 @@ export class CourierCashService implements OnModuleInit {
           amount: c.amount,
           paidOtherwise: change ? { status: change.status, paidBy: change.paidBy } : null,
           fresh: !handedAt || c.createdAt > handedAt,
+          float: floats.filter((f) => f.taskId === c.taskId).reduce((s, f) => s + f.amount, 0),
         };
       }),
       available,
@@ -395,10 +407,43 @@ export class CourierCashService implements OnModuleInit {
     return times.length ? new Date(Math.max(...times)) : null;
   }
 
-  /** Деньги за этот заказ ещё на курьере: получены после сдачи или умещаются в счёт */
-  private async stillHolds(courierId: string, collected: { amount: number; createdAt: Date }, available: number) {
+  /**
+   * Деньги за этот заказ ещё на курьере: получены после сдачи или умещаются
+   * в счёт за вычетом более новых заказов. Без вычета сдача из кассы к
+   * новому заказу сходила за деньги старого, уже сданного (26.12.2026).
+   * `counted` — какие отметки «оплачен иначе» уже учтены в `available`.
+   */
+  private async stillHolds(
+    courierId: string,
+    collected: { amount: number; createdAt: Date },
+    available: number,
+    counted: ('PENDING' | 'CONFIRMED')[],
+  ) {
     const handedAt = await this.lastHandedAt(courierId);
-    return !handedAt || collected.createdAt > handedAt || collected.amount <= available;
+    if (!handedAt || collected.createdAt > handedAt) return true;
+    const newer = await this.prisma.courierCashEntry.findMany({
+      where: {
+        courierId,
+        type: { in: ['COLLECTED', 'CHANGE_FLOAT'] },
+        status: 'CONFIRMED',
+        taskId: { not: null },
+        createdAt: { gt: handedAt },
+      },
+      select: { taskId: true, amount: true },
+    });
+    const paidOtherwise = newer.length
+      ? await this.prisma.courierCashEntry.findMany({
+          where: {
+            courierId,
+            type: 'ADJUSTMENT',
+            status: { in: counted },
+            taskId: { in: [...new Set(newer.map((e) => e.taskId!))] },
+          },
+          select: { amount: true },
+        })
+      : [];
+    const newerOwed = [...newer, ...paidOtherwise].reduce((s, e) => s + e.amount, 0);
+    return collected.amount <= available - newerOwed;
   }
 
   /**
@@ -520,7 +565,7 @@ export class CourierCashService implements OnModuleInit {
     if (before) {
       throw new BadRequestException(before.status === 'PENDING' ? 'Уже отправлено кассиру, ждём ответа' : 'Кассир уже подтвердил');
     }
-    if (!(await this.stillHolds(courier.id, collected, await this.onHand(courier.id)))) {
+    if (!(await this.stillHolds(courier.id, collected, await this.onHand(courier.id), ['PENDING', 'CONFIRMED']))) {
       throw new BadRequestException(
         'Деньги за этот заказ вы уже сдали кассиру. Если клиент правда платил картой или Kaspi, скажите кассиру',
       );
@@ -586,7 +631,7 @@ export class CourierCashService implements OnModuleInit {
     if (
       ok &&
       entry.status === 'PENDING' &&
-      !(await this.stillHolds(entry.courierId, { amount, createdAt: collectedEntry?.createdAt ?? entry.createdAt }, await this.balance(entry.courierId)))
+      !(await this.stillHolds(entry.courierId, { amount, createdAt: collectedEntry?.createdAt ?? entry.createdAt }, await this.balance(entry.courierId), ['CONFIRMED']))
     ) {
       // Пока карточка ждала, курьер сдал наличку: снимать с него уже нечего,
       // иначе счёт уйдёт в минус
@@ -1042,14 +1087,18 @@ export class CourierCashService implements OnModuleInit {
         courierId,
         taskId: { not: null },
         type: { in: ['COLLECTED', 'CHANGE_FLOAT', 'ADJUSTMENT'] },
-        status: 'CONFIRMED',
+        // Отметка, которая ждёт кассира, уже вычтена из суммы сдачи
+        OR: [{ status: 'CONFIRMED' }, { status: 'PENDING', type: 'ADJUSTMENT' }],
         createdAt: { gte: since },
       },
       orderBy: { createdAt: 'desc' },
       include: { task: { select: { external: true, order: { select: { number: true } } } } },
     });
     const byTask = new Map<string, HandoverOrder>();
-    for (const e of entries) {
+    // Порядок — по времени доставки: поздняя отметка «картой» не должна
+    // поднимать старый заказ наверх, будто его наличные ещё на руках
+    const ordered = [...entries.filter((e) => e.type !== 'ADJUSTMENT'), ...entries.filter((e) => e.type === 'ADJUSTMENT')];
+    for (const e of ordered) {
       const row = byTask.get(e.taskId!) ?? {
         number: e.task ? orderOf(e.task).number : '—',
         external: !e.task?.order,

@@ -17,9 +17,17 @@ function world() {
   const sent: string[] = [];
   const events: any[] = [];
   const courier: any = { id: 'c1', fullName: 'Иван Петров', telegramUserId: 'tg1' };
-  const match = (row: any, where: any) =>
+  const match = (row: any, where: any): boolean =>
     Object.entries(where).every(([k, v]: [string, any]) =>
-      v && typeof v === 'object' && 'in' in v ? v.in.includes(row[k]) : v && typeof v === 'object' ? true : row[k] === v,
+      k === 'OR'
+        ? v.some((w: any) => match(row, w))
+        : v && typeof v === 'object' && 'in' in v
+          ? v.in.includes(row[k])
+          : v && typeof v === 'object' && 'gt' in v
+            ? row[k] > v.gt
+            : v && typeof v === 'object'
+              ? true
+              : row[k] === v,
     );
   const prisma: any = {
     courierCashEntry: {
@@ -152,4 +160,104 @@ test('«картой», пока ждёт карточка «сдаёт» — к
   assert.equal(w.entries.find((e) => e.id === 'h1').status, 'REJECTED');
   const fresh = w.entries.filter((e) => e.type === 'HANDED_IN' && e.status === 'PENDING');
   assert.deepEqual(fresh.map((e) => e.claimedAmount), [3000]);
+});
+
+// ─── Сдача из кассы к новому заказу (26.12.2026, №2583 и №2591) ──────
+
+/** №2583 сдан целиком (4 169 + сдача 831), потом №2591: 5 432 + сдача 4 568 */
+function changeWorld() {
+  const at = (min: number) => new Date(Date.now() - min * 60_000);
+  const row = (id: string, taskId: string | null, type: string, amount: number, min: number, number?: number) => ({
+    id, tenantId: 't', courierId: 'c1', taskId, type, status: 'CONFIRMED', amount, createdAt: at(min),
+    resolvedAt: null as Date | null, claimedAmount: null as number | null, note: null, paidBy: null,
+    task: taskId ? { external: null, order: { number } } : null,
+  });
+  const entries: any[] = [
+    row('o1', 'old', 'COLLECTED', 4169, 60, 2583),
+    row('f1', 'old', 'CHANGE_FLOAT', 831, 60, 2583),
+    { ...row('h1', null, 'HANDED_IN', -5000, 50), resolvedAt: at(49) },
+    row('o2', 'new', 'COLLECTED', 5432, 15, 2591),
+    row('f2', 'new', 'CHANGE_FLOAT', 4568, 15, 2591),
+  ];
+  const test1 = (v: any, c: any): boolean => {
+    if (c === null || typeof c !== 'object' || c instanceof Date) return v === c;
+    if ('in' in c) return c.in.includes(v);
+    if ('not' in c) return v !== c.not;
+    if ('gt' in c) return v > c.gt;
+    if ('gte' in c) return v >= c.gte;
+    throw new Error('условие не поддержано');
+  };
+  const match = (e: any, where: any): boolean =>
+    Object.entries(where).every(([k, c]: [string, any]) => (k === 'OR' ? c.some((w: any) => match(e, w)) : test1(e[k], c)));
+  const courier: any = { id: 'c1', fullName: 'Иван Петров', telegramUserId: 'tg1' };
+  const texts: string[] = [];
+  const find = (where: any) =>
+    entries.filter((e) => match(e, where)).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  const prisma: any = {
+    courierCashEntry: {
+      findFirst: async ({ where }: any) => {
+        const e = find(where)[0];
+        return e ? { ...e, courier } : null;
+      },
+      findMany: async ({ where }: any) => find(where),
+      create: async ({ data }: any) => {
+        const task = data.taskId ? entries.find((e) => e.taskId === data.taskId)!.task : null;
+        const e = { ...row(`e${entries.length}`, null, data.type, data.amount, 0), ...data, task };
+        entries.push(e);
+        return e;
+      },
+      update: async ({ where, data }: any) => Object.assign(entries.find((e) => e.id === where.id), data),
+      updateMany: async ({ where, data }: any) => {
+        const rows = find(where);
+        rows.forEach((e) => Object.assign(e, data));
+        return { count: rows.length };
+      },
+      aggregate: async ({ where }: any) => ({ _sum: { amount: find(where).reduce((n, e) => n + e.amount, 0) } }),
+    },
+    deliveryTask: { update: async () => null, findMany: async () => [] },
+    courierSettlement: { findFirst: async () => null },
+    deliveryTaskEvent: { create: async () => null, findMany: async () => [] },
+  };
+  const telegram: any = {
+    cashierTargetChat: async () => '-100',
+    linkOrders: async (_t: string, s: string) => s,
+    call: async (_t: string, _m: string, body: any) => {
+      if (body.text) texts.push(body.text.replace(/[\u00a0\u202f]/g, ' '));
+      return { result: { message_id: 7 } };
+    },
+  };
+  const service = new CourierCashService(
+    prisma, telegram, { register: () => undefined } as any, { sendToCourier: async () => undefined } as any, {} as never,
+  );
+  return { service, entries, texts, courier };
+}
+
+test('сданный заказ не предлагаем и не принимаем «картой», даже если на руках сдача к новому', async () => {
+  const w = changeWorld();
+  assert.deepEqual((await w.service.summary('c1')).cashOrders.map((o) => o.number), ['2591']);
+  await w.service.requestPaidOtherwise('t', w.courier, 'new', 'CARD');
+  assert.equal(await w.service.onHand('c1'), 4568);
+  assert.deepEqual((await w.service.summary('c1')).cashOrders.map((o) => o.number), ['2591']);
+  await assert.rejects(w.service.requestPaidOtherwise('t', w.courier, 'old', 'CARD'), /уже сдали кассиру/);
+  await w.service.requestHandover('t', w.courier, 'COURIER');
+  const card = w.texts.at(-1)!;
+  assert.match(card, /сдаёт 4 568 ₸/);
+  assert.match(card, /№2591 — 4 568 ₸$/m);
+  assert.doesNotMatch(card, /2583/);
+});
+
+test('старая отметка по сданному заказу: подтверждение кассира не списывает сдачу к новому', async () => {
+  const w = changeWorld();
+  const mark = { ...w.entries[0], id: 'm', type: 'ADJUSTMENT', status: 'PENDING', amount: -4169, paidBy: 'CARD', createdAt: new Date() };
+  w.entries.push(mark);
+  await w.service.resolvePaidOtherwise('t', 'm', 'Кассир', true);
+  assert.equal(mark.status, 'REJECTED');
+  assert.equal(await w.service.balance('c1'), 10_000);
+});
+
+test('касса приняла только сдачу, а заказ правда оплачен картой — отметить можно', async () => {
+  const w = changeWorld();
+  w.entries.find((e) => e.id === 'h1').amount = -831;
+  await w.service.requestPaidOtherwise('t', w.courier, 'old', 'CARD');
+  assert.equal(await w.service.onHand('c1'), 10_000);
 });

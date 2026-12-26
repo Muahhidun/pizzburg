@@ -8,10 +8,10 @@ import { handoverLines } from '../src/couriers/courier-cash.service';
  */
 const plain = (s: string) => s.replace(/[  ]/g, ' ');
 
-test('один заказ со сдачей: №357 — 10 000 (заказ 6 920 + сдача 3 080)', () => {
+test('один заказ со сдачей: №357 — 10 000, без разбивки', () => {
   assert.equal(
     plain(handoverLines([{ number: '357', external: false, order: 6920, change: 3080, owed: 10_000 }], 10_000)),
-    'За заказы:\n• №357 — 10 000 ₸ (заказ 6 920 ₸ + сдача 3 080 ₸)',
+    'За заказы:\n• №357 — 10 000 ₸',
   );
 });
 
@@ -29,10 +29,10 @@ test('несколько заказов — от раннего к поздне�
   assert.equal(text, 'За заказы:\n• чек №1622 — 5 650 ₸\n• №323 — 11 930 ₸');
 });
 
-test('сумма меньше заказа — «часть из»', () => {
+test('сумма меньше заказа — только то, что сдают', () => {
   assert.equal(
     plain(handoverLines([{ number: '323', external: false, order: 11_930, change: 0, owed: 11_930 }], 5000)),
-    'За заказы:\n• №323 — 5 000 ₸ из 11 930 ₸',
+    'За заказы:\n• №323 — 5 000 ₸',
   );
 });
 
