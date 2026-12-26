@@ -16,7 +16,9 @@
 	# Постоянный редирект оставляет один адрес сайта.
 	@www host www.pizzburg.kz
 	redir @www https://pizzburg.kz{uri} 301
-	@legacy path /s /s/* /promotions /promotions/* /product /product/*
+	# /policy и /feedback — тоже страницы старой витрины, в приложении их нет;
+	# с 22.12.2026 Search Console пишет про них то же самое.
+	@legacy path /s /s/* /promotions /promotions/* /product /product/* /policy /policy/* /feedback /feedback/*
 	redir @legacy / 301
 	try_files {path} /index.html
 	file_server
