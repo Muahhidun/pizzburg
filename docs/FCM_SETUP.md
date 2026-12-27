@@ -182,3 +182,24 @@ FIREBASE_IOS_BUNDLE_ID
 5. На каждом статусе сверить текст push и переход на правильный заказ.
 6. Проверить push при свёрнутом и полностью закрытом приложении.
 7. Выйти из профиля: последующие уведомления на устройство приходить не должны.
+
+## Отчёты о сбоях iOS: файлы dSYM
+
+Без dSYM Crashlytics присылает «Missing dSYM», и сбои iOS нельзя прочитать.
+С декабря 2026 их отправляет последний шаг сборки Runner — **Upload dSYMs to
+Crashlytics** (`mobile/ios/Runner.xcodeproj`). Он работает только при сборке
+архива (`flutter build ipa` или Xcode → Archive) и не ломает выпуск, если
+отправка не удалась. Шаг должен оставаться последним в Build Phases.
+
+Проверка: в логе `flutter build ipa -v` есть «Crashlytics: dSYMs uploaded».
+
+Отправить вручную (из папки `mobile`, после сборки архива):
+
+```bash
+ios/Pods/FirebaseCrashlytics/upload-symbols \
+  -gsp ios/Runner/GoogleService-Info.plist -p ios \
+  build/ios/archive/Runner.xcarchive/dSYMs
+```
+
+`flutter clean` удаляет архив вместе с dSYM. Если отправка не удалась,
+загрузите их до очистки.

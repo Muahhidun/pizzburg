@@ -36,7 +36,7 @@
 | `ADMIN_SPEC.md` | Требования к нашей админке |
 | `LOYALTY.md` | Правила баллов и кэшбэка приложения |
 | `POSTER_INTEGRATION.md` | Интеграция, разделение заказов и сверка Poster |
-| `FCM_SETUP.md` | Push-уведомления Firebase |
+| `FCM_SETUP.md` | Push-уведомления Firebase, отчёты о сбоях iOS (dSYM) |
 | `KASPI_QR_INTEGRATION.md` | План интеграции Kaspi QR |
 | `WDRINK_INTEGRATION.md` | Напитки WeDrink: третий отдел — касса WDrink вместо Poster Sunday |
 | `WOLT_DRIVE_INTEGRATION.md` | Резервный курьер: сценарий кассы, API, оплата и приёмка |

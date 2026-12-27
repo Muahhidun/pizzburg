@@ -208,6 +208,7 @@
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
 				B1CEFCA2A71659B79426A3E6 /* [CP] Embed Pods Frameworks */,
 				97EA5D794679116A12FE66B0 /* [CP] Copy Pods Resources */,
+				C7A51F0E2D8B4E6A9F013D5B /* Upload dSYMs to Crashlytics */,
 			);
 			buildRules = (
 			);
@@ -396,6 +397,26 @@
 			shellPath = /bin/sh;
 			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-Runner/Pods-Runner-frameworks.sh\"\n";
 			showEnvVarsInLog = 0;
+		};
+		C7A51F0E2D8B4E6A9F013D5B /* Upload dSYMs to Crashlytics */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}",
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${PRODUCT_NAME}",
+				"${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Info.plist",
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+				"$(PROJECT_DIR)/Runner/GoogleService-Info.plist",
+			);
+			name = "Upload dSYMs to Crashlytics";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Sends dSYMs to Firebase Crashlytics so crash reports are readable.\n# Archive builds only (flutter build ipa / Xcode Archive).\nif [ \"${ACTION}\" != \"install\" ]; then\n  exit 0\nfi\n# The whole folder: Runner, App.framework (Dart code), Flutter and pods.\n# A failed upload does not break the release, it is only logged.\nif \"${PODS_ROOT}/FirebaseCrashlytics/upload-symbols\" -gsp \"${PROJECT_DIR}/Runner/GoogleService-Info.plist\" -p ios \"${DWARF_DSYM_FOLDER_PATH}\"; then\n  echo \"Crashlytics: dSYMs uploaded\"\nelse\n  echo \"warning: Crashlytics: dSYM upload failed, upload manually, see docs/FCM_SETUP.md\"\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
