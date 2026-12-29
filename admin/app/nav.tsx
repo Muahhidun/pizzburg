@@ -106,7 +106,9 @@ export function Nav() {
   const bare =
     pathname === '/' ||
     pathname.startsWith('/dispatch') ||
-    pathname.startsWith('/courier') ||
+    // Именно /courier: у «Курьеров» (/couriers) меню должно быть
+    pathname === '/courier' ||
+    pathname.startsWith('/courier/') ||
     pathname.startsWith('/kassa');
 
   useEffect(() => {

@@ -9,7 +9,7 @@ import { GuaranteeCfg, GuaranteePanel } from '../kassa/couriers-tab';
  * одном месте. Раньше трансляция и гарантия были в экране кассира, а
  * автоотметки и уведомления клиентам — только в базе.
  */
-type Rules = { liveAll: boolean; traceAuto: boolean; customerNotices: boolean };
+type Rules = { liveAll: boolean; traceAuto: boolean; customerNotices: boolean; routeAlerts: boolean };
 
 const RULES: { key: keyof Rules; title: string; on: string; off: string; confirmOn?: string; confirmOff?: string }[] = [
   {
@@ -31,6 +31,12 @@ const RULES: { key: keyof Rules; title: string; on: string; off: string; confirm
     on: 'Клиент получает «курьер в пути» и «курьер у вас» в приложении.',
     off: 'Клиенту про курьера не пишем.',
     confirmOff: 'Выключить уведомления клиентам? Они перестанут получать «курьер в пути».',
+  },
+  {
+    key: 'routeAlerts',
+    title: '🧭 Крюки и долгий возврат — в группу руководства',
+    on: 'После поездки сверяем трек с адресами. Возвращался на 20 минут дольше обычного, проехал 5 лишних км или ехал без геопозиции — сообщение без звука со ссылкой на карту. Курьеру не пишем.',
+    off: 'Маршруты не проверяем и в группу не пишем. Карту поездки можно открыть в «Отчёте доставок».',
   },
 ];
 

@@ -7,6 +7,7 @@ import { DeliveriesView } from './deliveries';
 import { ForecastView } from './forecast';
 import { RulesView } from './rules';
 import { TaxiView } from './taxi';
+import { TripsView } from './trips';
 
 /**
  * «Курьеры» (Дом, 20.12.2026): всё про курьеров на одной странице. Раньше
@@ -20,6 +21,7 @@ const TABS = [
   { id: 'rules', label: 'Правила', hint: 'Трансляция, автоотметки, уведомления клиентам, гарантия' },
   { id: 'forecast', label: 'Прогноз', hint: 'Сколько курьеров нужно по часам' },
   { id: 'deliveries', label: 'Отчёт доставок', hint: 'Где уходит время, по дням, по курьерам, Wolt' },
+  { id: 'trips', label: 'Маршруты', hint: 'Крюки, стоянки и долгий возврат по геопозиции' },
   { id: 'taxi', label: 'Такси и Wolt', hint: 'Поездки на такси и резервный курьер Wolt Drive' },
 ] as const;
 type Tab = (typeof TABS)[number]['id'];
@@ -62,6 +64,7 @@ export default function CouriersPage() {
       {tab === 'rules' && <RulesView />}
       {tab === 'forecast' && <ForecastView />}
       {tab === 'deliveries' && <DeliveriesView />}
+      {tab === 'trips' && <TripsView />}
       {tab === 'taxi' && <TaxiView />}
     </div>
   );

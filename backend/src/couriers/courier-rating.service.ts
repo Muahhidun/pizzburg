@@ -12,6 +12,7 @@ import { courierSettings } from './courier-settings';
 import { slowCouriers, slowText, Trip } from './slow-trips';
 import { buildNorm, indexText, rankSpeed, SpeedRow, SpeedTrip } from './speed-rating';
 import { orderOf } from './task-order';
+import { buildTripNorm, TripNorm } from './trip-norm';
 
 const DEFAULT_TIMEZONE = 'Asia/Almaty';
 /** Место в рейтинге — от 6 одиночных поездок за неделю и минимум в 2 разных дня (Дом, 06.12.2026) */
@@ -19,6 +20,8 @@ const MIN_TRIPS = 6;
 const MIN_DAYS = 2;
 const NORM_DAYS = 28;
 const CACHE_MS = 10 * 60_000;
+/** Обычное время поездки меняется медленно — раз в 6 часов достаточно */
+const TRIP_NORM_MS = 6 * 60 * 60_000;
 
 type Week = { from: Date; to: Date; label: string; key: string };
 type Rated = { week: Week; rows: (SpeedRow & { name: string })[] };
@@ -31,6 +34,7 @@ type Rated = { week: Week; rows: (SpeedRow & { name: string })[] };
 export class CourierRatingService {
   private readonly logger = new Logger(CourierRatingService.name);
   private readonly cache = new Map<string, { at: number; value: Rated }>();
+  private readonly norms = new Map<string, { at: number; value: Promise<TripNorm> }>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -93,6 +97,22 @@ export class CourierRatingService {
       });
     }
     return out;
+  }
+
+  /** Обычное время поездки по расстоянию за 4 недели — для вопросов курьеру и тревог */
+  tripNorm(tenantId: string, now = new Date()): Promise<TripNorm> {
+    const hit = this.norms.get(tenantId);
+    if (hit && now.getTime() - hit.at < TRIP_NORM_MS) return hit.value;
+    const value = (async () => {
+      const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true, settings: true } });
+      const timezone = ((tenant?.settings as any)?.timezone as string) ?? DEFAULT_TIMEZONE;
+      const from = new Date(now.getTime() - NORM_DAYS * 86_400_000);
+      return buildTripNorm(await this.trips(tenantId, tenant?.slug ?? '', from, now, timezone));
+    })();
+    this.norms.set(tenantId, { at: now.getTime(), value });
+    // Не посчиталось — не запоминаем ошибку на 6 часов
+    value.catch(() => this.norms.delete(tenantId));
+    return value;
   }
 
   async rating(tenantId: string, offset = 0, now = new Date()): Promise<Rated> {

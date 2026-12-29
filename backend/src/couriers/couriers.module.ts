@@ -26,6 +26,7 @@ import { CourierLiveCallService } from './courier-live-call';
 import { HousePointsService } from './house-points';
 import { CourierLiveService } from './courier-live.service';
 import { CourierRatingService } from './courier-rating.service';
+import { CourierRouteService } from './courier-route.service';
 /**
  * Курьерский модуль (docs/COURIER_SYSTEM_SPEC.md, DECISIONS §14).
  * Telegram и Prisma глобальные, поэтому импортов не нужно.
@@ -49,6 +50,7 @@ import { CourierRatingService } from './courier-rating.service';
     CourierLiveCallService,
     HousePointsService,
     CourierRatingService,
+    CourierRouteService,
     CourierLiveService,
     PosterImportService,
     CourierRegistrationService,
@@ -62,6 +64,7 @@ import { CourierRatingService } from './courier-rating.service';
     HousePointsService,
     CourierLiveService,
     CourierRatingService,
+    CourierRouteService,
     CourierRegistrationService,
     DispatchBoardService,
     CourierReportService,
