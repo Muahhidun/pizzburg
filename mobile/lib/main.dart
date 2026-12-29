@@ -65,6 +65,8 @@ Future<void> main() async {
   AppLifecycleListener(
     onResume: () {
       unawaited(appConfig.refresh());
+      // Открывали без сети — вернулись, когда она появилась
+      unawaited(auth.resumeSession());
       // Человек мог включить уведомления в настройках телефона
       unawaited(push.recheck());
     },

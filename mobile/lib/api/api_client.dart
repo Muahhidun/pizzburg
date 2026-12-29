@@ -609,13 +609,17 @@ class ApiClient {
             : body['message'].toString();
       }
     } catch (_) {}
-    throw ApiException(message);
+    throw ApiException(message, statusCode: res.statusCode);
   }
 }
 
 class ApiException implements Exception {
   final String message;
-  ApiException(this.message);
+
+  /// Код ответа. По нему отличаем «сервер не признал сессию» (401) от
+  /// всего остального: текст меняется и переводится.
+  final int? statusCode;
+  ApiException(this.message, {this.statusCode});
   @override
   String toString() => message;
 }

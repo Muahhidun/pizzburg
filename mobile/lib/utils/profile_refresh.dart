@@ -13,8 +13,16 @@ import '../state/auth.dart';
 /// шлём. Вошедшему говорим, почему список не обновился.
 Future<void> refreshProfile(BuildContext context) async {
   final auth = context.read<AuthState>();
-  if (!auth.isAuthenticated) return;
   final messenger = ScaffoldMessenger.of(context);
+  if (auth.sessionPending) {
+    // Запускались без сети: вход сохранён, профиль ещё не пришёл
+    await auth.resumeSession();
+    if (auth.sessionPending && messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(S.tryAgainShort)));
+    }
+    return;
+  }
+  if (!auth.isAuthenticated) return;
   try {
     await auth.refresh();
   } catch (e) {

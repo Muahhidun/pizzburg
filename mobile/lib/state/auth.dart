@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../api/api_client.dart';
@@ -56,11 +58,68 @@ class AuthState extends ChangeNotifier {
     final token = prefs.getString(_tokenKey);
     if (token == null) return;
     api.token = token;
+    await _resume();
+  }
+
+  /// Вход сохранён, но профиль ещё не пришёл: приложение открыли без сети
+  /// или сервер не ответил.
+  bool get sessionPending => api.token != null && _profile == null;
+
+  Future<void>? _resuming;
+  Timer? _retry;
+  int _failures = 0;
+
+  /// Дотянуть профиль, если при запуске не получилось.
+  ///
+  /// Зовут таймер, возврат в приложение и загрузка меню; когда дотягивать
+  /// нечего, не делает ничего.
+  Future<void> resumeSession() {
+    if (!sessionPending) return Future.value();
+    return _resuming ??= _resume(late: true).whenComplete(() {
+      _resuming = null;
+    });
+  }
+
+  /// Из аккаунта выводит только ответ 401 — сервер сам не признал сессию.
+  /// Раньше выводила любая ошибка: открыл приложение в лифте — и снова
+  /// вход по коду.
+  Future<void> _resume({bool late = false}) async {
+    _retry?.cancel();
+    final token = api.token;
     try {
-      await refresh();
-    } catch (_) {
-      await logout();
+      final profile = await api.me();
+      // Пока ждали, человек мог войти заново: чужой ответ не подставляем
+      if (api.token != token) return;
+      _profile = profile;
+      _failures = 0;
+      notifyListeners();
+      // При обычном запуске push и избранное поднимает `main`
+      if (late) unawaited(afterLogin?.call());
+    } catch (e) {
+      if (api.token != token) return;
+      if (e is ApiException && e.statusCode == 401) {
+        await _dropSession();
+        return;
+      }
+      _failures++;
+      final seconds = switch (_failures) {
+        1 => 3,
+        2 => 6,
+        _ => 15,
+      };
+      _retry = Timer(Duration(seconds: seconds), resumeSession);
     }
+  }
+
+  /// Сервер отозвал сессию. Сначала чистим своё: пока отключаются
+  /// уведомления, человек уже может входить заново.
+  Future<void> _dropSession() async {
+    api.token = null;
+    _profile = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_tokenKey);
+    notifyListeners();
+    await beforeLogout?.call();
   }
 
   Future<Map<String, dynamic>> requestOtp(
@@ -94,11 +153,18 @@ class AuthState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _retry?.cancel();
     await beforeLogout?.call();
     api.token = null;
     _profile = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_tokenKey);
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _retry?.cancel();
+    super.dispose();
   }
 }
