@@ -11,6 +11,7 @@ import '../widgets/motion.dart';
 import 'order_screen.dart';
 import '../i18n/strings.dart';
 import '../utils/order_times.dart';
+import '../utils/profile_refresh.dart';
 import '../widgets/app_route.dart';
 
 /// Экран «Заказы»: активный заказ крупно, ниже история с повтором.
@@ -128,7 +129,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
       backgroundColor: colors.page,
       body: SafeArea(
         child: RefreshIndicator(
-          onRefresh: auth.refresh,
+          onRefresh: () => refreshProfile(context),
           child: ListView(
             padding: EdgeInsets.fromLTRB(
               Gap.screen,

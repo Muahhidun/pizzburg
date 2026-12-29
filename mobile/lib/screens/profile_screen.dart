@@ -18,6 +18,7 @@ import '../i18n/lang.dart';
 import '../i18n/strings.dart';
 import '../widgets/app_route.dart';
 import '../widgets/app_promo.dart';
+import '../utils/profile_refresh.dart';
 
 /// Профиль по прототипу «Сигнал».
 ///
@@ -138,7 +139,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       backgroundColor: c.page,
       body: SafeArea(
         child: RefreshIndicator(
-          onRefresh: auth.refresh,
+          onRefresh: () => refreshProfile(context),
           child: ListView(
             padding: EdgeInsets.fromLTRB(
               Gap.screen,
