@@ -7,6 +7,8 @@ import { CourierRegistrationService } from './courier-registration.service';
 import { localDayStartUtc, localYmd } from './delivery-forecast.service';
 
 const DEFAULT_TIMEZONE = 'Asia/Almaty';
+/** Отклонённые заявки показываем столько дней: дольше ошибку не ищут */
+const REJECTED_DAYS = 30;
 
 /** Что видит кассир о курьере в «Кассе» → «Курьеры» */
 export interface RosterCourier {
@@ -71,7 +73,7 @@ export class CourierRosterService {
     const timezone: string = (tenant?.settings as any)?.timezone ?? DEFAULT_TIMEZONE;
     const dayStart = localDayStartUtc(localYmd(now, timezone), timezone);
 
-    const [couriers, shifts, delivered, payouts, applications] = await Promise.all([
+    const [couriers, shifts, delivered, payouts, applications, rejected] = await Promise.all([
       this.prisma.courier.findMany({
         where: { tenantId, status: 'ACTIVE' },
         select: {
@@ -104,6 +106,11 @@ export class CourierRosterService {
         where: { tenantId, status: 'PENDING' },
         orderBy: { createdAt: 'asc' },
         select: { id: true, fullName: true, phone: true, selfieFileId: true, createdAt: true },
+      }),
+      this.prisma.courier.findMany({
+        where: { tenantId, status: 'REJECTED', approvedAt: { gte: new Date(now.getTime() - REJECTED_DAYS * 86_400_000) } },
+        orderBy: { approvedAt: 'desc' },
+        select: { id: true, fullName: true, phone: true, selfieFileId: true, approvedAt: true, approvedBy: true },
       }),
     ]);
 
@@ -196,6 +203,15 @@ export class CourierRosterService {
         hasPhoto: !!a.selfieFileId,
         createdAt: a.createdAt.toISOString(),
       })),
+      // Отклонили по ошибке — кассир принимает отсюда же (Дом, 29.12.2026)
+      rejected: rejected.map((a) => ({
+        id: a.id,
+        name: a.fullName,
+        phone: a.phone,
+        hasPhoto: !!a.selfieFileId,
+        rejectedAt: a.approvedAt?.toISOString() ?? null,
+        rejectedBy: a.approvedBy,
+      })),
       // Итог для конца смены: кто ещё не рассчитан и у кого наличные
       summary: {
         onShift: onShift.length,
@@ -229,6 +245,11 @@ export class CourierRosterService {
 
   decide(tenantId: string, courierId: string, approve: boolean, who: string) {
     return this.registration.decide(tenantId, courierId, approve ? 'ACTIVE' : 'REJECTED', who);
+  }
+
+  /** Принять заявку, которую отклонили по ошибке */
+  unreject(tenantId: string, courierId: string, who: string) {
+    return this.registration.decide(tenantId, courierId, 'ACTIVE', who, 'REJECTED');
   }
 
   /**

@@ -18,6 +18,8 @@ function service() {
       findMany: async ({ where }: any) =>
         where.status === 'ACTIVE'
           ? couriers
+          : where.status === 'REJECTED'
+          ? [{ id: 'x', fullName: 'Отклонён Зря', phone: '+7708', selfieFileId: null, approvedAt: at(13), approvedBy: 'Кассир' }]
           : [{ id: 'n', fullName: 'Новый Курьер', phone: '+7709', selfieFileId: 'f9', createdAt: at(12) }],
     },
     courierShift: {
@@ -60,6 +62,7 @@ test('на смене, отработали, остальные и заявки'
   assert.deepEqual(r.debts, []);
   assert.deepEqual(r.applications.map((a) => a.name), ['Новый Курьер']);
   assert.equal(r.applications[0].hasPhoto, true);
+  assert.deepEqual(r.rejected.map((a) => [a.name, a.rejectedBy]), [['Отклонён Зря', 'Кассир']]);
 });
 
 test('итог для конца смены: кто не рассчитан и сколько наличных', async () => {

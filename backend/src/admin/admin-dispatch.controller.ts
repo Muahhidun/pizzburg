@@ -366,6 +366,15 @@ export class AdminCouriersController {
     return { ok: true };
   }
 
+  /** Принять отклонённую по ошибке заявку — те же права, что и решение по новой */
+  @Post(':id/unreject')
+  @HttpCode(200)
+  async unreject(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    const done = await this.roster.unreject(actor.tenantId, id, actor.displayName);
+    if (!done) throw new BadRequestException('Заявку уже приняли');
+    return { ok: true };
+  }
+
   /** Удалить (отключить) курьера: из списков и вызовов, история остаётся */
   @Post(':id/remove')
   @HttpCode(200)

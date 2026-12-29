@@ -213,6 +213,30 @@ test('второе нажатие на ту же карточку ничего �
   assert.equal(answers.at(-1)!.payload.text, 'Уже обработано');
 });
 
+test('отклонили по ошибке: на той же карточке можно принять, второй раз — нет', async () => {
+  const f = fixture();
+  await registerFully(f);
+  const id = f.couriers[0].id;
+  await f.callback(`courier:reject:${id}`, CASH_CHAT, undefined, true);
+  assert.equal(f.couriers[0].status, 'REJECTED');
+  const card = f.calls.filter((x) => x.method === 'editMessageCaption').at(-1)!;
+  const button = card.payload.reply_markup.inline_keyboard[0][0];
+  assert.match(button.text, /принять/);
+  // Старая кнопка «Подтвердить» с другой карточки отказ не отменяет
+  await f.callback(`courier:approve:${id}`, CASH_CHAT);
+  assert.equal(f.couriers[0].status, 'REJECTED');
+  await f.callback(button.callback_data, COURIER_TG);
+  assert.equal(f.couriers[0].status, 'REJECTED', 'сам курьер себя принять не может');
+
+  await f.callback(button.callback_data, CASH_CHAT, undefined, true);
+  assert.equal(f.couriers[0].status, 'ACTIVE');
+  assert.match(f.audit.at(-1)!.summary, /раньше отклонили/);
+  assert.match(f.sentTexts().at(-1)!, /Вы подтверждены/);
+  assert.deepEqual(f.calls.filter((x) => x.method === 'editMessageCaption').at(-1)!.payload.reply_markup.inline_keyboard, []);
+  await f.callback(button.callback_data, CASH_CHAT);
+  assert.equal(f.calls.filter((x) => x.method === 'answerCallbackQuery').at(-1)!.payload.text, 'Уже обработано');
+});
+
 test('кнопка подтверждения вне чата кассы не работает', async () => {
   const f = fixture();
   await registerFully(f);
