@@ -116,6 +116,9 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
         _digits,
         channel: channel,
       );
+      // Ответ идёт несколько секунд, и человек успевает закрыть экран.
+      // setState на закрытом экране — «падение» в отчётах Crashlytics.
+      if (!mounted) return;
       Haptics.success();
       final viaTelegram = res['channel'] == 'telegram';
       _smsTimer?.cancel();
@@ -135,6 +138,7 @@ class _LoginScreenState extends State<LoginScreen> with WidgetsBindingObserver {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = _message(e);
         _busy = false;

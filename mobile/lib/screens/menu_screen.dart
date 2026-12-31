@@ -354,12 +354,16 @@ class _MenuScreenState extends State<MenuScreen> {
 
   Future<_CatalogData> _load() async {
     final api = context.read<ApiClient>();
-    final authed = context.read<AuthState>().isAuthenticated;
+    final auth = context.read<AuthState>();
 
     // Меню и режим — обязательные; повтор и адреса нужны только вошедшим
     // и не должны ронять экран, если не пришли.
     final menu = await api.fetchMenu();
     final availability = await api.fetchAvailability();
+    // Меню пришло — значит, сеть есть: если запускались без неё, сейчас
+    // самое время вернуть вход, иначе адреса и повтор не загрузятся.
+    await auth.resumeSession();
+    final authed = auth.isAuthenticated;
     LastOrder? last;
     List<SavedAddress> addresses = const [];
     if (authed) {
