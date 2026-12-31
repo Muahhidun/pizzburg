@@ -20,6 +20,7 @@ import { DeliveryForecastService } from '../couriers/delivery-forecast.service';
 import { CourierLiveService } from '../couriers/courier-live.service';
 import { HousePointsService } from '../couriers/house-points';
 import { CourierRatingService } from '../couriers/courier-rating.service';
+import { CourierRouteService } from '../couriers/courier-route.service';
 import { CourierRosterService } from '../couriers/courier-roster.service';
 import { CourierActivityService } from '../couriers/courier-activity.service';
 import { CourierGuaranteeService } from '../couriers/courier-guarantee';
@@ -165,7 +166,22 @@ export class AdminCouriersController {
     private readonly activity: CourierActivityService,
     private readonly guarantee: CourierGuaranteeService,
     private readonly prisma: PrismaService,
+    private readonly routes: CourierRouteService,
   ) {}
+
+  /** Поездки с крюком, стоянкой или долгим возвратом за N дней (только владелец) */
+  @Get('trips')
+  @AdminRoles(StaffRole.OWNER)
+  trips(@AdminActor() actor: AdminActorValue, @Query('days') days?: string) {
+    return this.routes.flagged(actor.tenantId, Math.min(Math.max(Number(days) || 7, 1), 60));
+  }
+
+  /** Маршрут поездки по заказу — для карты (только владелец) */
+  @Get('trips/:taskId')
+  @AdminRoles(StaffRole.OWNER)
+  trip(@AdminActor() actor: AdminActorValue, @Param('taskId') taskId: string) {
+    return this.routes.trip(actor.tenantId, taskId);
+  }
 
   /** Гарантия за смену: кому включена и ставка (только владелец) */
   @Get('guarantee')
@@ -363,6 +379,15 @@ export class AdminCouriersController {
   async decision(@AdminActor() actor: AdminActorValue, @Param('id') id: string, @Body() dto: DecisionDto) {
     const done = await this.roster.decide(actor.tenantId, id, dto.approve, actor.displayName);
     if (!done) throw new BadRequestException('Заявку уже обработали');
+    return { ok: true };
+  }
+
+  /** Принять отклонённую по ошибке заявку — те же права, что и решение по новой */
+  @Post(':id/unreject')
+  @HttpCode(200)
+  async unreject(@AdminActor() actor: AdminActorValue, @Param('id') id: string) {
+    const done = await this.roster.unreject(actor.tenantId, id, actor.displayName);
+    if (!done) throw new BadRequestException('Заявку уже приняли');
     return { ok: true };
   }
 

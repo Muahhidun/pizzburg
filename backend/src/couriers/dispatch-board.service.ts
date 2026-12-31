@@ -330,6 +330,14 @@ export class DispatchBoardService implements OnModuleInit {
           .sort((a, b) => a.getTime() - b.getTime())[0] ?? null,
     };
 
+    // «Долго в пути» — от обычного времени на такое расстояние, как в тревогах
+    const legs = new Map<string, { expectedMin: number | null; prevDoneAt: Date | null | undefined }>();
+    if (this.alerts?.boardLeg) {
+      for (const t of tasks) {
+        if (t.status === 'PICKED_UP') legs.set(t.id, await this.alerts.boardLeg(device.tenantId, t));
+      }
+    }
+
     const qr = createQrToken(device.venueId, now.getTime());
     return {
       now: now.toISOString(),
@@ -372,7 +380,7 @@ export class DispatchBoardService implements OnModuleInit {
         // Заказ из Poster (старое приложение) — данные из снимка
         const o = orderOf(raw);
         const ext = externalOf(raw.external);
-        const t = { ...raw, order: { createdAt: o.createdAt, scheduledAt: o.scheduledAt } };
+        const t = { ...raw, ...legs.get(raw.id), order: { createdAt: o.createdAt, scheduledAt: o.scheduledAt } };
         return {
         id: t.id,
         kind: t.kind,

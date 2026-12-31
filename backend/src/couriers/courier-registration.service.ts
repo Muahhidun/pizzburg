@@ -23,6 +23,8 @@ export const COURIER_START_PAYLOAD = 'courier';
 const CB_CONSENT = 'courier:consent';
 const CB_APPROVE = 'courier:approve:';
 const CB_REJECT = 'courier:reject:';
+/** Отклонили по ошибке: принять уже отклонённую заявку */
+const CB_UNREJECT = 'courier:unreject:';
 
 type Step = 'CONSENT' | 'NAME' | 'PHONE' | 'SELFIE';
 
@@ -314,6 +316,10 @@ export class CourierRegistrationService implements OnModuleInit {
       await this.onDecision(tenantId, cb, data.slice(CB_REJECT.length), 'REJECTED');
       return true;
     }
+    if (data.startsWith(CB_UNREJECT)) {
+      await this.onDecision(tenantId, cb, data.slice(CB_UNREJECT.length), 'ACTIVE', 'REJECTED');
+      return true;
+    }
     return false;
   }
 
@@ -340,6 +346,7 @@ export class CourierRegistrationService implements OnModuleInit {
     cb: TgCallbackQuery,
     courierId: string,
     next: 'ACTIVE' | 'REJECTED',
+    from: 'PENDING' | 'REJECTED' = 'PENDING',
   ) {
     const chatId = String(cb.message?.chat.id ?? '');
     const staffChats = await this.telegram.staffChatIds(tenantId);
@@ -349,7 +356,7 @@ export class CourierRegistrationService implements OnModuleInit {
     }
 
     const actor = tgUserLabel(cb.from);
-    const courier = await this.decide(tenantId, courierId, next, actor);
+    const courier = await this.decide(tenantId, courierId, next, actor, from);
     if (!courier) {
       await this.answer(tenantId, cb.id, 'Уже обработано');
       return;
@@ -381,7 +388,13 @@ export class CourierRegistrationService implements OnModuleInit {
           message_id: cb.message.message_id,
           ...(isPhoto ? { caption: body } : { text: body }),
           parse_mode: 'HTML',
-          reply_markup: { inline_keyboard: [] },
+          // Промахнулись кнопкой — исправить можно на той же карточке
+          reply_markup: {
+            inline_keyboard:
+              next === 'REJECTED'
+                ? [[{ text: '↩️ Отклонили по ошибке — принять', callback_data: `${CB_UNREJECT}${courier.id}` }]]
+                : [],
+          },
         },
       );
       if (error) this.logger.warn(`Карточку не обновили: ${error}`);
@@ -391,12 +404,19 @@ export class CourierRegistrationService implements OnModuleInit {
   /**
    * Решение по заявке курьера — из Telegram или из «Кассы» на сайте
    * (Дом, 28.11.2026). Атомарно: из двух одновременных нажатий сработает
-   * одно. null — заявку уже обработали.
+   * одно. null — заявку уже обработали. `from: 'REJECTED'` — принять
+   * отклонённую по ошибке: заново курьер подать заявку не может.
    */
-  async decide(tenantId: string, courierId: string, next: 'ACTIVE' | 'REJECTED', actor: string) {
+  async decide(
+    tenantId: string,
+    courierId: string,
+    next: 'ACTIVE' | 'REJECTED',
+    actor: string,
+    from: 'PENDING' | 'REJECTED' = 'PENDING',
+  ) {
     const now = new Date();
     const changed = await this.prisma.courier.updateMany({
-      where: { id: courierId, tenantId, status: 'PENDING' },
+      where: { id: courierId, tenantId, status: from },
       data:
         next === 'ACTIVE'
           ? { status: 'ACTIVE', approvedBy: actor, approvedAt: now }
@@ -413,7 +433,9 @@ export class CourierRegistrationService implements OnModuleInit {
         action: next === 'ACTIVE' ? 'COURIER_APPROVED' : 'COURIER_REJECTED',
         entityType: 'Courier',
         entityId: courierId,
-        summary: `${next === 'ACTIVE' ? 'Подтверждён' : 'Отклонён'} курьер ${courier.fullName}`,
+        summary:
+          `${next === 'ACTIVE' ? 'Подтверждён' : 'Отклонён'} курьер ${courier.fullName}` +
+          (from === 'REJECTED' ? ' (раньше отклонили)' : ''),
       },
     });
 

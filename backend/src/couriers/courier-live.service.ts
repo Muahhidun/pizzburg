@@ -20,7 +20,7 @@ import { TgUpdate } from '../telegram/telegram.types';
 export const LIVE_EVENT = 'LIVE_LOCATION';
 
 /** Выключатели в «Курьеры → Правила» */
-export const COURIER_RULES = ['liveAll', 'traceAuto', 'customerNotices'] as const;
+export const COURIER_RULES = ['liveAll', 'traceAuto', 'customerNotices', 'routeAlerts'] as const;
 
 type TgLocation = {
   latitude: number;
@@ -174,6 +174,7 @@ export class CourierLiveService implements OnModuleInit {
       liveAll: c.liveAll === true,
       traceAuto: c.traceAuto !== false,
       customerNotices: c.customerNotices !== false,
+      routeAlerts: c.routeAlerts !== false,
     };
   }
 

@@ -52,6 +52,15 @@ type Roster = {
   finished: Courier[];
   others: Courier[];
   applications: { id: string; name: string; phone: string | null; hasPhoto: boolean; createdAt: string }[];
+  /** Отклонённые за 30 дней: можно принять, если отклонили по ошибке */
+  rejected?: {
+    id: string;
+    name: string;
+    phone: string | null;
+    hasPhoto: boolean;
+    rejectedAt: string | null;
+    rejectedBy: string | null;
+  }[];
   summary: {
     onShift: number;
     worked: number;
@@ -173,6 +182,36 @@ export function CouriersTab({ ownerTools = false }: { ownerTools?: boolean }) {
               ))}
             </ul>
           </section>
+        )}
+
+        {!!data.rejected?.length && (
+          <details>
+            <summary className="mb-2 cursor-pointer font-semibold">Отклонённые заявки · {data.rejected.length}</summary>
+            <ul className="space-y-2">
+              {data.rejected.map((a) => (
+                <li key={a.id} className="flex items-center gap-3 rounded-2xl bg-white p-3 dark:bg-neutral-900">
+                  <Photo id={a.id} has={a.hasPhoto} size={48} />
+                  <div className="flex-1">
+                    <div className="font-medium">{a.name || 'Без имени'}</div>
+                    <div className="text-xs text-neutral-500">
+                      {a.phone ?? '—'} · отклонили {dm(a.rejectedAt)} {hm(a.rejectedAt)}
+                      {a.rejectedBy && ` · ${a.rejectedBy}`}
+                    </div>
+                  </div>
+                  <button
+                    disabled={!!busy}
+                    onClick={() => {
+                      if (confirm(`Принять ${a.name}? Сверьте удостоверение: ФИО должно совпасть.`))
+                        act(`u${a.id}`, `/admin/couriers/${a.id}/unreject`);
+                    }}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white"
+                  >
+                    Принять
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
 
         {/* Итог для конца смены */}

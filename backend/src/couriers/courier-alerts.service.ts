@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { DeliveryTaskKind, DeliveryTaskStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -8,7 +8,11 @@ import { COURIER_DEFAULTS, CourierSettings, courierSettings } from './courier-se
 import { shortName } from './names';
 import { orderOf } from './task-order';
 import { notHandedToWolt } from './wolt-handoff';
-import { distanceKm } from './batching';
+import { distanceKm, Point } from './batching';
+import { CourierRatingService } from './courier-rating.service';
+import { LIVE_EVENT } from './courier-live.service';
+import { tracePoints, TRACE } from './courier-trace';
+import { alertAfterMin, APPROACH_WINDOW_MS, approaching, askAfterMin, secondLegMin } from './trip-norm';
 
 /**
  * Тревоги (docs/COURIER_SYSTEM_SPEC.md §11).
@@ -34,6 +38,8 @@ export interface AlertTask {
   prevDoneAt?: Date | null;
   /// «Я на месте»: курьер у дома и ждёт клиента — «долго в пути» не про него
   arrivedAt?: Date | null;
+  /// Обычное время этого отрезка, мин (trip-norm.ts). Нет — старые пороги
+  expectedMin?: number | null;
   order: { createdAt: Date; scheduledAt: Date | null };
 }
 
@@ -145,14 +151,16 @@ export function onWaySince(task: {
 }
 
 /**
- * Через сколько минут от `onWaySince` — «долго в пути»: одиночный и первый
- * в связке — 20, второй — 15 после первого. Если связку не загрузили,
- * второй считаем от «Забрал» с запасом на первый.
+ * Через сколько минут от `onWaySince` — «долго в пути»: в полтора раза
+ * дольше обычного на такое расстояние (Дом, 29.12.2026). Обычного времени
+ * нет — запасные пороги: одиночный и первый в связке — 20, второй — 15 после
+ * первого. Если связку не загрузили, второй считаем от «Забрал» с запасом.
  */
 export function onWayLimit(
-  task: { batchSeq?: number | null; prevDoneAt?: Date | null },
+  task: { batchSeq?: number | null; prevDoneAt?: Date | null; expectedMin?: number | null },
   cfg: Pick<CourierSettings, 'alertOnWayMin' | 'alertOnWaySecondMin'>,
 ): number {
+  if (task.expectedMin != null && !(isFollowing(task) && task.prevDoneAt === undefined)) return alertAfterMin(task.expectedMin);
   if (!isFollowing(task)) return cfg.alertOnWayMin;
   return task.prevDoneAt === undefined
     ? cfg.alertOnWayMin + cfg.alertOnWaySecondMin
@@ -167,6 +175,7 @@ export class CourierAlertsService {
     private readonly prisma: PrismaService,
     private readonly telegram: TelegramService,
     private readonly assignment?: AssignmentService,
+    @Optional() private readonly ratings?: CourierRatingService,
   ) {}
 
   /** Очередь точки: сколько ждут и с какого времени ждёт первый */
@@ -197,7 +206,7 @@ export class CourierAlertsService {
   async check(now = new Date()) {
     const venues = await this.prisma.dispatchDevice.findMany({
       where: { isActive: true },
-      select: { venueId: true, tenantId: true, tenant: { select: { settings: true } } },
+      select: { venueId: true, tenantId: true, tenant: { select: { slug: true, settings: true } } },
       distinct: ['venueId'],
     });
     let sent = 0;
@@ -215,8 +224,9 @@ export class CourierAlertsService {
           ...notHandedToWolt,
         },
         include: {
-          order: { select: { number: true, createdAt: true, scheduledAt: true } },
+          order: { select: { number: true, createdAt: true, scheduledAt: true, address: true } },
           courier: { select: { fullName: true, phone: true, telegramUserId: true } },
+          venue: { select: { address: true, lat: true, lng: true } },
         },
       });
       for (const raw of tasks) {
@@ -226,6 +236,7 @@ export class CourierAlertsService {
           ...raw,
           order: { number: view.number, createdAt: view.createdAt, scheduledAt: view.scheduledAt },
           prevDoneAt: await this.prevDoneAt(raw),
+          expectedMin: (await this.leg(v.tenant, raw)).expectedMin,
           arrivedAt:
             raw.status === 'PICKED_UP'
               ? (
@@ -341,16 +352,53 @@ export class CourierAlertsService {
     if (error) this.logger.warn(`Тревога в Телеграме не обновилась: ${error}`);
   }
 
-  /** Через сколько минут после «Забрал» спросить «вы уже у клиента?» по расстоянию */
-  private async earlyAskMin(raw: { tenant: { slug: string }; venue: { address: string; lat: number | null; lng: number | null } | null; order?: unknown; external?: unknown }) {
-    if (!this.assignment || !raw.venue) return null;
+  /**
+   * Отрезок, который курьер везёт сейчас: точка клиента и обычное время до
+   * неё. Одиночный и первый в связке — от раздачи, второй — от первого
+   * клиента. Ошибка справочника тревоги не останавливает: старые пороги.
+   */
+  async leg(tenant: { slug: string; settings: unknown }, task: LegTask): Promise<{ expectedMin: number | null; target: Point | null }> {
+    const none = { expectedMin: null, target: null };
+    if (!this.assignment || !this.ratings || task.status !== 'PICKED_UP' || !task.venue) return none;
     try {
-      const from = await this.assignment.venuePoint(raw.tenant.slug, raw.venue);
-      const to = await this.assignment.pointOf(raw.tenant.slug, orderOf(raw as any).address);
-      return from && to ? earlyAskAt(distanceKm(from, to)) : null;
-    } catch {
-      return null;
+      const target = await this.assignment.pointOf(tenant.slug, orderOf(task as any).address);
+      if (isFollowing(task) && task.batchId) {
+        const prev = await this.prisma.deliveryTask.findFirst({
+          where: { batchId: task.batchId, batchSeq: { lt: task.batchSeq! } },
+          orderBy: { batchSeq: 'desc' },
+          select: { external: true, order: { select: { number: true, address: true } } },
+        });
+        const from = prev ? await this.assignment.pointOf(tenant.slug, orderOf(prev as any).address) : null;
+        return { expectedMin: secondLegMin(from && target ? distanceKm(from, target) : null, courierSettings(tenant.settings)), target };
+      }
+      const from = await this.assignment.venuePoint(tenant.slug, task.venue);
+      const norm = await this.ratings.tripNorm(task.tenantId);
+      return { expectedMin: norm(from && target ? distanceKm(from, target) : null), target };
+    } catch (e) {
+      this.logger.warn(`Обычное время поездки не посчитано: ${e instanceof Error ? e.message : String(e)}`);
+      return none;
     }
+  }
+
+  /** То же для плитки на планшете: обычное время и когда отдан первый в связке */
+  async boardLeg(tenantId: string, task: Omit<LegTask, 'venue'> & { venueId: string }) {
+    const [tenant, venue] = await Promise.all([
+      this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true, settings: true } }),
+      this.prisma.venue.findUnique({ where: { id: task.venueId }, select: { address: true, lat: true, lng: true } }),
+    ]);
+    const expectedMin = tenant ? (await this.leg(tenant, { ...task, venue })).expectedMin : null;
+    return { expectedMin, prevDoneAt: await this.prevDoneAt(task) };
+  }
+
+  /** По трансляции курьер прямо сейчас приближается к клиенту */
+  private async drivingTo(courierId: string | null, target: Point | null, now: Date): Promise<boolean> {
+    if (!courierId || !target) return false;
+    const events = await this.prisma.deliveryTaskEvent.findMany({
+      where: { courierId, type: LIVE_EVENT, at: { gte: new Date(now.getTime() - APPROACH_WINDOW_MS), lte: now } },
+      orderBy: { at: 'asc' },
+      select: { at: true, meta: true },
+    });
+    return approaching(tracePoints(events).filter((p) => p.acc == null || p.acc <= TRACE.maxAccM), target, now);
   }
 
   /**
@@ -367,7 +415,7 @@ export class CourierAlertsService {
         pickedUpAt: { gt: new Date(now.getTime() - 6 * 60 * 60_000) },
       },
       include: {
-        order: { select: { number: true, createdAt: true, scheduledAt: true } },
+        order: { select: { number: true, createdAt: true, scheduledAt: true, address: true } },
         courier: { select: { fullName: true, telegramUserId: true } },
         tenant: { select: { slug: true, settings: true } },
         venue: { select: { address: true, lat: true, lng: true } },
@@ -385,13 +433,22 @@ export class CourierAlertsService {
         select: { type: true, at: true },
       });
       const view = orderOf(raw);
+      const leg = await this.leg(raw.tenant, raw);
       const t = {
         ...raw,
         order: { number: view.number, createdAt: view.createdAt, scheduledAt: view.scheduledAt },
         prevDoneAt: await this.prevDoneAt(raw),
+        expectedMin: leg.expectedMin,
       };
-      const ask = courierAsk(t, events, cfg, now, await this.earlyAskMin(raw));
+      const ask = courierAsk(t, events, cfg, now);
       if (!ask) continue;
+      // Едет к клиенту — не отвлекаем (Дом, 29.12.2026), но только до порога
+      // тревоги: кружить и «приближаться» можно и час
+      if (ask === 'WHERE') {
+        const since = onWaySince(t);
+        const late = !since || now.getTime() - since.getTime() >= onWayLimit(t, cfg) * 60_000;
+        if (!late && (await this.drivingTo(raw.courierId, leg.target, now))) continue;
+      }
       await this.prisma.deliveryTaskEvent.create({
         data: { tenantId: raw.tenantId, taskId: raw.id, type: `ASK_${ask}`, actor: 'SYSTEM' },
       });
@@ -779,13 +836,25 @@ export function batchReportText(
 /** О чём спросить курьера в чате: «где вы?» в дороге или «ещё ждёте?» у клиента */
 export type CourierAsk = 'WHERE' | 'WAITING';
 
+/** Что нужно от задачи, чтобы посчитать её отрезок */
+type LegTask = {
+  tenantId: string;
+  status: string;
+  batchId?: string | null;
+  batchSeq?: number | null;
+  venue?: { address: string; lat: number | null; lng: number | null } | null;
+  order?: unknown;
+  external?: unknown;
+};
+
 /** События задачи, по которым видно, что спрашивали и что ответил курьер */
 export type AskEvent = { type: string; at: Date };
 
 /**
  * Вопрос курьеру (Дом, 28.11.2026). Идеальный путь — без лишних кнопок:
- * забрал, отдал, «Доставлен». Если к 18-й минуте заказ не отдан, бот
- * спрашивает: ещё везёте, на месте (ждёте клиента) или уже отдали.
+ * забрал, отдал, «Доставлен». Едет заметно дольше обычного для такого
+ * расстояния (`askAfterMin`; Дом, 29.12.2026, раньше — всегда на 18-й
+ * минуте) — бот спрашивает: ещё везёте, на месте или уже отдали.
  * «Ещё везу» — спросим снова через `askAgainOnWayMin`. «На месте» —
  * через `askWaitingMin` спросим, ждёт ли ещё (вдруг забыл «Доставлен»).
  * Один вопрос на каждый ответ: молчание не превращаем в спам.
@@ -795,8 +864,6 @@ export function courierAsk(
   events: AskEvent[],
   cfg: Pick<CourierSettings, 'alertOnWayMin' | 'alertOnWaySecondMin' | 'askBeforeAlertMin' | 'askAgainOnWayMin' | 'askWaitingMin'>,
   now = new Date(),
-  /** Спросить раньше — по расстоянию (`earlyAskAt`); только одиночный заказ или первый в связке */
-  earlyMin: number | null = null,
 ): CourierAsk | null {
   if (task.kind === 'PICKUP' || task.status !== 'PICKED_UP') return null;
   const last = (type: string) =>
@@ -820,8 +887,10 @@ export function courierAsk(
     if (mins(still) < cfg.askAgainOnWayMin || askedSince('ASK_WHERE', still)) return null;
     return 'WHERE';
   }
-  const late = onWayLimit(task, cfg) - cfg.askBeforeAlertMin;
-  const at = Math.max(0, earlyMin != null && !isFollowing(task) ? Math.min(late, earlyMin) : late);
+  const at =
+    task.expectedMin != null && !(isFollowing(task) && task.prevDoneAt === undefined)
+      ? askAfterMin(task.expectedMin)
+      : Math.max(0, onWayLimit(task, cfg) - cfg.askBeforeAlertMin);
   if (mins(since) < at || askedSince('ASK_WHERE', since)) return null;
   return 'WHERE';
 }
@@ -834,13 +903,4 @@ export function deliverRow(url: string | null, taskId: string) {
   return url
     ? [{ text: '✅ Уже отдал — отметить', web_app: { url: `${url}&deliver=${taskId}` } }]
     : [{ text: '✅ Уже отдал клиенту', callback_data: `dv:d:${taskId}` }];
-}
-
-/**
- * Когда спросить «вы уже у клиента?» (Дом, 07.12.2026): курьеры забывают
- * «Доставлен», а на 18-й минуте они уже у раздачи. Обычная поездка — около
- * 4 мин + 2,5 мин на км (норма рейтинга), спрашиваем через 3 мин после неё.
- */
-export function earlyAskAt(km: number): number {
-  return Math.ceil(4 + 2.5 * km + 3);
 }

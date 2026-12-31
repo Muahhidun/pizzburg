@@ -512,6 +512,11 @@ export function DeliveriesView() {
                     </td>
                     <td className="py-1 pr-3 tabular-nums">
                       {d.status === 'DELIVERED' ? clock(d.deliveredAt) : (STATUS[d.status] ?? d.status)}
+                      {d.status === 'DELIVERED' && d.courier && (
+                        <a href={`/couriers/trip?task=${d.id}`} className="ml-1 text-xs text-blue-600 underline">
+                          карта
+                        </a>
+                      )}
                     </td>
                     <td className="py-1 pr-3 tabular-nums text-neutral-600 dark:text-neutral-400">
                       {d.kitchen ?? '—'} / {d.wait ?? '—'} / {d.onWay ?? '—'}
