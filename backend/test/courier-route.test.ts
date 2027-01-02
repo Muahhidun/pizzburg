@@ -169,3 +169,15 @@ test('карта: линия туда и обратно, адрес, наход�
   assert.ok(t.points.some((p) => p.back) && t.points.some((p) => !p.back));
   assert.equal(t.lines.length, 3);
 });
+
+test('по дорогам объезд — в группу не пишем; сбой дорог — судим по прямой', async () => {
+  // 7 км туда и обратно к дому в 2 км по прямой
+  const around = drive([[5, 0, 0], [9, 0, 2.5], [13, 2, 2.5], [17, 2, 0], [20, 2, 0], [24, 2, 2.5], [28, 0, 2.5], [32, 0, 0]]);
+  const at = { deliveredAt: min(20) };
+  const ok = world(around, at);
+  ok.s.roads = () => ({ km: () => 7 });
+  assert.deepEqual((await ok.s.trip('t', 'k', min(60))).lines, []);
+  const broken = world(around, at);
+  broken.s.roads = () => { throw new Error('файл испорчен'); };
+  assert.match((await broken.s.trip('t', 'k', min(60))).lines.join(), /Крюк по пути к клиенту: проехал 7,\d км, по прямой 2,0/);
+});

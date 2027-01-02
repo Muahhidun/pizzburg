@@ -10,7 +10,7 @@ import { api } from '@/lib/api';
  * Синяя линия — к клиенту, оранжевая — обратно; стоянки — с минутами.
  */
 type Stop = { lat: number; lng: number; from: string; minutes: number };
-type Leg = { km: number; straightKm: number; minutes: number; stops: Stop[] };
+type Leg = { km: number; straightKm: number; roadKm?: number | null; minutes: number; stops: Stop[] };
 type Trip = {
   courier: string | null;
   pickedUpAt: string | null;
@@ -28,6 +28,7 @@ const BACK = '#ea580c';
 const clock = (iso: string | null) =>
   iso ? new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Almaty' }) : '—';
 const km = (v: number) => v.toFixed(1).replace('.', ',');
+const norm = (l: Leg) => (l.roadKm == null ? `по прямой ${km(l.straightKm)}` : `обычно ${km(l.roadKm)}`);
 const esc = (v: string) => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 export default function TripPage() {
@@ -126,18 +127,21 @@ export default function TripPage() {
           <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
             {trip.out && (
               <span>
-                <b style={{ color: OUT }}>━ К клиенту</b> {km(trip.out.km)} км (по прямой {km(trip.out.straightKm)}), {Math.round(trip.out.minutes)} мин
+                <b style={{ color: OUT }}>━ К клиенту</b> {km(trip.out.km)} км ({norm(trip.out)}), {Math.round(trip.out.minutes)} мин
               </span>
             )}
             {trip.back && (
               <span>
-                <b style={{ color: BACK }}>━ Обратно</b> {km(trip.back.km)} км (по прямой {km(trip.back.straightKm)}), {Math.round(trip.back.minutes)} мин
+                <b style={{ color: BACK }}>━ Обратно</b> {km(trip.back.km)} км ({norm(trip.back)}), {Math.round(trip.back.minutes)} мин
               </span>
             )}
           </div>
           <div ref={box} className="relative z-0 h-[65vh] min-h-80 w-full overflow-hidden rounded-xl" />
           <p className="text-xs text-neutral-500">
-            Нажмите на точку линии — увидите время. Дорога всегда длиннее прямой в полтора раза, это обычно.
+            Нажмите на точку линии — увидите время.{' '}
+            {(trip.out ?? trip.back)?.roadKm == null
+              ? 'Дорога всегда длиннее прямой в полтора раза, это обычно.'
+              : '«Обычно» — путь до адреса по дорогам города.'}
           </p>
         </>
       )}

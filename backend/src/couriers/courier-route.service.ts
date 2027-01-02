@@ -10,6 +10,7 @@ import { LIVE_EVENT } from './courier-live.service';
 import { analyzeTrip, backAt, clean, issueLines, RouteIssue, TripInput, TripRoute } from './courier-route';
 import { TracePoint, tracePoints } from './courier-trace';
 import { shortName } from './names';
+import { roadsNear } from './road-graph';
 import { orderOf } from './task-order';
 import { isTaxi } from './taxi-handoff';
 import { WOLT_FLAG } from './wolt-handoff';
@@ -44,6 +45,8 @@ export function routeAlertsOn(settings: unknown): boolean {
 @Injectable()
 export class CourierRouteService {
   private readonly logger = new Logger(CourierRouteService.name);
+  /** Дороги города; подменяется в тестах */
+  roads: (venue: Point) => { km(from: Point, to: Point): number | null } | null = roadsNear;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -94,7 +97,7 @@ export class CourierRouteService {
     if (legs.some((l) => ['NEW', 'READY', 'ASSIGNED', 'PICKED_UP'].includes(l.status))) return false;
     const trip = await this.load(legs, now);
     if (trip && !trip.closed) return false;
-    const route = trip ? analyzeTrip(trip.input) : null;
+    const route = trip ? analyzeTrip(this.withRoads(trip.input)) : null;
     // Мелочь не копим и не шлём: её видно на карте поездки из «Отчёта доставок»
     const issues = route?.loud ? route.issues : [];
     const numbers = legs.map((l) => orderOf(l).number);
@@ -203,13 +206,33 @@ export class CourierRouteService {
     };
   }
 
+  /** Обычный путь по дорогам. Не посчитался — судим по прямой, как раньше */
+  private withRoads(input: TripInput): TripInput {
+    if (input.approx) return input;
+    try {
+      const roads = this.roads(input.venue);
+      if (!roads) return input;
+      let outKm: number | null = 0;
+      let from = input.venue;
+      for (const { point } of input.drops) {
+        const km = roads.km(from, point);
+        outKm = outKm == null || km == null ? null : outKm + km;
+        from = point;
+      }
+      return { ...input, road: { outKm, backKm: roads.km(from, input.venue) } };
+    } catch (e) {
+      this.logger.warn(`Дороги города: ${e instanceof Error ? e.message : String(e)}`);
+      return input;
+    }
+  }
+
   /** Поездка для карты в админке */
   async trip(tenantId: string, taskId: string, now = new Date()) {
     const task = await this.prisma.deliveryTask.findFirst({ where: { id: taskId, tenantId }, include: taskInclude });
     if (!task) throw new NotFoundException('Поездка не найдена');
     const legs = await this.legs(task);
     const trip = await this.load(legs, now);
-    const route: TripRoute | null = trip ? analyzeTrip(trip.input) : null;
+    const route: TripRoute | null = trip ? analyzeTrip(this.withRoads(trip.input)) : null;
     const splitAt = route?.back?.from ?? null;
     const endAt = route?.back?.to ?? legs[legs.length - 1].deliveredAt?.toISOString() ?? null;
     return {
