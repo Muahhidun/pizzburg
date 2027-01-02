@@ -40,12 +40,16 @@ class CheckoutScreen extends StatefulWidget {
   /// Клиент в корзине отказался от акции ради баллов
   final bool skipPromotions;
 
+  /// Промокод из корзины: без него заказ посчитают по полной цене
+  final String? promoCode;
+
   const CheckoutScreen({
     super.key,
     required this.preview,
     this.initialPoints = 0,
     this.initialType = 'DELIVERY',
     this.skipPromotions = false,
+    this.promoCode,
   });
 
   @override
@@ -66,50 +70,65 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           (_availability.prepayFrom > 0 &&
               _total >= _availability.prepayFrom));
 
-  /// Цена доставки по выбранному адресу. Корзина считает без адреса, а в
-  /// некоторых районах доставка стоит иначе — спрашиваем сервер, как
-  /// только адрес появился или поменялся.
+  /// Расчёт под то, что выбрано здесь. Корзина считает без адреса, а в
+  /// некоторых районах доставка стоит иначе; акции зависят от способа
+  /// получения и от того, кто заказывает, — гость входит уже здесь.
   CartPreview? _quote;
 
-  /// Для какого адреса посчитан [_quote]
+  /// Для каких условий посчитан [_quote]
   String _quotedFor = '';
   Timer? _quoteTimer;
 
-  String get _addressKey => '${_street.text.trim()}|${_house.text.trim()}';
+  /// Акцию меняем на баллы, только пока баллы действительно списываются
+  bool get _skipPromotions => widget.skipPromotions && _points > 0;
 
-  /// Пока новый адрес не посчитан, зону прошлого не показываем
-  CartPreview? get _currentQuote =>
-      _type == 'DELIVERY' && _quotedFor == _addressKey ? _quote : null;
+  String get _quoteKey => [
+    _type,
+    if (_type == 'DELIVERY') ...[_street.text.trim(), _house.text.trim()],
+    context.read<AuthState>().isAuthenticated,
+    _skipPromotions,
+  ].join('|');
 
-  DeliveryZone? get _zone => _currentQuote?.zone;
+  /// Пока новые условия не посчитаны, прошлый расчёт не показываем
+  CartPreview? get _currentQuote => _quotedFor == _quoteKey ? _quote : null;
 
-  int get _deliveryFee => _type == 'DELIVERY'
-      ? (_currentQuote ?? widget.preview).deliveryFee
-      : 0;
+  CartPreview get _sums => _currentQuote ?? widget.preview;
+
+  DeliveryZone? get _zone => _type == 'DELIVERY' ? _currentQuote?.zone : null;
+
+  int get _deliveryFee => _type == 'DELIVERY' ? _sums.deliveryFee : 0;
 
   void _addressChanged() {
     _quoteTimer?.cancel();
-    if (_street.text.trim().isEmpty || _quotedFor == _addressKey) return;
+    if (_quotedFor == _quoteKey) return;
     // Улицу печатают по буквам — ждём паузу, а не шлём запрос на каждую
     _quoteTimer = Timer(const Duration(milliseconds: 400), _loadQuote);
   }
 
   Future<void> _loadQuote() async {
     _quoteTimer?.cancel();
-    final key = _addressKey;
-    if (!mounted || _type != 'DELIVERY' || _quotedFor == key) return;
+    if (!mounted) return;
+    final key = _quoteKey;
+    if (_quotedFor == key) return;
     try {
       final quote = await context.read<ApiClient>().previewCart(
         context.read<Cart>().toApiItems(),
-        skipPromotions: widget.skipPromotions,
-        street: _street.text.trim(),
-        house: _house.text.trim(),
+        promoCode: widget.promoCode,
+        skipPromotions: _skipPromotions,
+        type: _type,
+        street: _type == 'DELIVERY' ? _street.text.trim() : null,
+        house: _type == 'DELIVERY' ? _house.text.trim() : null,
       );
       // Пока ждали ответ, адрес могли поменять — его посчитает свой запрос
-      if (!mounted || key != _addressKey) return;
+      if (!mounted || key != _quoteKey) return;
       setState(() {
         _quote = quote;
-        _quotedFor = key;
+        // Сработала акция, с которой баллы не складываются: сервер такой
+        // заказ не примет, а ползунок остался на прошлом экране
+        _points = quote.pointsAllowed
+            ? _points.clamp(0, quote.subtotal - quote.moneyDiscount)
+            : 0;
+        _quotedFor = _quoteKey;
       });
     } catch (_) {
       // Нет связи — цену проверит сервер при оформлении: без согласия с
@@ -167,6 +186,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     if (!_availability.asapAvailable) _preorder = true;
     _chosenPayment = _firstEnabledPayment();
     _points = widget.initialPoints;
+    // Корзина посчитана для этих же условий, только без адреса
+    _quote = widget.preview;
+    _quotedFor = _quoteKey;
+    if (widget.skipPromotions && !_skipPromotions) _quotedFor = '';
     _loadSlots();
     _street.addListener(_addressChanged);
     _house.addListener(_addressChanged);
@@ -316,9 +339,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   }
 
   int get _total =>
-      widget.preview.subtotal +
+      _sums.subtotal -
+      _sums.moneyDiscount +
       _deliveryFee -
-      _points.clamp(0, widget.preview.subtotal);
+      _points.clamp(0, _sums.subtotal - _sums.moneyDiscount);
 
   static String _digits10(String raw) {
     final d = raw.replaceAll(RegExp(r'\D'), '');
@@ -336,6 +360,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   }
 
   Future<void> _submit() async {
+    // Что человек видел, нажимая кнопку, — до входа и пересчёта
+    final shown = (_total, _payment);
     if (_pointsPhoneMismatch) {
       await Haptics.warning();
       return;
@@ -377,9 +403,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       _error = null;
     });
 
-    // Нажали раньше, чем пришла цена по адресу. Если она другая, заказ не
-    // отправляем: человек должен увидеть сумму до того, как согласится.
-    final shown = (_total, _payment);
+    // Нажали раньше, чем пришла цена по адресу, или вошли только что и
+    // акция оказалась другой. Если сумма не та, что была на экране, заказ
+    // не отправляем: человек должен увидеть её до того, как согласится.
     await _loadQuote();
     if (!mounted) return;
     if ((_total, _payment) != shown) {
@@ -387,7 +413,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       if (!mounted) return;
       setState(() {
         _sending = false;
-        _error = S.deliveryPriceChanged;
+        _error = S.totalChanged;
       });
       return;
     }
@@ -407,7 +433,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         // это и есть его согласие
         if (_type == 'DELIVERY') 'shownDeliveryFee': _deliveryFee,
         if (_points > 0) 'pointsToSpend': _points,
-        if (_points > 0 && widget.skipPromotions) 'skipPromotions': true,
+        if (_skipPromotions) 'skipPromotions': true,
+        'promoCode': ?widget.promoCode,
         if (_comment.text.trim().isNotEmpty) 'comment': _comment.text.trim(),
         if (_type == 'DELIVERY')
           'address': {

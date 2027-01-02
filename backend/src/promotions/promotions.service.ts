@@ -52,6 +52,20 @@ export interface PromoResult {
   nextGift: { name: string; missing: number; giftName: string } | null;
 }
 
+export type PromoCodeReason =
+  | 'NOT_FOUND'
+  | 'DELIVERY_ONLY'
+  | 'PICKUP_ONLY'
+  /// Адрес в зоне, где бесплатной доставки нет
+  | 'ADDRESS'
+  | 'MIN_SUM'
+  | 'LOGIN'
+  | 'FIRST_ORDER'
+  | 'USED'
+  /// В корзине нет того, на что действует код
+  | 'CART';
+export type PromoCodeStatus = { applied: boolean; reason?: PromoCodeReason; minSum?: number };
+
 /** Позиции корзины: витринная категория и цена, по которой их продаём */
 type CartProducts = Map<string, { categoryId: string | null; price: number }>;
 
@@ -252,6 +266,43 @@ export class PromotionsService {
       if (mine >= promo.perCustomerLimit) return false;
     }
     return true;
+  }
+
+  /**
+   * Сработал ли введённый код, а если нет — почему. «Такого промокода
+   * нет» на рабочий код с условием отправляет человека спорить с кассой.
+   */
+  async codeStatus(
+    tenantId: string,
+    code: string,
+    context: PromoContext,
+    applied: { id: string }[],
+  ): Promise<PromoCodeStatus> {
+    const now = new Date();
+    const promos = (
+      await this.prisma.promotion.findMany({ where: { tenantId, isActive: true, code } })
+    ).filter((p) => (!p.activeFrom || p.activeFrom <= now) && (!p.activeTo || p.activeTo >= now));
+    if (promos.some((p) => applied.some((a) => a.id === p.id))) return { applied: true };
+    const promo = promos[0];
+    const no = (reason: PromoCodeReason, minSum?: number): PromoCodeStatus => ({
+      applied: false,
+      reason,
+      ...(minSum != null ? { minSum } : {}),
+    });
+    if (!promo) return no('NOT_FOUND');
+    const only = promo.orderType ?? (promo.kind === 'FREE_DELIVERY' ? 'DELIVERY' : null);
+    if (only && context.orderType && only !== context.orderType) {
+      return no(only === 'DELIVERY' ? 'DELIVERY_ONLY' : 'PICKUP_ONLY');
+    }
+    if (promo.kind === 'FREE_DELIVERY' && context.noFreeDelivery) return no('ADDRESS');
+    if (promo.minOrderSum != null && context.subtotal < promo.minOrderSum) {
+      return no('MIN_SUM', promo.minOrderSum);
+    }
+    if (!context.customerId && (promo.firstOrderOnly || promo.perCustomerLimit != null)) return no('LOGIN');
+    if (promo.firstOrderOnly && !context.isFirstOrder) return no('FIRST_ORDER');
+    // Условия прошли, а применить не дали — исчерпан лимит
+    if (!(await this.isAllowed(promo, context))) return no('USED');
+    return no('CART');
   }
 
   private markApplied(promo: Promotion, discount: number, result: PromoResult) {

@@ -153,9 +153,32 @@ class ModifierOption {
 }
 
 /// Ответ /cart/preview — суммы и подарки по акциям
+/// Что стало с введённым промокодом. Причину отказа считает сервер.
+class PromoCodeStatus {
+  final bool applied;
+  final String? reason;
+  final int? minSum;
+  const PromoCodeStatus({required this.applied, this.reason, this.minSum});
+
+  factory PromoCodeStatus.fromJson(Map<String, dynamic> json) =>
+      PromoCodeStatus(
+        applied: json['applied'] == true,
+        reason: json['reason']?.toString(),
+        minSum: (json['minSum'] as num?)?.toInt(),
+      );
+}
+
 class CartPreview {
   final int subtotal;
+
+  /// Стоимость подарков: сумму к оплате не меняет
   final int promoDiscount;
+
+  /// Скидка деньгами: на неё клиент платит меньше
+  final int moneyDiscount;
+
+  /// null — код не вводили
+  final PromoCodeStatus? promoCode;
   final List<CartGift> gifts;
   final List<String> appliedPromotions;
 
@@ -196,6 +219,8 @@ class CartPreview {
   CartPreview({
     required this.subtotal,
     required this.promoDiscount,
+    this.moneyDiscount = 0,
+    this.promoCode,
     required this.gifts,
     required this.appliedPromotions,
     this.skippedPromotions = const [],
@@ -220,6 +245,10 @@ class CartPreview {
     return CartPreview(
       subtotal: json['subtotal'] ?? 0,
       promoDiscount: json['promoDiscount'] ?? 0,
+      moneyDiscount: (json['moneyDiscount'] as num?)?.toInt() ?? 0,
+      promoCode: json['promoCode'] is Map<String, dynamic>
+          ? PromoCodeStatus.fromJson(json['promoCode'])
+          : null,
       gifts: ((json['gifts'] ?? []) as List)
           .map((g) => CartGift.fromJson(g))
           .toList(),

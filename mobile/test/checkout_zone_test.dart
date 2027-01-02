@@ -60,6 +60,7 @@ class _Api extends ApiClient {
     List<Map<String, dynamic>> items, {
     String? promoCode,
     bool skipPromotions = false,
+    String? type,
     String? street,
     String? house,
   }) async {
@@ -194,7 +195,7 @@ void main() {
     await address(tester, '207 квартал', '5');
     await order(tester);
     expect(api.orders, isEmpty);
-    expect(shows('Стоимость доставки по этому адресу другая'), isTrue);
+    expect(shows('Сумма заказа изменилась'), isTrue);
     await order(tester);
     expect(api.orders.single['shownDeliveryFee'], 1000);
   });

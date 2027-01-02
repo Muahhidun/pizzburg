@@ -1,8 +1,9 @@
-import { Body, Controller, NotFoundException, Param, Post } from '@nestjs/common';
+import { Body, Controller, Headers, NotFoundException, Optional, Param, Post } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsInt, IsOptional, IsString, MaxLength, Min, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, MaxLength, Min, ValidateNested } from 'class-validator';
 import { PrismaService } from '../prisma/prisma.service';
-import { PromotionsService } from './promotions.service';
+import { PromoContext, PromotionsService } from './promotions.service';
 import { LoyaltyService } from '../loyalty/loyalty.service';
 import { AvailabilityService } from '../availability/availability.service';
 import { UpsellService } from '../upsell/upsell.service';
@@ -39,6 +40,20 @@ class CartPreviewDto {
   promoCode?: string;
 
   /**
+   * Приложение умеет показать денежную скидку и отправляет промокод в
+   * заказ (с 1.0.6) — акции считаем ровно как при оформлении. Версии до
+   * 1.0.5 скидку не покажут, а код потеряют: им отвечаем по-старому.
+   */
+  @IsOptional()
+  @IsBoolean()
+  showsDiscount?: boolean;
+
+  /** Доставка или самовывоз; нет — ещё не выбрали */
+  @IsOptional()
+  @IsIn(['DELIVERY', 'PICKUP'])
+  type?: 'DELIVERY' | 'PICKUP';
+
+  /**
    * Клиент отказался от акции, чтобы списать баллы (Дом, 29.11.2026):
    * акция и баллы не складываются, выбирает он сам.
    */
@@ -70,12 +85,28 @@ export class CartController {
     private readonly loyalty: LoyaltyService,
     private readonly availability: AvailabilityService,
     private readonly upsell: UpsellService,
+    @Optional() private readonly jwt?: JwtService,
   ) {}
+
+  /**
+   * Кто смотрит корзину — для «первый заказ» и «раз на клиента».
+   * Просроченный вход корзину не ломает: считаем как гостю.
+   */
+  private async customerId(tenantId: string, auth?: string) {
+    if (!this.jwt || !auth?.startsWith('Bearer ')) return undefined;
+    try {
+      const c = await this.jwt.verifyAsync(auth.slice(7));
+      return c.tenantId === tenantId && typeof c.sub === 'string' ? (c.sub as string) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
 
   @Post(':tenantSlug/preview')
   async preview(
     @Param('tenantSlug') tenantSlug: string,
     @Body() dto: CartPreviewDto,
+    @Headers('authorization') auth?: string,
   ) {
     const tenant = await this.prisma.tenant.findUnique({
       where: { slug: tenantSlug },
@@ -103,12 +134,25 @@ export class CartController {
     });
 
     const delivery = deliveryPrice(tenant.settings, subtotal, dto.address);
-    const evaluated = await this.promotions.evaluate(
-      tenant.id,
-      dto.items,
-      dto.promoCode,
-      { subtotal: 0, noFreeDelivery: !!delivery.zone },
-    );
+    const noFreeDelivery = dto.type !== 'PICKUP' && !!delivery.zone;
+    const full = !!dto.showsDiscount;
+    const customerId = full ? await this.customerId(tenant.id, auth) : undefined;
+    const context: PromoContext = full
+      ? {
+          subtotal,
+          orderType: dto.type,
+          customerId,
+          isFirstOrder: customerId
+            ? (await this.prisma.order.count({ where: { customerId } })) === 0
+            : undefined,
+          noFreeDelivery,
+        }
+      : { subtotal: 0, noFreeDelivery };
+    const evaluated = await this.promotions.evaluate(tenant.id, dto.items, dto.promoCode, context);
+    const promoCode =
+      full && dto.promoCode
+        ? await this.promotions.codeStatus(tenant.id, dto.promoCode, context, evaluated.appliedPromotions)
+        : null;
     // Отказ от акции ради баллов — считаем корзину без неё, но говорим,
     // от какой акции отказались: приложение покажет «Вернуть акцию»
     const loyaltyForSkip = this.loyalty.policy(tenant.settings);
@@ -156,6 +200,8 @@ export class CartController {
       // не должно знать условия акций и заново их сравнивать.
       nextGift: promo.nextGift,
       freeDelivery: promo.freeDelivery,
+      /// Сработал ли введённый код и если нет — почему
+      promoCode,
       loyalty: {
         ...loyaltyPolicy,
         /// Можно ли списать баллы в этой корзине.
@@ -169,11 +215,14 @@ export class CartController {
           promo.applied.length === 0 || loyaltyPolicy.allowPointsWithPromotions,
         /// Сколько ₸ этой корзины можно закрыть баллами. Баланс клиента
         /// сюда не входит — его знает приложение, а правило знает сервер.
-        maxPointsSpend: this.loyalty.maxSpend(tenant.settings, subtotal),
+        maxPointsSpend: Math.min(
+          this.loyalty.maxSpend(tenant.settings, subtotal),
+          Math.max(0, subtotal - promo.moneyDiscount),
+        ),
       },
       delivery: {
         minOrder: delivery.minOrder,
-        fee: delivery.fee,
+        fee: full && promo.freeDelivery ? 0 : delivery.fee,
         freeFrom: delivery.freeFrom,
         /// Особая зона адреса: цена не зависит от суммы, оплата — только
         /// заранее. Ставку курьера клиенту не отдаём.

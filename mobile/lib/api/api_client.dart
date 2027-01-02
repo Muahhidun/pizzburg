@@ -87,6 +87,7 @@ class ApiClient {
     List<Map<String, dynamic>> items, {
     String? promoCode,
     bool skipPromotions = false,
+    String? type,
     String? street,
     String? house,
   }) async {
@@ -95,6 +96,10 @@ class ApiClient {
       headers: _headers,
       body: jsonEncode({
         'items': items,
+        // Скидку показываем и промокод в заказ передаём: сервер считает
+        // акции ровно так же, как при оформлении
+        'showsDiscount': true,
+        'type': ?type,
         if (promoCode != null && promoCode.isNotEmpty) 'promoCode': promoCode,
         if (skipPromotions) 'skipPromotions': true,
         // Адрес — с оформления: в некоторых районах доставка стоит иначе

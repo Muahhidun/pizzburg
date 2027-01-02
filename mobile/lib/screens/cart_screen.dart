@@ -59,6 +59,13 @@ class _CartScreenState extends State<CartScreen> {
   /// 29.11.2026): режим приёма и часы — в этом же превью.
   DateTime? _previewAt;
 
+  /// Для какого способа получения посчитано превью: акция бывает только
+  /// на доставку или только на самовывоз
+  String? _previewMode;
+
+  /// Номер последнего запроса: ответ на прошлый выбор не затирает новый
+  int _refreshSeq = 0;
+
   /// Клиент отказался от акции, чтобы списать баллы (Дом, 29.11.2026)
   bool _skipPromo = false;
   /// Сколько давала акция, от которой отказались ради баллов, и подарок ли
@@ -89,7 +96,10 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   void _onMode() {
-    if (mounted) setState(() => _nudge = false);
+    if (!mounted) return;
+    setState(() => _nudge = false);
+    // Акция бывает только на доставку или только на самовывоз
+    _refresh();
   }
 
   /// Способ получения с поправкой на заведение: доставки сейчас нет —
@@ -109,25 +119,44 @@ class _CartScreenState extends State<CartScreen> {
   Future<void> _refresh() async {
     final cart = context.read<Cart>();
     if (cart.isEmpty) {
+      _refreshSeq++;
       setState(() {
         _preview = null;
+        _previewMode = null;
         _previewedFor = null;
         _loading = false;
         _points = 0;
+        // Следующий заказ начинается без прошлого промокода
+        _promoApplied = null;
+        _promoError = null;
+        _promo.clear();
       });
       return;
     }
     final signature = _signatureOf(cart);
+    final mode = _modeFor(_preview);
+    final seq = ++_refreshSeq;
     setState(() => _loading = true);
     try {
       final preview = await context.read<ApiClient>().previewCart(
         cart.toApiItems(),
         promoCode: _promoApplied,
         skipPromotions: _skipPromo,
+        type: mode,
       );
-      if (!mounted) return;
+      if (!mounted || seq != _refreshSeq) return;
       setState(() {
         _preview = preview;
+        _previewMode = mode;
+        // Код с условием держим: добавит блюдо или войдёт — сработает сам.
+        // Несуществующий забываем.
+        final code = preview.promoCode;
+        if (code != null) {
+          _promoError = code.applied
+              ? null
+              : S.promoProblem(code.reason, formatTenge(code.minSum ?? 0));
+          if (!code.applied && code.reason == 'NOT_FOUND') _promoApplied = null;
+        }
         _previewAt = DateTime.now();
         _previewedFor = signature;
         _loading = false;
@@ -155,7 +184,7 @@ class _CartScreenState extends State<CartScreen> {
         if (_skipPromo && preview.skippedPromotions.isEmpty) _skipPromo = false;
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && seq == _refreshSeq) {
         setState(() {
           _error = e.toString();
           _loading = false;
@@ -194,17 +223,10 @@ class _CartScreenState extends State<CartScreen> {
     });
     await _refresh();
     if (!mounted) return;
-    final applied = _preview?.appliedPromotions.isNotEmpty ?? false;
-    if (applied) {
+    if (_preview?.promoCode?.applied ?? false) {
       Haptics.success();
     } else {
       await Haptics.warning();
-      if (mounted) {
-        setState(() {
-          _promoError = S.noSuchPromo;
-          _promoApplied = null;
-        });
-      }
     }
   }
 
@@ -348,7 +370,9 @@ class _CartScreenState extends State<CartScreen> {
                     const SizedBox(height: Gap.lg),
                     _PromoField(
                       controller: _promo,
-                      applied: _promoApplied,
+                      applied: preview.promoCode?.applied == true
+                          ? _promoApplied
+                          : null,
                       error: _promoError,
                       onApply: _applyPromo,
                     ),
@@ -384,7 +408,7 @@ class _CartScreenState extends State<CartScreen> {
                         skippedPromo: preview.skippedPromotions.isEmpty
                             ? null
                             : preview.skippedPromotions.join(', '),
-                        promoValue: _skipPromo ? _skippedValue : preview.promoDiscount,
+                        promoValue: _skipPromo ? _skippedValue : _promoValue(preview),
                         promoIsGift: _skipPromo ? _skippedWasGift : preview.gifts.isNotEmpty,
                         pointsIfChosen: _pointsCap(preview),
                         onUsePointsInstead: () async {
@@ -393,11 +417,11 @@ class _CartScreenState extends State<CartScreen> {
                             context,
                             isGift: preview.gifts.isNotEmpty,
                             gifts: preview.gifts,
-                            promoValue: preview.promoDiscount,
+                            promoValue: _promoValue(preview),
                             points: _pointsCap(preview),
                           );
                           if (!sure || !mounted) return;
-                          _skippedValue = preview.promoDiscount;
+                          _skippedValue = _promoValue(preview);
                           _skippedWasGift = preview.gifts.isNotEmpty;
                           _skipPromo = true;
                           _pointsToMax = true;
@@ -490,6 +514,7 @@ class _CartScreenState extends State<CartScreen> {
                           var fresh = preview;
                           final at = _previewAt;
                           if (at == null ||
+                              _previewMode != _modeFor(preview) ||
                               DateTime.now().difference(at) >
                                   const Duration(minutes: 1)) {
                             await _refresh();
@@ -505,6 +530,7 @@ class _CartScreenState extends State<CartScreen> {
                                 initialPoints: _points,
                                 initialType: _modeFor(fresh)!,
                                 skipPromotions: _skipPromo,
+                                promoCode: _promoApplied,
                               ),
                             ),
                           );
@@ -551,8 +577,12 @@ class _CartScreenState extends State<CartScreen> {
     );
   }
 
+  /// Сколько даёт акция: подарки и скидка деньгами вместе
+  int _promoValue(CartPreview p) => p.promoDiscount + p.moneyDiscount;
+
   int _total(CartPreview p) =>
-      p.subtotal +
+      p.subtotal -
+      p.moneyDiscount +
       (_modeFor(p) == 'DELIVERY' && p.deliveryAvailable ? p.deliveryFee : 0) -
       _points.clamp(0, p.subtotal);
 }
@@ -1252,6 +1282,13 @@ class _Totals extends StatelessWidget {
           _row(
             S.promoGift,
             formatTenge(preview.promoDiscount),
+            line(c.accent),
+            line(c.accent),
+          ),
+        if (preview.moneyDiscount > 0)
+          _row(
+            S.promoMoney,
+            '−${formatTenge(preview.moneyDiscount)}',
             line(c.accent),
             line(c.accent),
           ),
