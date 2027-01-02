@@ -34,6 +34,9 @@ interface Task {
   payment: string;
   cash: number;
   needsTerminal: boolean;
+  /** Сколько курьер получит за поездку; payNote — особая зона, ставка выше */
+  pay?: number;
+  payNote?: string | null;
   assignedAt: string | null;
   pickedUpAt: string | null;
   extraReason: string | null;
@@ -131,6 +134,9 @@ interface HistoryRow {
   items: string;
   total: number;
   payment: string;
+  /** Начислено за доставку; payNote — особая зона */
+  pay?: number | null;
+  payNote?: string | null;
   cash: {
     order: number;
     change: number;
@@ -156,6 +162,16 @@ interface History {
 const FAIL_REASONS = ['Клиент не отвечает', 'Неверный адрес', 'Клиент отказался'];
 
 const tenge = (n: number) => `${n.toLocaleString('ru-RU')} ₸`;
+
+/** Особая зона: курьер видит повышенную ставку с момента назначения */
+function ZonePay({ t }: { t: Task }) {
+  if (!t.payNote || !t.pay) return null;
+  return (
+    <div className="mt-2 rounded-xl bg-orange-100 px-3 py-2 font-semibold text-orange-900">
+      🚩 {t.payNote} — вам {tenge(t.pay)} за доставку
+    </div>
+  );
+}
 
 /** «Иванов Иван Иванович» → «Иван И.» */
 function shortName(full: string) {
@@ -525,6 +541,7 @@ export default function CourierPage() {
             <div className="opacity-70">Адрес откроется после доставки №{t.afterNumber}</div>
             <div className="mt-2">{t.items}</div>
             <div className="mt-1 font-semibold">{t.payment}</div>
+            <ZonePay t={t} />
           </Card>
         ) : (
         <Card key={t.id}>
@@ -547,6 +564,7 @@ export default function CourierPage() {
           {t.comment && <div className="mt-1 opacity-70">Комментарий: {t.comment}</div>}
           <div className="mt-2">{t.items}</div>
           <div className="mt-1 font-semibold">{t.payment}</div>
+          <ZonePay t={t} />
           <div className="mt-3 grid grid-cols-2 gap-2">
             {t.phone && (
               <a href={`tel:${t.phone}`} onClick={() => phoneToChat(t)} className="btn-secondary">
@@ -746,6 +764,7 @@ export default function CourierPage() {
                     <div className="mt-1 text-lg">{t.items}</div>
                   )}
                   <div className="mt-2 font-semibold">{t.payment}</div>
+                  <ZonePay t={t} />
                 </div>
               );
             })}
@@ -1209,6 +1228,12 @@ function ShiftHistory({
                   <div className="mt-1">
                     {tenge(r.total)} · {r.payment}
                   </div>
+                  {r.pay != null && (
+                    <div className={r.payNote ? 'mt-1 font-semibold text-orange-700' : 'mt-1 opacity-70'}>
+                      Вам за доставку {tenge(r.pay)}
+                      {r.payNote && ` · ${r.payNote}`}
+                    </div>
+                  )}
                   {r.cash && r.cash.owed > 0 && (
                     <div className="mt-1">
                       Сдать {tenge(r.cash.owed)}

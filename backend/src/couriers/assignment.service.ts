@@ -5,6 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { adminBaseUrl, esc, TelegramService } from '../telegram/telegram.service';
 import { pickHolder, Point, routeOrder, RoutePlan, secondNow, streetHouseOf } from './batching';
 import { courierSettings, CourierSettings, queueOrderBy } from './courier-settings';
+import { tripPay } from './delivery-completion';
 import { notHandedToWolt } from './wolt-handoff';
 import { byLateness, deadlineAt, externalOf, externalPaymentLine, orderedAt, orderOf, OurOrder } from './task-order';
 
@@ -621,11 +622,12 @@ export class AssignmentService {
       where: { id: taskId },
       include: {
         courier: { select: { telegramUserId: true } },
-        tenant: { select: { slug: true } },
+        tenant: { select: { slug: true, settings: true } },
         order: {
           select: {
             number: true,
             createdAt: true,
+            address: true,
             changeFrom: true,
             total: true,
             items: { select: { name: true, qty: true, isUnavailable: true } },
@@ -657,10 +659,14 @@ export class AssignmentService {
         ? `Везёте два заказа: сначала №${view.number}, потом №${orderOf(partner).number}.`
         : `Везёте два заказа: сначала №${orderOf(partner).number}, потом №${view.number}.`
       : '';
+    // Особая зона: курьер сразу видит повышенную ставку
+    const trip = tripPay(task.tenant.settings, view.address);
     const text =
       `${title}\n` +
       `${esc(what)}\n` +
-      `${esc(pay)}\n\n` +
+      `${esc(pay)}\n` +
+      (trip.payNote ? `🚩 ${esc(trip.payNote)} — за доставку ${trip.deliveryPay} ₸\n` : '') +
+      '\n' +
       (order ? `${order}\n` : '') +
       (partner
         ? 'Заберите оба пакета, отметьте позиции и протяните «Поехали» со сканом QR.'

@@ -15,6 +15,7 @@ import { LoyaltyService } from '../loyalty/loyalty.service';
 import { OrderStatus, Prisma } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AvailabilityService } from '../availability/availability.service';
+import { deliveryPrice, zoneOf, ZoneTermsSeen, zoneTerms, zoneUnavailable } from '../delivery/delivery-zones';
 import { actionsButton, dispatchFailedKeyboard } from './order-keyboards';
 import { CancelReasonsService } from './cancel-reasons.service';
 import { LegalService } from '../legal/legal.service';
@@ -95,12 +96,6 @@ function plural(n: number, one: string, few: string, many: string) {
   return many;
 }
 
-interface DeliverySettings {
-  minOrder: number;
-  fee: number;
-  freeFrom: number;
-}
-
 /**
  * Ядро заказов.
  *
@@ -142,6 +137,8 @@ export class OrdersService {
     // не используется вовсе.
     private readonly wdrink?: WdrinkClient,
   ) {}
+
+  private readonly zoneTerms = new ZoneTermsSeen();
 
   async createOrder(
     tenantSlug: string,
@@ -231,13 +228,11 @@ export class OrdersService {
       subtotal += unit * item.qty;
     }
 
-    const settings = (tenant.settings as any)?.delivery as
-      DeliverySettings | undefined;
-    const delivery: DeliverySettings = {
-      minOrder: settings?.minOrder ?? 0,
-      fee: settings?.fee ?? 0,
-      freeFrom: settings?.freeFrom ?? Infinity,
-    };
+    // Цена — по адресу: в зоне с особыми условиями она своя
+    const delivery = deliveryPrice(tenant.settings, subtotal, dto.address);
+    const zone = dto.type === "DELIVERY" ? delivery.zone : null;
+    const unavailable = zone && zoneUnavailable(zone, availability.payments.kaspiOnline);
+    if (unavailable) throw new BadRequestException(unavailable);
 
     let deliveryFee = 0;
     if (dto.type === "DELIVERY") {
@@ -246,7 +241,7 @@ export class OrdersService {
           `Минимальная сумма для доставки — ${delivery.minOrder} ₸ (доступен самовывоз)`,
         );
       }
-      deliveryFee = subtotal >= delivery.freeFrom ? 0 : delivery.fee;
+      deliveryFee = delivery.fee;
     }
 
     const legalVersions = await this.legal.currentVersions(tenant.id);
@@ -381,6 +376,7 @@ export class OrdersService {
         orderType: dto.type,
         customerId: customer.id,
         isFirstOrder: ordersBefore === 0,
+        noFreeDelivery: !!zone,
       },
     );
 
@@ -432,6 +428,18 @@ export class OrdersService {
       requestedPoints,
     );
     const total = payableBeforePoints - pointsSpent;
+
+    // Зона с особыми условиями: клиент должен был увидеть её цену. Новое
+    // приложение показывает её само и присылает, сколько показало; старому
+    // отвечаем условиями один раз, второе нажатие — согласие.
+    if (zone) {
+      const shown = dto.shownDeliveryFee === zone.fee;
+      const agreed =
+        shown || this.zoneTerms.check(`${tenant.id}|${normalizedPhone}|${zone.id}|${zone.fee}`);
+      if (!agreed || (zone.prepayOnly && dto.paymentMethod !== "KASPI_ONLINE")) {
+        throw new BadRequestException(zoneTerms(zone, total));
+      }
+    }
 
     // Крупный заказ — только с предоплатой. Считаем по итоговой сумме к
     // оплате: именно её мы теряем, если клиент не возьмёт заказ.
@@ -2062,6 +2070,9 @@ export function newOrderMessage(
         (extra.length ? `, ${esc(extra.join(', '))}` : ''),
     );
     if (a.comment) lines.push(`   ${esc(a.comment)}`);
+    // Особая зона: кассир видит повышенную ставку ещё до расчёта смены
+    const zone = zoneOf(order.tenant?.settings, a);
+    if (zone) lines.push(`🚩 <b>${esc(zone.name)}</b> · курьеру за доставку ${zone.courierPay} ₸`);
   }
   const who = [order.customer?.name, order.customer?.phone]
     .filter(Boolean)

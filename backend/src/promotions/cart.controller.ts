@@ -1,11 +1,12 @@
 import { Body, Controller, NotFoundException, Param, Post } from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsInt, IsOptional, IsString, Min, ValidateNested } from 'class-validator';
+import { IsArray, IsBoolean, IsInt, IsOptional, IsString, MaxLength, Min, ValidateNested } from 'class-validator';
 import { PrismaService } from '../prisma/prisma.service';
 import { PromotionsService } from './promotions.service';
 import { LoyaltyService } from '../loyalty/loyalty.service';
 import { AvailabilityService } from '../availability/availability.service';
 import { UpsellService } from '../upsell/upsell.service';
+import { deliveryPrice, zoneUnavailable } from '../delivery/delivery-zones';
 
 class CartPreviewItemDto {
   @IsString()
@@ -14,6 +15,17 @@ class CartPreviewItemDto {
   @IsInt()
   @Min(1)
   qty: number;
+}
+
+class CartPreviewAddressDto {
+  @IsString()
+  @MaxLength(100)
+  street: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  house?: string;
 }
 
 class CartPreviewDto {
@@ -33,6 +45,15 @@ class CartPreviewDto {
   @IsOptional()
   @IsBoolean()
   skipPromotions?: boolean;
+
+  /**
+   * Куда везти — с оформления, когда адрес уже выбран: в зоне с особыми
+   * условиями доставка стоит по-другому. Без адреса — общая цена.
+   */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CartPreviewAddressDto)
+  address?: CartPreviewAddressDto;
 }
 
 /**
@@ -81,10 +102,12 @@ export class CartController {
       };
     });
 
+    const delivery = deliveryPrice(tenant.settings, subtotal, dto.address);
     const evaluated = await this.promotions.evaluate(
       tenant.id,
       dto.items,
       dto.promoCode,
+      { subtotal: 0, noFreeDelivery: !!delivery.zone },
     );
     // Отказ от акции ради баллов — считаем корзину без неё, но говорим,
     // от какой акции отказались: приложение покажет «Вернуть акцию»
@@ -109,7 +132,6 @@ export class CartController {
       ],
     );
 
-    const settings = (tenant.settings as any)?.delivery ?? {};
     const loyaltyPolicy = this.loyalty.policy(tenant.settings);
     const availability = this.availability.getState(tenant.settings);
     return {
@@ -150,12 +172,20 @@ export class CartController {
         maxPointsSpend: this.loyalty.maxSpend(tenant.settings, subtotal),
       },
       delivery: {
-        minOrder: settings.minOrder ?? 0,
-        fee: subtotal >= (settings.freeFrom ?? Infinity) ? 0 : (settings.fee ?? 0),
-        freeFrom: settings.freeFrom ?? null,
+        minOrder: delivery.minOrder,
+        fee: delivery.fee,
+        freeFrom: delivery.freeFrom,
+        /// Особая зона адреса: цена не зависит от суммы, оплата — только
+        /// заранее. Ставку курьера клиенту не отдаём.
+        zone: delivery.zone && {
+          name: delivery.zone.name,
+          fee: delivery.zone.fee,
+          prepayOnly: delivery.zone.prepayOnly,
+          unavailable: zoneUnavailable(delivery.zone, availability.payments.kaspiOnline),
+        },
         // Доставка доступна и по сумме, и по режиму приёма/расписанию
         available:
-          subtotal >= (settings.minOrder ?? 0) && availability.deliveryAvailable,
+          subtotal >= delivery.minOrder && availability.deliveryAvailable,
       },
       // Режим приёма, расписание, предзаказ, способы оплаты и окно отмены
       availability: {

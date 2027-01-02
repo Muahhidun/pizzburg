@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { DeliveryZones } from './delivery-zones';
 import { Settings, TelegramSettings, api, formatTenge } from '@/lib/api';
 
 export default function SettingsPage() {
@@ -111,6 +112,7 @@ export default function SettingsPage() {
         </p>
       </section>
 
+      <DeliveryZones />
 
       <section className="rounded-2xl bg-white p-5 shadow-sm dark:bg-neutral-900">
         <div className="mb-3 flex items-center justify-between">

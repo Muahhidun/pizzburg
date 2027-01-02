@@ -160,6 +160,16 @@ export class CreateOrderDto {
   @IsBoolean()
   skipPromotions?: boolean;
 
+  /**
+   * Цена доставки, которую клиент видел на экране. Нужна для зон с особой
+   * ценой: совпала — он на неё согласен (с приложения 1.0.6).
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(1_000_000)
+  shownDeliveryFee?: number;
+
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(100)

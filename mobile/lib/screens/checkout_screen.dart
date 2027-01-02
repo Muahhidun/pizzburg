@@ -62,8 +62,60 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   bool get _prepayOnly =>
       _availability.kaspiOnlineEnabled &&
       kKaspiBrandAssetsReady &&
-      _availability.prepayFrom > 0 &&
-      _total >= _availability.prepayFrom;
+      (_zone?.prepayOnly == true ||
+          (_availability.prepayFrom > 0 &&
+              _total >= _availability.prepayFrom));
+
+  /// Цена доставки по выбранному адресу. Корзина считает без адреса, а в
+  /// некоторых районах доставка стоит иначе — спрашиваем сервер, как
+  /// только адрес появился или поменялся.
+  CartPreview? _quote;
+
+  /// Для какого адреса посчитан [_quote]
+  String _quotedFor = '';
+  Timer? _quoteTimer;
+
+  String get _addressKey => '${_street.text.trim()}|${_house.text.trim()}';
+
+  /// Пока новый адрес не посчитан, зону прошлого не показываем
+  CartPreview? get _currentQuote =>
+      _type == 'DELIVERY' && _quotedFor == _addressKey ? _quote : null;
+
+  DeliveryZone? get _zone => _currentQuote?.zone;
+
+  int get _deliveryFee => _type == 'DELIVERY'
+      ? (_currentQuote ?? widget.preview).deliveryFee
+      : 0;
+
+  void _addressChanged() {
+    _quoteTimer?.cancel();
+    if (_street.text.trim().isEmpty || _quotedFor == _addressKey) return;
+    // Улицу печатают по буквам — ждём паузу, а не шлём запрос на каждую
+    _quoteTimer = Timer(const Duration(milliseconds: 400), _loadQuote);
+  }
+
+  Future<void> _loadQuote() async {
+    _quoteTimer?.cancel();
+    final key = _addressKey;
+    if (!mounted || _type != 'DELIVERY' || _quotedFor == key) return;
+    try {
+      final quote = await context.read<ApiClient>().previewCart(
+        context.read<Cart>().toApiItems(),
+        skipPromotions: widget.skipPromotions,
+        street: _street.text.trim(),
+        house: _house.text.trim(),
+      );
+      // Пока ждали ответ, адрес могли поменять — его посчитает свой запрос
+      if (!mounted || key != _addressKey) return;
+      setState(() {
+        _quote = quote;
+        _quotedFor = key;
+      });
+    } catch (_) {
+      // Нет связи — цену проверит сервер при оформлении: без согласия с
+      // ценой района он заказ не примет
+    }
+  }
 
   String get _payment => _prepayOnly ? 'KASPI_ONLINE' : _chosenPayment;
 
@@ -116,11 +168,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     _chosenPayment = _firstEnabledPayment();
     _points = widget.initialPoints;
     _loadSlots();
+    _street.addListener(_addressChanged);
+    _house.addListener(_addressChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _prefillProfile());
   }
 
   @override
   void dispose() {
+    _quoteTimer?.cancel();
     for (final c in [
       _name,
       _phone,
@@ -262,7 +317,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
   int get _total =>
       widget.preview.subtotal +
-      (_type == 'DELIVERY' ? widget.preview.deliveryFee : 0) -
+      _deliveryFee -
       _points.clamp(0, widget.preview.subtotal);
 
   static String _digits10(String raw) {
@@ -322,6 +377,21 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       _error = null;
     });
 
+    // Нажали раньше, чем пришла цена по адресу. Если она другая, заказ не
+    // отправляем: человек должен увидеть сумму до того, как согласится.
+    final shown = (_total, _payment);
+    await _loadQuote();
+    if (!mounted) return;
+    if ((_total, _payment) != shown) {
+      await Haptics.warning();
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _error = S.deliveryPriceChanged;
+      });
+      return;
+    }
+
     final cart = context.read<Cart>();
     try {
       final order = await context.read<ApiClient>().createOrder({
@@ -333,6 +403,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           'scheduledAt': _slot!.at.toUtc().toIso8601String(),
         if (_payment == 'CASH' && (_changeFrom ?? 0) > 0)
           'changeFrom': _changeFrom,
+        // Какую цену доставки видел клиент: для района с особой ценой
+        // это и есть его согласие
+        if (_type == 'DELIVERY') 'shownDeliveryFee': _deliveryFee,
         if (_points > 0) 'pointsToSpend': _points,
         if (_points > 0 && widget.skipPromotions) 'skipPromotions': true,
         if (_comment.text.trim().isNotEmpty) 'comment': _comment.text.trim(),
@@ -498,6 +571,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                         final m = delivery ? 'PICKUP' : 'DELIVERY';
                         Haptics.selection();
                         setState(() => _type = m);
+                        _addressChanged();
                         OrderMode.set(m);
                         // Слоты предзаказа у доставки и самовывоза разные:
                         // готовят по-разному, и время не совпадает.
@@ -617,6 +691,34 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     ],
                   ),
                 ),
+
+              // Особый район: цену и условия говорим у адреса, а не
+              // отказом после «Заказать»
+              if (_zone case final zone?) ...[
+                const SizedBox(height: Gap.md),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(Gap.lg),
+                  decoration: BoxDecoration(
+                    color: c.warnSoft,
+                    borderRadius: R.field,
+                  ),
+                  child: Text(
+                    zone.unavailable ??
+                        S.zoneTerms(
+                          zone.name,
+                          formatTenge(zone.fee),
+                          prepay: zone.prepayOnly,
+                        ),
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      height: 1.4,
+                      fontWeight: FontWeight.w600,
+                      color: c.warnText,
+                    ),
+                  ),
+                ),
+              ],
 
               const SizedBox(height: Gap.md),
 
@@ -856,7 +958,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 ],
               ),
 
-              if (_prepayOnly) ...[
+              if (_prepayOnly && _zone?.prepayOnly != true) ...[
                 const SizedBox(height: Gap.sm),
                 Text(
                   S.prepayOnly(

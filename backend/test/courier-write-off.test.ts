@@ -14,8 +14,7 @@ function world(openShifts = 0) {
     courier: { findFirst: async () => ({ id: 'b', fullName: 'Даутов Бекарыс', telegramUserId: '1' }) },
     courierShift: { count: async () => openShifts },
     courierPayoutLine: {
-      aggregate: async () => ({ _sum: { amount: lines.filter((l) => !l.settledAt).reduce((a, l) => a + l.amount, 0) } }),
-      count: async () => lines.filter((l) => !l.settledAt).length,
+      findMany: async () => lines.filter((l) => !l.settledAt).map((l) => ({ type: 'DELIVERY', note: null, ...l })),
       updateMany: async ({ data }: any) => (lines.forEach((l) => (l.settledAt ??= data.settledAt)), { count: 2 }),
     },
     courierCashEntry: {

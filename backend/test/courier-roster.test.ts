@@ -34,7 +34,12 @@ function service() {
       ],
     },
     deliveryTask: { groupBy: async () => [{ courierId: 'a', _count: { _all: 12 } }, { courierId: 'b', _count: { _all: 7 } }] },
-    courierPayoutLine: { groupBy: async () => [{ courierId: 'a', _sum: { amount: 9600 } }] },
+    courierPayoutLine: {
+      findMany: async () => [
+        ...Array.from({ length: 11 }, () => ({ courierId: 'a', type: 'DELIVERY', amount: 800, note: null })),
+        { courierId: 'a', type: 'DELIVERY', amount: 1200, note: 'За железной дорогой' },
+      ],
+    },
     courierCashEntry: {
       findFirst: async ({ where }: any) =>
         where.courierId === 'a' ? { id: 'e1', claimedAmount: 15000, amount: -15000, createdAt: at(18) } : null,
@@ -46,7 +51,7 @@ function service() {
           : null,
     },
   };
-  const cash: any = { onHand: async (id: string) => ({ a: 15000, b: 8000, c: 0 } as any)[id], cardState: async () => ({ orders: [], amount: 0, pending: null }) };
+  const cash: any = { unsettled: async () => ({ breakdown: null }), onHand: async (id: string) => ({ a: 15000, b: 8000, c: 0 } as any)[id], cardState: async () => ({ orders: [], amount: 0, pending: null }) };
   return new CourierRosterService(prisma, cash, {} as any, {} as any);
 }
 
@@ -55,6 +60,8 @@ test('на смене, отработали, остальные и заявки'
   assert.deepEqual(r.onShift.map((c) => c.name), ['Марлен Ә.']);
   assert.equal(r.onShift[0].state, 'ON_DELIVERY');
   assert.equal(r.onShift[0].deliveriesToday, 12);
+  assert.equal(r.onShift[0].earnedToday, 10_000);
+  assert.match(r.onShift[0].breakdownToday!.replace(/\s/g, ' '), /^11 × 800 ₸ \+ 1 × 1 200 ₸ \(За железной дорогой\)$/);
   assert.equal(r.onShift[0].handover?.amount, 15000);
   assert.deepEqual(r.finished.map((c) => c.name), ['Даурен К.']);
   assert.equal(r.finished[0].settlement?.courierPays, 2400);
@@ -82,7 +89,7 @@ test('итог для конца смены: кто не рассчитан и �
 
 test('долги прошлых смен — наверх и в итог «не рассчитаны»', async () => {
   const svc: any = service();
-  svc.cash = { onHand: async (id: string) => ({ a: 0, b: 0, c: 8520 } as any)[id], cardState: async () => ({ orders: [], amount: 0, pending: null }) };
+  svc.cash = { unsettled: async () => ({ breakdown: null }), onHand: async (id: string) => ({ a: 0, b: 0, c: 8520 } as any)[id], cardState: async () => ({ orders: [], amount: 0, pending: null }) };
   const r = await svc.today('t', NOW);
   assert.deepEqual(r.debts.map((c: any) => [c.name, c.cashOnHand]), [['Ислам О.', 8520]]);
   assert.deepEqual(r.others, []);

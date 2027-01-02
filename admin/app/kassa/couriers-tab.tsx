@@ -21,6 +21,8 @@ type Courier = {
   endedAt: string | null;
   deliveriesToday: number;
   earnedToday: number;
+  /** Ставки за доставки были разные (особая зона) — из чего сумма */
+  breakdownToday?: string | null;
   cashOnHand: number;
   /** Оплаты картой: не сданы и ждут сверки (Дом, 13.12.2026) */
   card: {
@@ -36,6 +38,7 @@ type Courier = {
     courierPays: number;
     venuePays: number;
     deliveries: number;
+    breakdown?: string | null;
   } | null;
   lastShiftAt: string | null;
   isCore: boolean;
@@ -457,7 +460,11 @@ function CourierCard({
         <div className="text-right text-sm">
           <div>
             <b>{c.deliveriesToday}</b> дост.
+            {c.earnedToday > 0 && <> · {formatTenge(c.earnedToday)}</>}
           </div>
+          {c.breakdownToday && (
+            <div className="max-w-56 text-xs font-medium text-orange-700 dark:text-orange-400">{c.breakdownToday}</div>
+          )}
           <div className={c.cashOnHand > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-neutral-500'}>
             {c.cashOnHand > 0 ? `на руках ${formatTenge(c.cashOnHand)}` : 'наличных нет'}
           </div>
@@ -553,6 +560,11 @@ function CourierCard({
       {st && (
         <div className="mt-3 rounded-xl bg-sky-50 p-3 text-sm dark:bg-sky-950/40">
           <div className="font-medium">Расчёт за смену · {st.deliveries} доставок</div>
+          {st.breakdown && (
+            <div className="mt-2 rounded-lg bg-orange-100 px-3 py-2 text-orange-900 dark:bg-orange-950 dark:text-orange-200">
+              <b>Ставки разные, не умножайте на одну:</b> {st.breakdown}
+            </div>
+          )}
           <div className="mt-1 text-neutral-600 dark:text-neutral-300">
             Заработал {formatTenge(st.earned)}, наличных у него {formatTenge(st.cashHeld)}.{' '}
             {st.courierPays > 0 ? (

@@ -4,7 +4,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CourierCashService } from './courier-cash.service';
 import { CourierPhotoService } from './courier-photo.service';
 import { CourierRegistrationService } from './courier-registration.service';
-import { localDayStartUtc, localYmd } from './delivery-forecast.service';
+import { localDayStartUtc, localYmd } from './delivery-forecast.service';import { payBreakdown } from './delivery-completion';
+
 
 const DEFAULT_TIMEZONE = 'Asia/Almaty';
 /** Отклонённые заявки показываем столько дней: дольше ошибку не ищут */
@@ -24,6 +25,8 @@ export interface RosterCourier {
   endedAt: string | null;
   deliveriesToday: number;
   earnedToday: number;
+  /** «7 × 800 ₸ + 1 × 1 200 ₸ (…)», если ставки за доставки были разные */
+  breakdownToday: string | null;
   /** Наличные на руках прямо сейчас */
   cashOnHand: number;
   /** Оплаты картой: ещё не сданы и ждут сверки (Дом, 13.12.2026) */
@@ -42,6 +45,7 @@ export interface RosterCourier {
     courierPays: number;
     venuePays: number;
     deliveries: number;
+    breakdown: string | null;
   } | null;
   lastShiftAt: string | null;
   /** Основной курьер и его обычная неделя */
@@ -97,10 +101,9 @@ export class CourierRosterService {
         where: { tenantId, status: 'DELIVERED', deliveredAt: { gte: dayStart } },
         _count: { _all: true },
       }),
-      this.prisma.courierPayoutLine.groupBy({
-        by: ['courierId'],
+      this.prisma.courierPayoutLine.findMany({
         where: { tenantId, createdAt: { gte: dayStart } },
-        _sum: { amount: true },
+        select: { courierId: true, type: true, amount: true, note: true },
       }),
       this.prisma.courier.findMany({
         where: { tenantId, status: 'PENDING' },
@@ -121,13 +124,13 @@ export class CourierRosterService {
     });
     const lastShiftAt = new Map(lastShifts.map((s) => [s.courierId, s._max.startedAt]));
     const deliveredBy = new Map(delivered.map((d) => [d.courierId, d._count._all]));
-    const earnedBy = new Map(payouts.map((p) => [p.courierId, p._sum.amount ?? 0]));
 
     const list: RosterCourier[] = [];
     for (const c of couriers) {
       const own = shifts.filter((s) => s.courierId === c.id);
       const open = own.find((s) => !s.endedAt) ?? null;
       const latest = own[0] ?? null;
+      const paid = payouts.filter((p) => p.courierId === c.id);
       const [cashOnHand, handover, settlement, card] = await Promise.all([
         this.cash.onHand(c.id),
         this.prisma.courierCashEntry.findFirst({
@@ -150,7 +153,8 @@ export class CourierRosterService {
         startedAt: (open ?? latest)?.startedAt.toISOString() ?? null,
         endedAt: open ? null : latest?.endedAt?.toISOString() ?? null,
         deliveriesToday: deliveredBy.get(c.id) ?? 0,
-        earnedToday: earnedBy.get(c.id) ?? 0,
+        earnedToday: paid.reduce((sum, p) => sum + p.amount, 0),
+        breakdownToday: payBreakdown(paid),
         cashOnHand,
         card,
         handover: handover
@@ -168,6 +172,8 @@ export class CourierRosterService {
               courierPays: settlement.courierPays,
               venuePays: settlement.venuePays,
               deliveries: settlement.deliveries,
+              // Разные ставки за доставки — кассир не умножит всё на 800
+              breakdown: (await this.cash.unsettled(c.id, settlement.createdAt)).breakdown,
             }
           : null,
         lastShiftAt: lastShiftAt.get(c.id)?.toISOString() ?? null,

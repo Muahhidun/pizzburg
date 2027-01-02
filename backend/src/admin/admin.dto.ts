@@ -1,5 +1,6 @@
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsEnum,
@@ -97,6 +98,23 @@ export class PromotionDto {
   @IsOptional() @IsBoolean() isActive?: boolean;
   @IsOptional() @IsISO8601() activeFrom?: string | null;
   @IsOptional() @IsISO8601() activeTo?: string | null;
+}
+
+/** Зона доставки с особой ценой (src/delivery/delivery-zones.ts) */
+export class DeliveryZoneDto {
+  @IsString() @Matches(/^[a-z0-9-]{1,40}$/) id!: string;
+  @IsString() @Length(2, 40) name!: string;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(100) @IsString({ each: true }) @Length(2, 100, { each: true })
+  streets!: string[];
+  @IsInt() @Min(0) @Max(100_000) fee!: number;
+  @IsInt() @Min(0) @Max(100_000) courierPay!: number;
+  @IsBoolean() prepayOnly!: boolean;
+  @IsBoolean() isActive!: boolean;
+}
+
+export class UpdateDeliveryZonesDto {
+  @IsArray() @ArrayMaxSize(20) @ValidateNested({ each: true }) @Type(() => DeliveryZoneDto)
+  zones!: DeliveryZoneDto[];
 }
 
 export class UpdateSettingsDto {

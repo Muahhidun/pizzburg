@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { esc, TelegramService } from '../telegram/telegram.service';
 import { actionsButton, isAccepted } from './order-keyboards';
 import { newOrderMessage } from './orders.service';
+import { deliveryPrice } from '../delivery/delivery-zones';
 
 const CHANGEABLE = ['ACCEPTED', 'COOKING', 'READY'] as const;
 const REQUEST_LIFETIME_MS = 10 * 60_000;
@@ -21,15 +22,23 @@ export function changeAddress(text: string): Address | null {
 export function fulfillmentQuote(
   order: Pick<Order, 'type' | 'deliveryFee' | 'subtotal' | 'total' | 'paymentMethod' | 'paidAt' | 'paymentStatus'>,
   settings: unknown,
+  /** Куда везти, когда кассир его уже ввёл: в особой зоне своя цена */
+  address?: unknown,
 ) {
   const type = order.type === 'PICKUP' ? 'DELIVERY' : 'PICKUP';
-  const delivery = (settings as { delivery?: { minOrder?: number; fee?: number; freeFrom?: number } } | null)?.delivery;
-  if (type === 'DELIVERY' && order.subtotal < (delivery?.minOrder ?? 0)) {
-    throw new BadRequestException(`Минимальная сумма доставки — ${delivery?.minOrder} ₸`);
+  const price = deliveryPrice(settings, order.subtotal, address);
+  if (type === 'DELIVERY' && order.subtotal < price.minOrder) {
+    throw new BadRequestException(`Минимальная сумма доставки — ${price.minOrder} ₸`);
   }
-  const deliveryFee = type === 'DELIVERY' && order.subtotal < (delivery?.freeFrom ?? Infinity)
-    ? delivery?.fee ?? 0
-    : 0;
+  // Оплаченный самовывоз тоже не подходит: за доставку нужно доплатить, а
+  // доплату к оплаченному заказу Kaspi взять нельзя
+  if (type === 'DELIVERY' && price.zone?.prepayOnly) {
+    throw new BadRequestException(
+      `«${price.zone.name}»: доставка ${price.zone.fee} ₸ и только с оплатой Kaspi онлайн. ` +
+        'Отмените этот заказ, и пусть клиент оформит доставку в приложении или на сайте',
+    );
+  }
+  const deliveryFee = type === 'DELIVERY' ? price.fee : 0;
   const total = order.total - order.deliveryFee + deliveryFee;
   if (order.paymentMethod === 'KASPI_ONLINE') {
     if (!order.paidAt || !['PAID', 'PARTIALLY_REFUNDED'].includes(order.paymentStatus)) {
@@ -115,11 +124,13 @@ export class OrderFulfillmentService {
     try {
       this.assertChangeable(change.order);
       if (change.order.type !== 'PICKUP') throw new BadRequestException('Способ получения уже изменился');
+      // Цена могла измениться: первую считали ещё без адреса
+      const { total, deliveryFee } = fulfillmentQuote(change.order, change.order.tenant.settings, address);
       const updated = await this.prisma.orderFulfillmentChange.updateMany({
         where: { id: change.id, address: { equals: Prisma.DbNull } },
-        data: { address },
+        data: { address, total, deliveryFee },
       });
-      if (updated.count) await this.sendConfirmation(tenantId, { ...change, address }, change.order);
+      if (updated.count) await this.sendConfirmation(tenantId, { ...change, address, total, deliveryFee }, change.order);
     } catch (e) {
       if (!(e instanceof BadRequestException)) throw e;
       await reply(e.message);
@@ -138,7 +149,7 @@ export class OrderFulfillmentService {
       if (!change) throw new BadRequestException('Запрос уже закрыт, просрочен или открыт другим кассиром');
       const order = change.order;
       this.assertChangeable(order);
-      const quote = fulfillmentQuote(order, order.tenant.settings);
+      const quote = fulfillmentQuote(order, order.tenant.settings, change.address);
       if (order.type !== change.fromType || quote.total !== change.total || quote.deliveryFee !== change.deliveryFee) {
         throw new BadRequestException('Данные заказа изменились. Откройте «Действия» и проверьте сумму заново');
       }

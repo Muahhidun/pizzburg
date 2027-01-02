@@ -21,6 +21,7 @@ import {
   UpdatePreorderDto,
   UpdateProductDto,
   UpdateScheduleDto,
+  UpdateDeliveryZonesDto,
   UpdateSettingsDto,
   PublishLegalDto,
   CancelReasonDto,
@@ -42,7 +43,10 @@ import { STOP_PRESETS, type StopPreset } from '../stoplist/stop-deadline';
 import { TelegramService } from '../telegram/telegram.service';
 import { PosterSyncService } from '../poster/poster-sync.service';
 import { PromotionsService } from '../promotions/promotions.service';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, Prisma } from '@prisma/client';
+import { DeliveryZone, streetInZone, zoneStats } from '../delivery/delivery-zones';
+import { courierSettings } from '../couriers/courier-settings';
+import { orderOf } from '../couriers/task-order';
 import { GeoService } from '../geo/geo.service';
 import { metersBetween, sameHouseNumber, streetKey } from '../geo/address-search';
 import { groupMissing, houseKey, MissingTask, parsePoint, tidyAddress } from '../geo/missing-coords';
@@ -1054,6 +1058,95 @@ export class AdminService {
       data: { settings: { ...current, delivery, loyalty, webPromo } },
       select: { settings: true },
     });
+  }
+
+  /**
+   * Зоны доставки и сколько домов справочника попало на каждую улицу:
+   * ноль — улица написана не так, и зона на ней не сработает.
+   */
+  async deliveryZones() {
+    const tenant = await this.tenant();
+    const zones = ((tenant.settings as { deliveryZones?: DeliveryZone[] } | null)?.deliveryZones ?? []) as DeliveryZone[];
+    const rows = await this.prisma.address.groupBy({
+      by: ['street'],
+      where: { tenantId: tenant.id },
+      _count: { _all: true },
+    });
+    return {
+      zones: zones.map((z) => ({
+        ...z,
+        houses: Object.fromEntries(
+          z.streets.map((s) => [
+            s,
+            rows.filter((r) => streetInZone(r.street, s)).reduce((sum, r) => sum + r._count._all, 0),
+          ]),
+        ),
+      })),
+      courierPay: courierSettings(tenant.settings).deliveryPay,
+      kaspiOnline: this.availability.getState(tenant.settings).payments.kaspiOnline,
+    };
+  }
+
+  /**
+   * Заказы по зонам за 60 дней — по плиткам раздачи, чтобы вошли и заказы
+   * старого приложения из Poster. Выключенные зоны тоже считаем: сначала
+   * посмотреть, потом включить.
+   */
+  async deliveryZoneStats(days = 60) {
+    const tenant = await this.tenant();
+    const zones = ((tenant.settings as { deliveryZones?: DeliveryZone[] } | null)?.deliveryZones ?? []) as DeliveryZone[];
+    const tasks = await this.prisma.deliveryTask.findMany({
+      where: { tenantId: tenant.id, kind: 'DELIVERY', createdAt: { gt: new Date(Date.now() - days * 86_400_000) } },
+      select: {
+        status: true,
+        external: true,
+        order: { select: { number: true, address: true, total: true } },
+      },
+    });
+    return {
+      days,
+      rows: zoneStats(
+        zones,
+        tasks.map((t) => ({
+          street: (orderOf(t).address as { street?: string } | null)?.street ?? '',
+          total: t.order?.total ?? (t.external as { total?: number } | null)?.total ?? 0,
+          failed: t.status === 'FAILED' || t.status === 'CANCELLED',
+        })),
+      ),
+    };
+  }
+
+  async updateDeliveryZones(dto: UpdateDeliveryZonesDto) {
+    const tenant = await this.tenant();
+    const zones = dto.zones.map((z) => ({
+      id: z.id,
+      name: z.name.trim(),
+      streets: [...new Set(z.streets.map((s) => s.trim()).filter(Boolean))],
+      fee: z.fee,
+      courierPay: z.courierPay,
+      prepayOnly: z.prepayOnly,
+      isActive: z.isActive,
+    }));
+    if (new Set(zones.map((z) => z.id)).size !== zones.length) {
+      throw new BadRequestException('Две зоны с одним номером');
+    }
+    const taken = new Map<string, string>();
+    for (const z of zones) {
+      for (const s of z.streets) {
+        const key = streetKey(s);
+        if (!key) throw new BadRequestException(`«${s}» — не название улицы`);
+        const other = taken.get(key);
+        if (other && other !== z.id) throw new BadRequestException(`Улица «${s}» уже есть в другой зоне`);
+        taken.set(key, z.id);
+      }
+    }
+    await this.prisma.tenant.update({
+      where: { id: tenant.id },
+      data: {
+        settings: { ...((tenant.settings as Record<string, unknown>) ?? {}), deliveryZones: zones } as unknown as Prisma.InputJsonValue,
+      },
+    });
+    return this.deliveryZones();
   }
 
   /** Лестница кэшбэка: что действует сейчас и что стоит по умолчанию */

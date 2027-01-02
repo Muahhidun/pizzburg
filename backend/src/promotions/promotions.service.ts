@@ -30,6 +30,10 @@ export interface PromoContext {
   /// этого акция с лимитом «раз на клиента» выглядела бы исчерпанной
   /// собственным заказом — подарок молча пропал бы при пересчёте.
   excludeOrderId?: string;
+  /// Адрес в зоне с особой ценой: «бесплатная доставка» там не действует.
+  /// Акцию пропускаем целиком, чтобы она не тратила лимит клиента и не
+  /// мешала списать баллы.
+  noFreeDelivery?: boolean;
 }
 
 export interface PromoResult {
@@ -127,6 +131,7 @@ export class PromotionsService {
     };
 
     for (const promo of active) {
+      if (promo.kind === 'FREE_DELIVERY' && context.noFreeDelivery) continue;
       if (!(await this.isAllowed(promo, context))) continue;
 
       const before = result.moneyDiscount + result.giftValue;

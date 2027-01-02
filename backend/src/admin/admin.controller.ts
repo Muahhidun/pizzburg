@@ -53,6 +53,7 @@ import {
   UpdatePaymentsDto,
   UpdatePreorderDto,
   UpdateScheduleDto,
+  UpdateDeliveryZonesDto,
   UpdateSettingsDto,
   UpdateOrderStatusDto,
   MarkShortageDto,
@@ -428,6 +429,23 @@ export class AdminController {
   }
 
   /** Аварийный режим приёма заказов */
+  /** Зоны доставки с особой ценой; `houses` — сколько домов на каждой улице */
+  @Get('settings/delivery-zones')
+  deliveryZones() {
+    return this.admin.deliveryZones();
+  }
+
+  /** Сколько заказов было в каждой зоне и в городе за последние дни */
+  @Get('settings/delivery-zones/stats')
+  deliveryZoneStats() {
+    return this.admin.deliveryZoneStats();
+  }
+
+  @Put('settings/delivery-zones')
+  updateDeliveryZones(@Body() dto: UpdateDeliveryZonesDto) {
+    return this.admin.updateDeliveryZones(dto);
+  }
+
   @Patch('settings/ordering')
   updateOrdering(@Body() dto: UpdateOrderingDto) {
     return this.admin.updateOrdering(dto);

@@ -1,4 +1,53 @@
 import { DeliveryTaskKind, HandoffMethod, Prisma } from '@prisma/client';
+import { deliveryZones, zoneOf } from '../delivery/delivery-zones';
+import { courierSettings } from './courier-settings';
+import { orderOf } from './task-order';
+
+/**
+ * Сколько курьер получит за поездку по этому адресу: обычная ставка или
+ * ставка особой зоны. Довоз в зону — та же дорога и та же ставка.
+ */
+export function tripPay(tenantSettings: unknown, address: unknown): { deliveryPay: number; payNote: string | null } {
+  const zone = zoneOf(tenantSettings, address);
+  return zone
+    ? { deliveryPay: zone.courierPay, payNote: zone.name }
+    : { deliveryPay: courierSettings(tenantSettings).deliveryPay, payNote: null };
+}
+
+/** То же по плитке раздачи: адрес берём из заказа или снимка Poster */
+export async function taskTripPay(
+  prisma: Pick<Prisma.TransactionClient, 'deliveryTask'>,
+  tenantSettings: unknown,
+  taskId: string,
+) {
+  if (!deliveryZones(tenantSettings).length) return tripPay(tenantSettings, null);
+  const task = await prisma.deliveryTask.findUnique({
+    where: { id: taskId },
+    select: { external: true, order: { select: { number: true, address: true } } },
+  });
+  return tripPay(tenantSettings, task && orderOf(task).address);
+}
+
+/**
+ * Из чего сложилась сумма за доставки: «7 × 800 ₸ + 1 × 1 200 ₸ (За
+ * железной дорогой)». Кассир привык умножать число доставок на 800, и с
+ * особой зоной это даст не ту сумму. Все по одной ставке — null.
+ */
+export function payBreakdown(lines: { type: string; amount: number; note: string | null }[]): string | null {
+  const trips = lines.filter((l) => l.type === 'DELIVERY' || l.type === 'EXTRA_TRIP');
+  const groups = new Map<string, { n: number; amount: number; note: string | null }>();
+  for (const l of trips) {
+    const key = `${l.amount}|${l.note ?? ''}`;
+    const g = groups.get(key) ?? { n: 0, amount: l.amount, note: l.note };
+    g.n += 1;
+    groups.set(key, g);
+  }
+  if (![...groups.values()].some((g) => g.note) && groups.size < 2) return null;
+  return [...groups.values()]
+    .sort((a, b) => Number(!!a.note) - Number(!!b.note) || a.amount - b.amount)
+    .map((g) => `${g.n} × ${g.amount.toLocaleString('ru-RU')} ₸${g.note ? ` (${g.note})` : ''}`)
+    .join(' + ');
+}
 
 /**
  * «Доставлен»: оплата поездки курьеру и наличные на нём. Общая часть для
@@ -19,6 +68,8 @@ export async function completeDelivery(
     /** Чей заказ сейчас — для гонки с другим курьером; null — ничей */
     currentCourierId: string | null;
     deliveryPay: number;
+    /** Особая зона, если ставка из неё, — для расчёта у кассира */
+    payNote?: string | null;
     now: Date;
     handoffMethod: HandoffMethod;
     data?: Prisma.DeliveryTaskUpdateManyMutationInput;
@@ -45,6 +96,7 @@ export async function completeDelivery(
         taskId: p.task.id,
         type: p.task.kind === 'EXTRA_TRIP' ? 'EXTRA_TRIP' : 'DELIVERY',
         amount: p.deliveryPay,
+        note: p.payNote ?? null,
       },
     ],
     skipDuplicates: true,

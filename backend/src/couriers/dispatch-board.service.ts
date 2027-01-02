@@ -15,7 +15,7 @@ import { createQrToken } from './dispatch-qr';
 import { shortName } from './names';
 import { localDayStartUtc, localYmd } from './delivery-forecast.service';
 import { externalOf, externalPaymentLine, orderOf, PREORDER_LEAD_MS, releaseAt } from './task-order';
-import { completeDelivery } from './delivery-completion';
+import { completeDelivery, taskTripPay } from './delivery-completion';
 import { TAXI_FLAG, WOLT_FLAG, woltTookTask } from './wolt-handoff';
 import { isTaxi, taxiTookTask } from './taxi-handoff';
 
@@ -749,7 +749,7 @@ export class DispatchBoardService implements OnModuleInit {
       throw new BadRequestException('Выберите курьера, который отвёз заказ');
     }
     const tenant = await this.prisma.tenant.findUnique({ where: { id: device.tenantId }, select: { settings: true } });
-    const cfg = courierSettings(tenant?.settings);
+    const pay = await taskTripPay(this.prisma, tenant?.settings, taskId);
     const actor = `DEVICE:${device.id}`;
     const before = { courierId: task.courierId, shiftId: task.shiftId, status: task.status };
     const now = new Date();
@@ -762,7 +762,7 @@ export class DispatchBoardService implements OnModuleInit {
         shiftId: shift.id,
         from: [before.status as 'NEW' | 'READY' | 'ASSIGNED' | 'PICKED_UP'],
         currentCourierId: before.courierId,
-        deliveryPay: cfg.deliveryPay,
+        ...pay,
         now,
         handoffMethod: 'DISPATCH',
         data: {

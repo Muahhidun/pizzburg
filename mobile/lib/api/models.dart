@@ -162,6 +162,9 @@ class CartPreview {
   /// От каких акций клиент отказался ради баллов (Дом, 29.11.2026)
   final List<String> skippedPromotions;
   final int deliveryFee;
+
+  /// Особая зона адреса; null — обычный город или адрес ещё не передан
+  final DeliveryZone? zone;
   final int minOrder;
   final int? freeFrom;
   final bool deliveryAvailable;
@@ -197,6 +200,7 @@ class CartPreview {
     required this.appliedPromotions,
     this.skippedPromotions = const [],
     required this.deliveryFee,
+    this.zone,
     required this.minOrder,
     this.freeFrom,
     required this.deliveryAvailable,
@@ -230,6 +234,7 @@ class CartPreview {
       // и клиент упрётся в стоимость товаров, как раньше
       maxPointsSpend: (json['loyalty'] ?? {})['maxPointsSpend'] ?? 0,
       deliveryFee: d['fee'] ?? 0,
+      zone: d['zone'] == null ? null : DeliveryZone.fromJson(d['zone']),
       minOrder: d['minOrder'] ?? 0,
       freeFrom: d['freeFrom'],
       deliveryAvailable: d['available'] ?? true,
@@ -249,6 +254,31 @@ class CartPreview {
           .toList(),
     );
   }
+}
+
+/// Район со своей ценой доставки (02.01.2027): она не зависит от суммы
+/// заказа, а платят, если так решило заведение, только заранее.
+class DeliveryZone {
+  final String name;
+  final int fee;
+  final bool prepayOnly;
+
+  /// Почему сейчас туда не везём (Kaspi выключен); null — везём
+  final String? unavailable;
+
+  const DeliveryZone({
+    required this.name,
+    required this.fee,
+    required this.prepayOnly,
+    this.unavailable,
+  });
+
+  factory DeliveryZone.fromJson(Map<String, dynamic> json) => DeliveryZone(
+    name: json['name']?.toString() ?? '',
+    fee: (json['fee'] as num?)?.toInt() ?? 0,
+    prepayOnly: json['prepayOnly'] == true,
+    unavailable: json['unavailable']?.toString(),
+  );
 }
 
 /// Предложение добавить к заказу (DECISIONS §12.20)

@@ -18,7 +18,7 @@ import { HousePointsService } from './house-points';
 import { CourierScheduleService } from './courier-schedule.service';
 import { CourierGuaranteeService } from './courier-guarantee';
 import { verifyQrToken } from './dispatch-qr';
-import { changeFloatOf, changeMarkId, completeDelivery } from './delivery-completion';
+import { changeFloatOf, changeMarkId, completeDelivery, taskTripPay, tripPay } from './delivery-completion';
 import { historyRows, shiftStats, SHIFT_EVENT_TYPES } from './courier-history';
 import { shortName } from './names';
 import { distanceKm } from './batching';
@@ -305,6 +305,7 @@ export class CourierAppService implements OnModuleInit {
         const o = orderOf(t);
         const ext = externalOf(t.external);
         const addr = picked ? await this.withCoords(actor.tenantSlug, o.address) : null;
+        const pay = tripPay(actor.tenantSettings, o.address);
         return {
           id: t.id,
           kind: t.kind,
@@ -330,6 +331,10 @@ export class CourierAppService implements OnModuleInit {
           payment: ext ? externalPaymentLine(ext) : paymentLine({ ...t, changeFrom: o.changeFrom, total: o.total }),
           cash: t.cashToCollect,
           needsTerminal: t.needsTerminal,
+          /// Сколько курьер получит за эту поездку и почему не как обычно
+          /// (Дом, 02.01.2027: «должен видеть, что доставка ему 1200»)
+          pay: pay.deliveryPay,
+          payNote: pay.payNote,
           assignedAt: t.assignedAt?.toISOString() ?? null,
           pickedUpAt: t.pickedUpAt?.toISOString() ?? null,
           /// «Я на месте»: когда курьер отметился у дома клиента
@@ -406,7 +411,7 @@ export class CourierAppService implements OnModuleInit {
         },
       },
     });
-    const [events, entries, handed, onHand] = await Promise.all([
+    const [events, entries, handed, onHand, payouts] = await Promise.all([
       this.prisma.deliveryTaskEvent.findMany({
         where: { courierId, type: { in: [...SHIFT_EVENT_TYPES] }, at: { gte: since } },
         orderBy: { at: 'asc' },
@@ -424,8 +429,19 @@ export class CourierAppService implements OnModuleInit {
         _sum: { amount: true },
       }),
       this.cash.balance(courierId),
+      tasks.length
+        ? this.prisma.courierPayoutLine.findMany({
+            where: { courierId, taskId: { in: tasks.map((t) => t.id) } },
+            select: { taskId: true, amount: true, note: true },
+          })
+        : [],
     ]);
-    const rows = historyRows(tasks, entries, onHand);
+    const paid = new Map(payouts.map((p) => [p.taskId, p]));
+    const rows = historyRows(tasks, entries, onHand).map((r) => ({
+      ...r,
+      pay: paid.get(r.id)?.amount ?? null,
+      payNote: paid.get(r.id)?.note ?? null,
+    }));
     const cash = rows.flatMap((r) => (r.cash ? [r.cash] : []));
     return {
       since: since.toISOString(),
@@ -770,6 +786,7 @@ export class CourierAppService implements OnModuleInit {
       const vp = venue ? await this.assignment.venuePoint(actor.tenantSlug, venue) : null;
       atVenue = !!vp && distanceKm({ lat, lng }, vp) * 1000 <= AT_VENUE_M;
     }
+    const pay = await taskTripPay(this.prisma, actor.tenantSettings, task.id);
     const done = await this.prisma.$transaction((tx) =>
       completeDelivery(tx, {
         tenantId: actor.tenantId,
@@ -778,7 +795,7 @@ export class CourierAppService implements OnModuleInit {
         shiftId: task.shiftId,
         from: ['PICKED_UP'],
         currentCourierId: actor.courier.id,
-        deliveryPay: cfg.deliveryPay,
+        ...pay,
         now,
         handoffMethod: 'BUTTON',
         data: {
@@ -1104,8 +1121,8 @@ export class CourierAppService implements OnModuleInit {
     now: Date,
     how: 'AUTO' | 'QR' | 'BUTTON' | 'CANT_MARK',
   ): Promise<boolean> {
-    const cfg = courierSettings(actor.tenantSettings);
     const at = handoffAt(visit, now);
+    const pay = await taskTripPay(this.prisma, actor.tenantSettings, task.id);
     const done = await this.prisma.$transaction((tx) =>
       completeDelivery(tx, {
         tenantId: actor.tenantId,
@@ -1114,7 +1131,7 @@ export class CourierAppService implements OnModuleInit {
         shiftId: task.shiftId,
         from: ['PICKED_UP'],
         currentCourierId: actor.courier.id,
-        deliveryPay: cfg.deliveryPay,
+        ...pay,
         now: at,
         handoffMethod: 'BUTTON',
         data: { handoffLat: visit.lat, handoffLng: visit.lng, flags: { push: TRACE_HANDOFF } },

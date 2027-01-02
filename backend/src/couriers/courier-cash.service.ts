@@ -8,6 +8,7 @@ import { TelegramUpdatesService } from '../telegram/telegram-updates.service';
 import { TgCallbackQuery, TgMessage, TgUpdate, tgUserLabel } from '../telegram/telegram.types';
 import { AssignmentService } from './assignment.service';
 import { COURIER_DEFAULTS, courierSettings } from './courier-settings';
+import { payBreakdown } from './delivery-completion';
 import { gradeText } from './delivery-grade';
 import { CourierGuaranteeService } from './courier-guarantee';
 import { shortName } from './names';
@@ -219,10 +220,15 @@ export function settlementText(s: {
   cashHeld: number;
   courierPays: number;
   venuePays: number;
+  /// «7 × 800 ₸ + 1 × 1 200 ₸ (…)», если ставки за доставки были разные
+  breakdown?: string | null;
   /// Строка гарантии за смену, если курьеру она включена
   guarantee?: string | null;
 }): string {
-  const g = s.guarantee ? [s.guarantee] : [];
+  const g = [
+    ...(s.breakdown ? [`<b>Ставки разные:</b> ${esc(s.breakdown)}`] : []),
+    ...(s.guarantee ? [s.guarantee] : []),
+  ];
   // Раздельный расчёт (с 28.11.2026): наличные сдаются своей карточкой,
   // заработок касса платит целиком — без взаимозачёта
   if (isSeparate(s)) {
@@ -289,13 +295,15 @@ export class CourierCashService implements OnModuleInit {
       settledAt: null,
       ...(upTo ? { createdAt: { lte: upTo } } : {}),
     };
-    const [sum, trips] = await Promise.all([
-      this.prisma.courierPayoutLine.aggregate({ where, _sum: { amount: true } }),
-      this.prisma.courierPayoutLine.count({
-        where: { ...where, type: { in: ['DELIVERY', 'EXTRA_TRIP'] } },
-      }),
-    ]);
-    return { earned: sum._sum.amount ?? 0, deliveries: trips };
+    const lines = await this.prisma.courierPayoutLine.findMany({
+      where,
+      select: { type: true, amount: true, note: true },
+    });
+    return {
+      earned: lines.reduce((sum, l) => sum + l.amount, 0),
+      deliveries: lines.filter((l) => l.type === 'DELIVERY' || l.type === 'EXTRA_TRIP').length,
+      breakdown: payBreakdown(lines),
+    };
   }
 
   /** Блок «Наличка» для экрана курьера */
@@ -1172,7 +1180,7 @@ export class CourierCashService implements OnModuleInit {
       const gone = await this.prisma.courierSettlement.deleteMany({ where: { id: st.id, status: 'PENDING' } });
       if (gone.count) await this.closeCard(tenantId, st.cardChatId, st.cardMessageId, '↪️ Сумма изменилась — новая карточка ниже');
     }
-    const { earned, deliveries } = await this.unsettled(courier.id, now);
+    const { earned, deliveries, breakdown } = await this.unsettled(courier.id, now);
     const cashHeld = onHand;
     if (earned === 0) return null;
     const courierPays = 0;
@@ -1203,7 +1211,7 @@ export class CourierCashService implements OnModuleInit {
     }
 
     const name = shortName(courier.fullName);
-    const body = settlementText({ name, deliveries, earned, cashHeld, courierPays, venuePays, guarantee: applied?.line ?? null });
+    const body = settlementText({ name, deliveries, earned, cashHeld, courierPays, venuePays, breakdown, guarantee: applied?.line ?? null });
     const chat = await this.telegram.cashierTargetChat(tenantId);
     if (chat) {
       const { result } = await this.telegram.call(tenantId, 'sendMessage', {
@@ -1578,10 +1586,11 @@ export class CourierCashService implements OnModuleInit {
     });
     if (changed.count === 0) return false;
     await this.closeCard(tenantId, s.cardChatId, s.cardMessageId, `⚠️ Не сошлось: ${esc(who)}. Передано руководству.`);
+    const { breakdown } = await this.unsettled(s.courierId, s.createdAt);
     await this.telegram.notify(
       tenantId,
       `⚠️ <b>Расчёт с курьером не сошёлся</b>\n${esc(s.courier.fullName)}\n` +
-        settlementText({ name: s.courier.fullName, ...s }) +
+        settlementText({ name: s.courier.fullName, ...s, breakdown }) +
         `\n\nОтметил(а): ${esc(who)}`, 'money',
     );
     return true;
@@ -1986,7 +1995,7 @@ export class CourierCashService implements OnModuleInit {
       }),
       this.prisma.courierPayoutLine.findMany({
         where: { tenantId, OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, createdAt: during }] },
-        select: { courierId: true, amount: true, settledAt: true, type: true },
+        select: { courierId: true, amount: true, settledAt: true, type: true, note: true },
       }),
       this.prisma.courierSettlement.findMany({
         where: { tenantId, status: 'CONFIRMED', OR: [{ shiftId: { in: shiftIds } }, { shiftId: null, createdAt: during }] },
@@ -2021,10 +2030,11 @@ export class CourierCashService implements OnModuleInit {
       const perOrder = intervals.length
         ? `~${minutes(courierRoadTime(intervals) / intervals.length)} мин на доставку`
         : 'время не отмечено';
+      const rates = payBreakdown(payouts.filter((p) => p.courierId === c.id));
       const money = earned === paid ? `оплачено ${tenge(paid)}` : `начислено ${tenge(earned)}, выдано ${tenge(paid)}`;
       const topUp = payouts.filter((p) => p.courierId === c.id && p.type === 'GUARANTEE').reduce((sum, p) => sum + p.amount, 0);
       return `• <b>${esc(shortName(c.fullName))}</b> · ${count} дост.${extraCount ? ` + ${extraCount} довоз.` : ''} · ` +
-        `${perOrder} · ${money}${topUp ? ` (из них гарантия ${tenge(topUp)})` : ''}`;
+        `${perOrder} · ${money}${topUp ? ` (из них гарантия ${tenge(topUp)})` : ''}${rates ? ` · ${esc(rates)}` : ''}`;
     });
     // Без «по скольким заказам» (Дом, 18.12.2026): только как прошёл день.
     // Предзаказы не считаем — у них своё время. Где «Доставлен» нажала
